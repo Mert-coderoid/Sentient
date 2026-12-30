@@ -79,3 +79,17 @@ async def test_without_the_list_of_secrets_nothing_is_read_or_sent(app, local, t
                             " VALUES('a','due_task','odoo','x',0,0.9,'1',?,?)", (datetime.now(UTC).isoformat(),) * 2)
     assert await app.proactivity.heartbeat(NOW, only_new=True) is None and app.llm.text_calls == []
     assert (await app.signals.report(400))["check_ins"] == {"secrets_unreadable": 1}
+
+
+async def test_a_check_in_sorts_note_lines_without_a_request_of_its_own(app, local):
+    now = datetime.now(UTC)
+    await app.signals._store([signal("p", value=0.8, text="Plan is due on Friday")], now)
+    line = {"state": "candidate", "text": "We keep the old oven.", "project": "garden", "source": "journal", "path": "/x/garden/journal.md",
+            "day": "2026-09-15", "due": ""}
+    await app.store.execute("INSERT INTO signal_verdicts VALUES('line:7', '', ?, ?)", (json.dumps(line), now.isoformat()))
+    app.llm.text_replies = [json.dumps({"actionable": False, "notes": [{"id": "7", "kind": "decision", "words": "We keep the old oven.", "by": ""}]})]
+    assert await app.proactivity.heartbeat(now, only_new=True) is None
+    assert len(app.llm.text_calls) == 1 and "We keep the old oven." in json.dumps(app.llm.text_calls, default=str)
+    assert [f["content"] for f in await app.memory.list_facts()] == ["garden: We keep the old oven."]
+    report = await app.signals.report(1)
+    assert report["learned"] == {"decision": 1} and report["check_ins"] == {"asked": 1, "stayed_quiet": 1}

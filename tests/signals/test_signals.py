@@ -296,9 +296,8 @@ async def test_an_answer_in_a_new_conversation_ends_the_waiting(app, local):
 
 
 async def test_a_private_event_never_supports_a_shared_duty(app, local):
-    local.kinds = [{"line": 1, "kind": "todo"}]
-    note = Note("journal", "garden", False, "/x/garden/journal.md", [Line("Fix the plan export for the garden", NOW.date())])
-    await look(app, NOW - timedelta(hours=1), notes=[note])
+    await write(app, local, "Fix the plan export for the garden", "todo")
+    assert len(await rows(app)) == 1
     local.stage = ("yes", "tested")
     await look(app, NOW + timedelta(days=1), events=[Event("mail:y:1", "mail", "", True, (NOW + timedelta(days=1)).isoformat(),
                                                            "Fix the plan export for the garden", "told", "ann@acme.test")])
@@ -324,37 +323,58 @@ def note(*lines: str, private=False, said=NOW, project="garden") -> Note:
     return Note("journal", project, private, f"/x/{project}/journal.md", [Line(line, said.date()) for line in lines])
 
 
-async def test_lasting_lines_become_memories_with_their_day(app, local):
-    local.kinds = [{"line": 1, "kind": "decision"}, {"line": 2, "kind": "todo"}, {"line": 9, "kind": "rule"}]
-    entry = note("We keep the old oven because it is cheap", "Order new shelves for the kitchen", "Nothing to see in this line")
+async def write(app, local, text: str, kind: str, said=NOW, by="") -> None:
+    """A note line the local model picks and the check-in sorts as ``kind``."""
+    local.kinds = [{"line": 1, "kind": "decision"}]
+    await look(app, notes=[note(text, said=said)])
+    shown = await app.signals.note_lines(NOW)
+    await app.signals.sort_notes(shown, [{"id": key.removeprefix("line:"), "kind": kind, "words": text, "by": by} for key in shown], NOW)
+
+
+async def test_a_picked_line_is_nothing_until_it_is_sorted(app, local):
+    local.kinds = [{"line": 1, "kind": "decision"}, {"line": 2, "kind": "todo"}, {"line": 3, "kind": "promise"}, {"line": 9, "kind": "rule"}]
+    entry = note("We keep the old oven because it is cheap. It works.", "Order new shelves for the kitchen", "The meeting was moved to eleven",
+                 "Bob asks Ann for the garden keys")
     await look(app, notes=[entry])
+    assert await app.memory.list_facts() == [] and await rows(app) == []
+    shown = await app.signals.note_lines(NOW)
+    ids = {line["text"][:5]: key.removeprefix("line:") for key, line in shown.items()}
+    assert set(ids) == {"We ke", "Order", "The m"}
+    await app.signals.sort_notes(shown, [{"id": ids["We ke"], "kind": "decision", "words": "We keep the old oven because it is cheap"},
+                                         {"id": ids["Order"], "kind": "todo", "words": "Order ten new shelves"}, "x"], NOW)
     [fact] = await app.memory.list_facts()
     assert fact["content"] == "garden: We keep the old oven because it is cheap" and fact["ref"]["day"] == "2026-09-15"
-    assert [r["kind"] for r in await rows(app)] == ["todo"]
+    assert await rows(app) == []  # its words aren't in the line
     await look(app, notes=[entry])
-    assert local.asked.count("lines") == 1  # unchanged lines aren't read again
+    assert local.asked.count("lines") == 1 and await app.signals.note_lines(NOW) == {}
+
+
+async def test_whoever_is_named_has_to_do_it(app, local):
+    await write(app, local, "Bob brings the garden keys on Friday", "promise", by="Bob")
+    await write(app, local, "Mia waters the plants on Friday", "promise", by="Mia")
+    assert {(r["kind"], r["owner"], r["person"], r["due_at"]) for r in await rows(app)} == {
+        ("waiting_on_them", "them", "Bob", "2026-09-18"), ("promised", "me", "", "2026-09-18")}
 
 
 async def test_private_notes_and_mail_teach_the_memory_nothing(app, local):
-    local.kinds = [{"line": 1, "kind": "decision"}]
     local.open = [asks("We decided on the red one")]
     await look(app, notes=[note("We decided to sell the house next year", private=True)], conversations=[talk(("Ann", "We decided on the red one", 0))])
-    assert await app.memory.list_facts() == []
+    assert await app.memory.list_facts() == [] and await app.signals.note_lines(NOW) == {} and "lines" not in local.asked
 
 
 async def test_the_later_day_replaces_the_earlier_whatever_was_learned_first(app, local):
-    local.kinds, local.relation = [{"line": 1, "kind": "decision"}], "replaces"
-    await look(app, notes=[note("The garden shop opens at nine in the morning")])
-    await look(app, notes=[note("The garden shop opens at eight in the morning", said=NOW - timedelta(days=1))])
+    local.relation = "replaces"
+    await write(app, local, "The garden shop opens at nine in the morning", "decision")
+    await write(app, local, "The garden shop opens at eight in the morning", "decision", said=NOW - timedelta(days=1))
     await look(app)
     state = {f["content"].split("at ")[1][:5]: f["state"] for f in await app.memory.list_facts(state="all")}
     assert state["nine "] == "current" and state["eight"] == "superseded"
 
 
 async def test_a_contradiction_is_kept_and_named(app, local):
-    local.kinds, local.relation = [{"line": 1, "kind": "rule"}], "conflicts"
-    await look(app, notes=[note("Never water the garden at noon in summer", said=NOW - timedelta(days=1))])
-    await look(app, notes=[note("Water the garden at noon in summer today")])
+    local.relation = "conflicts"
+    await write(app, local, "Never water the garden at noon in summer", "rule", said=NOW - timedelta(days=1))
+    await write(app, local, "Water the garden at noon in summer today", "decision")
     await look(app)
     [conflict] = await rows(app, where="kind = 'conflict'")
     assert "Never water" in conflict["text"] and all(f["state"] == "current" for f in await app.memory.list_facts())

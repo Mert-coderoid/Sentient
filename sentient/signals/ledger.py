@@ -1,6 +1,7 @@
 """What is open and what holds: duties in ``signals``, lasting knowledge in the memory's ``facts``.
 
-The local model reads each new version of a conversation or note once and only marks sentences. Everything that has
+The local model reads each new version of a conversation once and only marks sentences. Of the user's own notes it only
+picks lines; the timed check-in, which may see those notes anyway, sorts them in the same request. Everything that has
 consequences is decided here by code: whose duty it is, when to look at it again, what replaces what, and when
 something is over. Over needs proof: the words of a later message, the source's own state, or the user saying so.
 A source that can't be read, an entry that is no longer listed or a model that doesn't answer proves nothing.
@@ -20,8 +21,8 @@ from typing import Any
 from sentient.llm.locality import runs_here
 from sentient.memory.vectors import cosine, pack, unpack
 from sentient.signals.dates import named_days
-from sentient.signals.judge import LocalModel, Message, Open
-from sentient.signals.readers import Conversation, Event, Line, Note, _hash
+from sentient.signals.judge import LocalModel, Message, Open, contains, plain
+from sentient.signals.readers import Conversation, Event, Note, _hash
 from sentient.tools.builtin.time_tool import resolve_tz
 from sentient.worklog.readers import clean
 
@@ -30,6 +31,7 @@ log = logging.getLogger(__name__)
 LASTING = ("decision", "rule", "preference", "owns")
 NOTE_KINDS = {"promise": "promised", "waiting": "waiting_on_them", "todo": "todo", "research": "research"}
 QUIET_DAYS = {"promised": 3, "todo": 14, "agent_waiting": 0}   # without a day: when a word is worth it
+CANDIDATE, CANDIDATE_DAYS, CANDIDATES_SHOWN = "candidate", 3, 6
 LINES_AT_ONCE, CHARS_AT_ONCE = 12, 2500
 ALIKE = 0.6                 # bge-m3: below this two short texts are hardly ever about one matter
 SAME_ADDRESS = 0.45         # a mail between the same two people
@@ -52,7 +54,7 @@ def references(text: str) -> set[str]:
 class Ledger:
     """One look's work on the stored state. ``allow`` counts and limits every question to the local model."""
 
-    def __init__(self, app: Any, model: LocalModel, allow: Allow, now: datetime):
+    def __init__(self, app: Any, model: LocalModel | None, allow: Allow | None, now: datetime):
         self.app, self.model, self.allow, self.now = app, model, allow, now
         self.store = app.store
         self.zone = resolve_tz(app.config.assistant.timezone)
@@ -183,7 +185,10 @@ class Ledger:
 
     # ------------------------------------------------------------------ notes
     async def notes(self, note: Note) -> None:
-        """Read the lines of a note that haven't been read: a few at a time, so a long entry takes several looks."""
+        """Pick the lines of a shareable note worth sorting: a few at a time, so a long entry takes several looks. Private
+        notes are left alone: nothing on this computer sorts them well enough."""
+        if note.private:
+            return
         lines, size = [], 0
         for line in note.lines:
             if await self.seen(f"line:{line.key(note.project)}"):
@@ -194,28 +199,55 @@ class Ledger:
             size += len(line.text)
         if not lines:
             return
-        kinds = dict(await self._ask(self.model.sort, [line.text for line in lines]))
+        picked = {i for i, _ in await self._ask(self.model.sort, [line.text for line in lines])}
         for i, line in enumerate(lines):
-            kind = kinds.get(i, "")
-            if kind in LASTING and not note.private:
-                await self._learn(note, line, kind)
-            elif kind in NOTE_KINDS:
-                due = line.due.isoformat() if line.due else next(iter(named_days(line.text, line.said)), "")
-                await self.open(key=f"note:{line.key(note.project)}", kind=NOTE_KINDS[kind], source=note.source, project=note.project,
-                                private=note.private, text=line.text, quote=line.text, since=self._at(line.said), due=due, done_when="report")
-            await self.note_seen(f"line:{line.key(note.project)}", said=kind)
+            await self.note_seen(f"line:{line.key(note.project)}", said={
+                "state": CANDIDATE, "text": line.text, "project": note.project, "source": note.source, "path": note.path,
+                "day": line.said.isoformat(), "due": line.due.isoformat() if line.due else ""} if i in picked else None)
         await self._count("notes_read")
 
-    async def _learn(self, note: Note, line: Line, kind: str) -> None:
+    async def candidates(self) -> dict[str, dict]:
+        """Lines the local model picked that nobody has sorted yet, newest first. Half of its picks are mere reports, so
+        none counts before the check-in's model has sorted it."""
+        rows = await self.store.fetchall(
+            "SELECT key, said FROM signal_verdicts WHERE key LIKE 'line:%' AND json_extract(said, '$.state') = ? AND at >= ?"
+            " ORDER BY at DESC, rowid DESC LIMIT ?", (CANDIDATE, (self.now - timedelta(days=CANDIDATE_DAYS)).isoformat(), CANDIDATES_SHOWN))
+        return {r["key"]: json.loads(r["said"]) for r in rows}
+
+    async def keep(self, shown: dict[str, dict], answers: Any) -> None:
+        """Store what the check-in's model made of the lines it was shown. Its words must stand in the line; a line it
+        left out was a report."""
+        said = {str(a.get("id")): a for a in answers if isinstance(a, dict)} if isinstance(answers, list) else {}
+        for key, line in shown.items():
+            answer = said.get(key.removeprefix("line:"), {})
+            kind, words = answer.get("kind"), clean(answer.get("words"), 400)
+            if not contains(line["text"], words):
+                kind = None
+            if kind in LASTING:
+                await self._learn(line, words, kind)
+            elif kind in NOTE_KINDS:
+                by = str(answer.get("by") or "").strip()
+                others = bool(by) and plain(by) not in (plain(self.me), "me", "the user") and contains(line["text"], by, 1)
+                said_on = date.fromisoformat(line["day"])
+                await self.open(
+                    key=key.replace("line:", "note:"), kind=NOTE_KINDS["waiting" if others else kind], source=line["source"], project=line["project"],
+                    private=False, text=words, quote=words, since=self._at(said_on), due=line["due"] or next(iter(named_days(words, said_on)), ""),
+                    person=by if others else "", done_when="report")
+            else:
+                kind = None
+            await self.note_seen(key, said=line | {"state": kind or "report"})
+            await self._count("note_lines_kept" if kind else "note_lines_dropped")
+
+    async def _learn(self, line: dict, words: str, kind: str) -> None:
         """Keep a decision, rule, preference or possession as a memory, in the user's own words and with its day."""
         memory = self.app.memory
-        if memory is None or "[hidden]" in line.text or "[mail]" in line.text:
+        if memory is None or "[hidden]" in words or "[mail]" in words:
             return
         folder = await self.store.fetchone(
-            "SELECT d.id, d.scope FROM folders d WHERE ? LIKE d.path || '/%' ORDER BY LENGTH(d.path) DESC LIMIT 1", (note.path,))
-        ref = {"kind": "note", "title": f"{note.project}, {line.said}", "path": note.path, "quote": line.text, "day": line.said.isoformat(),
+            "SELECT d.id, d.scope FROM folders d WHERE ? LIKE d.path || '/%' ORDER BY LENGTH(d.path) DESC LIMIT 1", (line["path"],))
+        ref = {"kind": "note", "title": f"{line['project']}, {line['day']}", "path": line["path"], "quote": line["text"], "day": line["day"],
                "says": kind, **({"folder_id": folder["id"]} if folder else {})}
-        saved = await memory.remember(f"{note.project}: {line.text}", source=f"folder:{folder['id']}" if folder else note.source,
+        saved = await memory.remember(f"{line['project']}: {words}", source=f"folder:{folder['id']}" if folder else line["source"],
                                       use_llm=False, scope=folder["scope"] if folder else None, ref=ref)
         if saved["action"] != "ADD":
             return

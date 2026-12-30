@@ -93,6 +93,7 @@ BRIEF_RUN_MAX = timedelta(hours=1)  # a brief still running after this long is s
 SOON = timedelta(hours=12)        # a change to something this near is told now, also when it is already tomorrow
 SAME_MEANING = 0.8                # cosine from which two suggestions say the same
 MIN_QUOTE = 12
+NOTE_LINE_CHARS = 300
 # parts of a check-in that are Sentient's own words, not something it knows
 _NOT_EVIDENCE = {"user", "suggestions_already_made_last_24h", "user_preferences"}
 URGENT_SIGNAL = 0.8               # a signal this useful may start a check between the set times
@@ -1943,6 +1944,11 @@ class ProactiveEngine(Service):
             system += prompts.CHECK_NOTE.format(language=language_name(self.app.config.assistant.language))
         else:
             system += prompts.HEARTBEAT_CONFIDENCE_NOTE.format(threshold=self.threshold_for(0))
+        note_lines = await self.app.signals.note_lines(now) if only_new else {}
+        if note_lines:  # sorted along with the check: no request of its own
+            situation["note_lines"] = [{"id": key.removeprefix("line:"), "day": n["day"], "project": n["project"], "line": n["text"][:NOTE_LINE_CHARS]}
+                                       for key, n in note_lines.items()]
+            system += prompts.NOTE_LINES_NOTE
         await count("asked")
         try:
             text = await self.app.llm.complete_text(
@@ -1967,7 +1973,12 @@ class ProactiveEngine(Service):
         except ValueError:
             await count("unreadable_answer")
             return None
-        if not isinstance(parsed, dict) or parsed.get("actionable") is False:
+        if not isinstance(parsed, dict):
+            return None
+        if note_lines and isinstance(parsed.get("notes"), list):
+            await self.app.signals.sort_notes(note_lines, parsed["notes"], now)
+        if parsed.get("actionable") is False:
+            await count("stayed_quiet")
             return None
         parsed.setdefault("actionable", True)
         desc = " ".join(str(parsed.get("suggestion_description") or "").split())

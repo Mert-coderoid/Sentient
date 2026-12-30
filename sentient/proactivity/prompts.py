@@ -195,6 +195,19 @@ text from it there. In the description say what it is about and what the user sh
 sentences.
 """
 
+NOTE_LINES_NOTE = """
+A second, separate task: note_lines are lines of the user's own work notes. Most only report what was done; leave those
+out. Add a key "notes" to your JSON, a list with one object for each line that matters for longer:
+- id: the line's id
+- kind: "decision" (something was chosen), "rule" (how things have to be done from now on), "preference", "owns" (something
+  the user has), or, for what is still open after the line was written: "promise" (the user promised it to somebody),
+  "waiting" (somebody else has to do it), "todo" (the user has to do it), "research" (a question still being looked into)
+- by: the name of whoever has to do it, as written in the line, or ""
+- words: the sentence that says it, copied word for word from the line
+An idea or question is no decision, and a request of somebody is no promise of the user. If you have nothing to suggest,
+answer {"actionable": false, "notes": [...]} instead of NO_REPLY.
+"""
+
 CHANGED_NOTE = (
     "The user dismissed a suggestion about an earlier version of this. It has really changed since, so judge this version "
     "on its own."

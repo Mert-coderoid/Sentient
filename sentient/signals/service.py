@@ -472,6 +472,13 @@ class SignalService(Service):
             await self.count("closed_by_mistake", 1, now)
         return bool(done.rowcount)
 
+    async def note_lines(self, now: datetime) -> dict[str, dict]:
+        """Lines of shareable notes that wait to be sorted by the check-in."""
+        return await Ledger(self.app, None, None, now).candidates() if self.cfg.enabled else {}
+
+    async def sort_notes(self, shown: dict[str, dict], answers: Any, now: datetime) -> None:
+        await Ledger(self.app, None, None, now).keep(shown, answers)
+
     async def unproven(self, claims: list[tuple[str, str]]) -> str:
         """The first claim its passage doesn't prove, by the local model's word; "" when all hold or none is set up."""
         if not self.cfg.judge_model:
@@ -536,7 +543,7 @@ class SignalService(Service):
             "unread_sources": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("unread:")},
             "pages_compared": counts.get("pages", 0),
             "judged_locally": {k: counts.get(k, 0) for k in (
-                "judged", "needs_user", "waits_for_others", "needs_nobody", "notes_read", "not_judged", "not_worded")},
+                "judged", "needs_user", "waits_for_others", "needs_nobody", "notes_read", "note_lines_kept", "note_lines_dropped", "not_judged", "not_worded")},
             "duties": await self._duty_numbers(counts, now),
             "learned": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("learned:")},
             "relations": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("relation:")},

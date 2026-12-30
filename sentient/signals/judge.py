@@ -106,10 +106,10 @@ def plain(text: Any) -> str:
     return " ".join(re.findall(r"\w+", str(text).lower()))
 
 
-def contains(text: str, quote: str) -> bool:
+def contains(text: str, quote: str, words: int = MIN_QUOTE_WORDS) -> bool:
     """Whether ``quote`` stands in ``text`` word for word, whatever the punctuation."""
     q = plain(quote)
-    return len(q.split()) >= MIN_QUOTE_WORDS and f" {q} " in f" {plain(text)} "
+    return len(q.split()) >= words and f" {q} " in f" {plain(text)} "
 
 
 def copies(text: str, source: str) -> bool:
