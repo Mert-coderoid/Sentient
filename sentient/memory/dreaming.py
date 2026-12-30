@@ -225,7 +225,14 @@ class DreamingService(Service):
         last = await self.last_activity()
         if last is not None and now - last < timedelta(minutes=cfg.require_idle_minutes):
             return False, "user is active"
+        if cfg.only_after_changes and not await self._memory_changed():
+            return False, "no memory changed"
         return True, "due"
+
+    async def _memory_changed(self) -> bool:
+        last = await self.app.store.fetchone("SELECT MAX(started_at) AS t FROM dreams WHERE status = 'completed'")
+        fact = await self.app.store.fetchone("SELECT MAX(updated_at) AS t FROM facts")
+        return bool(fact and fact["t"]) and (not last or not last["t"] or fact["t"] > last["t"])
 
     async def tick(self, now: datetime | None = None) -> dict | None:
         """Scheduler step: run a dream if one is due. Returns the finished Dream or None."""

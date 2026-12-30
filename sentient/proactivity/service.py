@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import inspect
 import json
 import logging
@@ -111,6 +112,10 @@ class SuggestionError(Exception):
 
 async def _maybe_await(value: Any) -> Any:
     return await value if inspect.isawaitable(value) else value
+
+
+def _mark(entry: dict) -> str:
+    return hashlib.sha256(json.dumps(entry, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
 def _iso(dt: datetime) -> str:
@@ -222,8 +227,8 @@ class ProactiveEngine(Service):
                 self._background.add(task)
                 task.add_done_callback(self._background.discard)
 
-    async def _tick(self) -> None:
-        now = datetime.now(UTC)
+    async def _tick(self, now: datetime | None = None) -> None:
+        now = now or datetime.now(UTC)
         # polling also feeds triggered tasks (poll_source publishes source.items), so it runs while either consumer exists
         consumers = self.cfg.enabled or hasattr(self.app.tasks, "handle_event")
         if consumers and await self._due("proactivity.poll_last_run", timedelta(minutes=self.cfg.poll_interval_minutes), now):
@@ -232,6 +237,8 @@ class ProactiveEngine(Service):
             "proactivity.heartbeat_last_run", timedelta(minutes=self.cfg.heartbeat_minutes), now
         ):
             await self.heartbeat()
+        if self.cfg.enabled and (await self._check_time_due(now) or await self._urgent_check_due(now)):
+            await self.heartbeat(now, role=self.cfg.check_role, only_new=True)
         if self.cfg.enabled and self.cfg.followups.enabled and await self._followups_due(now):
             await self.run_followups(now=now)
         if self.cfg.enabled:
@@ -239,6 +246,42 @@ class ProactiveEngine(Service):
             await self.flush_deferred()
         await self.expire_stale(now)
         await self.brief.expire(now)
+
+    async def _check_time_due(self, now: datetime) -> bool:
+        """The latest of today's ``check_times`` has passed and hasn't run. Times missed while off run once."""
+        local = now.astimezone(resolve_tz(self.app.config.assistant.timezone))
+        passed = [t for t in self.cfg.check_times if t <= local.strftime("%H:%M")]
+        if not passed:
+            return False
+        slot = f"{local.date().isoformat()} {max(passed)}"
+        if await self.app.store.get_meta("proactivity.check_last_slot") == slot:
+            return False
+        await self.app.store.set_meta("proactivity.check_last_slot", slot)
+        return True
+
+    async def _urgent_check_due(self, now: datetime) -> bool:
+        """A task failed that no check has seen yet, and today's urgent checks are not used up."""
+        if not (self.cfg.check_times and self.cfg.urgent_checks_per_day) or self._quiet(now):
+            return False
+        failed = {_mark(t) for t in await self._tasks_needing_attention() if t["status"] == "error"}
+        if not failed - await self._seen_marks():
+            return False
+        day = now.astimezone(resolve_tz(self.app.config.assistant.timezone)).date().isoformat()
+        used = json.loads(await self.app.store.get_meta("proactivity.urgent_checks") or "{}")
+        if used.get(day, 0) >= self.cfg.urgent_checks_per_day:
+            return False
+        await self.app.store.set_meta("proactivity.urgent_checks", json.dumps({day: used.get(day, 0) + 1}))
+        return True
+
+    async def _seen_marks(self) -> set[str]:
+        return set(json.loads(await self.app.store.get_meta("proactivity.check_seen") or "[]"))
+
+    async def _tasks_needing_attention(self) -> list[dict]:
+        return [
+            {"name": t.get("name"), "status": t.get("status"), "description": (t.get("description") or "")[:200]}
+            for t in await self._task_list()
+            if t.get("status") in ATTENTION_STATUSES
+        ][:8]
 
     async def _due(self, key: str, every: timedelta, now: datetime) -> bool:
         raw = await self.app.store.get_meta(key)
@@ -1604,21 +1647,20 @@ class ProactiveEngine(Service):
                     upcoming.append(ev)
         return upcoming
 
-    async def heartbeat(self, now: datetime | None = None) -> dict | None:
+    async def heartbeat(
+        self, now: datetime | None = None, *, role: str = "fast", only_new: bool = False
+    ) -> dict | None:
         """Periodic check-in with no trigger (OpenClaw-style). Gathers a compact picture of the user's day;
         the model answers NO_REPLY unless one nudge is worth an interruption. Skipped during quiet hours
-        (nudges are about now, so they are not held) and after ``heartbeat_daily_cap`` check-in suggestions."""
+        (nudges are about now, so they are not held) and after ``heartbeat_daily_cap`` check-in suggestions.
+        ``only_new``: also skipped when nothing in it changed since the last check that reached the model."""
         now = now or datetime.now(UTC)
         if self._quiet(now):
             return None
         if await self.heartbeats_today(now) >= self.cfg.heartbeat_daily_cap:
             return None
         upcoming = await self._upcoming_events(now)
-        attention = [
-            {"name": t.get("name"), "status": t.get("status"), "description": (t.get("description") or "")[:200]}
-            for t in await self._task_list()
-            if t.get("status") in ATTENTION_STATUSES
-        ][:8]
+        attention = await self._tasks_needing_attention()
         expiring = []
         if self.app.memory is not None:
             with contextlib.suppress(Exception):
@@ -1627,6 +1669,9 @@ class ProactiveEngine(Service):
                     for f in await self.app.memory.expiring_soon(timedelta(days=1))
                 ][:8]
         if not (upcoming or attention or expiring):
+            return None
+        seen = {_mark(entry) for entry in [*upcoming, *attention, *expiring]}
+        if only_new and seen <= await self._seen_marks():
             return None
         recent_desc = await self._recent_descriptions(now)
         situation: dict[str, Any] = {
@@ -1645,7 +1690,7 @@ class ProactiveEngine(Service):
             situation["about_the_user"] = about
         try:
             text = await self.app.llm.complete_text(
-                "fast",
+                role,
                 [
                     {"role": "system", "content": prompts.HEARTBEAT_SYSTEM},
                     {"role": "user", "content": json.dumps(situation, default=str, ensure_ascii=False)},
@@ -1654,6 +1699,7 @@ class ProactiveEngine(Service):
         except Exception as exc:
             log.warning("heartbeat failed: %s", exc)
             return None
+        await self.app.store.set_meta("proactivity.check_seen", json.dumps(sorted(seen)))
         text = (text or "").strip()
         if not text or text.strip("`\"' .").upper().startswith("NO_REPLY") or (len(text) < 40 and "NO_REPLY" in text.upper()):
             return None

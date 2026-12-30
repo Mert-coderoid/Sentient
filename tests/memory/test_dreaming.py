@@ -384,3 +384,19 @@ async def test_local_timezone_is_used(app):
     utc_2130 = datetime(2026, 9, 14, 21, 30, tzinfo=UTC)  # 03:00 in Kolkata on the 15th
     assert await app.dreaming.is_due(utc_2130 - timedelta(minutes=1)) == (False, "not yet time")
     assert await app.dreaming.is_due(utc_2130 + timedelta(minutes=1)) == (True, "due")
+
+
+async def test_a_night_without_changes_can_be_skipped(app):
+    dreaming, cfg = app.dreaming, app.config.dreaming
+    app.config.assistant.timezone = "UTC"
+    cfg.time, cfg.require_idle_minutes = "03:00", 0
+    night = datetime.now(UTC).replace(hour=4, minute=0) + timedelta(days=1)
+    assert await dreaming.is_due(night) == (True, "due")  # off: every night, as before
+    cfg.only_after_changes = True
+    assert await dreaming.is_due(night) == (False, "no memory changed")
+    await add_fact(app.memory, "Maya moved to Lisbon")
+    assert await dreaming.is_due(night) == (True, "due")
+    await dreaming.run()
+    assert await dreaming.is_due(night + timedelta(days=1)) == (False, "no memory changed")
+    await add_fact(app.memory, "Maya learns Portuguese")
+    assert await dreaming.is_due(night + timedelta(days=1)) == (True, "due")

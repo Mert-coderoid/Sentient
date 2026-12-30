@@ -201,3 +201,80 @@ async def test_heartbeat_context_and_no_reply(app, fake_tasks):
     assert (await pro.heartbeat())["status"] == "pending"
     llm.text_replies.append(RETRY_JSON.replace("Retry the Weekly digest task", "Prepare a short note for Design review"))
     assert await pro.heartbeat() is None
+
+
+async def test_check_times_run_once_each_and_only_with_something_new(app, fake_tasks):
+    pro, llm, cfg = app.proactivity, app.fake, app.config.proactivity
+    app.config.assistant.timezone = "Europe/Berlin"
+    cfg.check_times, cfg.check_role, cfg.quiet_hours = ["09:00", "14:00", "19:00"], "primary", ""
+    cfg.followups.enabled = False
+    day = datetime(2026, 9, 15, tzinfo=UTC)  # Berlin is two hours ahead
+
+    async def at(hour: int, minute: int = 0) -> int:
+        before = len(llm.text_calls)
+        llm.text_replies.append("NO_REPLY")
+        await pro._tick(day + timedelta(hours=hour, minutes=minute))
+        if len(llm.text_calls) == before:
+            llm.text_replies.pop()
+        return len(llm.text_calls) - before
+
+    fake_tasks.tasks = [FAILED_TASK]
+    assert await at(6, 59) == 0  # 08:59
+    assert await at(7) == 1  # 09:00
+    assert llm.text_calls[-1]["role"] == "primary"
+    assert await at(7, 1) == 0 and await at(11, 59) == 0
+    assert await at(12) == 0  # 14:00, and nothing changed
+    fake_tasks.tasks = [FAILED_TASK, {"name": "Invoice run", "status": "error", "description": "no paper"}]
+    assert await at(12, 30) == 0  # new, but it waits for the next set time
+    assert await at(17, 20) == 1  # 19:00 was missed while off: once, late
+    fake_tasks.tasks = [FAILED_TASK]  # one is solved: nothing new to look at
+    assert await at(24 + 13) == 0
+    fake_tasks.tasks = []
+    assert await at(24 + 17) == 0
+
+
+async def test_a_failed_check_is_not_taken_for_a_seen_one(app, fake_tasks):
+    pro, llm = app.proactivity, app.fake
+    fake_tasks.tasks = [FAILED_TASK]
+    complete = llm.complete_text
+
+    async def refuse(*a, **kw):
+        raise RuntimeError("budget reached")
+
+    llm.complete_text = refuse
+    assert await pro.heartbeat(only_new=True) is None
+    llm.complete_text = complete
+    llm.text_replies.append("NO_REPLY")
+    await pro.heartbeat(only_new=True)
+    assert len(llm.text_calls) == 1
+    await pro.heartbeat(only_new=True)
+    assert len(llm.text_calls) == 1
+
+
+async def test_no_check_times_means_no_extra_check(app, fake_tasks):
+    fake_tasks.tasks = [FAILED_TASK]
+    assert app.config.proactivity.check_times == []
+    assert await app.proactivity._check_time_due(datetime.now(UTC)) is False
+
+
+async def test_a_failed_task_gets_one_urgent_check_a_day(app, fake_tasks):
+    pro, llm, cfg = app.proactivity, app.fake, app.config.proactivity
+    app.config.assistant.timezone = "UTC"
+    cfg.check_times, cfg.urgent_checks_per_day, cfg.followups.enabled = ["09:00", "19:00"], 1, False
+    llm.text_replies += ["NO_REPLY"] * 5
+    noon = datetime(2026, 9, 15, 12, tzinfo=UTC)
+    await pro._tick(noon)  # 09:00, late: nothing to look at
+    assert llm.text_calls == []
+    waiting = {"name": "Invoice run", "status": "approval_pending", "description": "needs ok"}
+    fake_tasks.tasks = [waiting]
+    await pro._tick(noon + timedelta(minutes=1))
+    assert llm.text_calls == []  # waiting for an answer is not urgent
+    fake_tasks.tasks = [waiting, FAILED_TASK]
+    await pro._tick(noon + timedelta(minutes=2))
+    await pro._tick(noon + timedelta(minutes=3))
+    assert len(llm.text_calls) == 1
+    fake_tasks.tasks = [waiting, FAILED_TASK, {"name": "Backup", "status": "error", "description": "disk full"}]
+    await pro._tick(noon + timedelta(minutes=4))
+    assert len(llm.text_calls) == 1  # used up for today: it waits for 19:00
+    await pro._tick(noon + timedelta(hours=7))
+    assert len(llm.text_calls) == 2

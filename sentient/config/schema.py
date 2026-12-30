@@ -873,6 +873,15 @@ class ProactivityConfig(BaseModel):
     heartbeat_minutes: int = Field(
         0, ge=0, description="Periodic check-in with no trigger (0 = off). Uses the fast model."
     )
+    check_times: list[Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")]] = Field(
+        default_factory=list,
+        description="Local times (HH:MM) of one check-in over everything at once, for example 09:00 and 19:00. Nothing "
+        "new since the last one: no model is called. Works next to the periodic check-in above.",
+    )
+    check_role: Literal["fast", "primary"] = Field("fast", description="Model role for the check-ins at set times.")
+    urgent_checks_per_day: int = Field(
+        0, ge=0, le=24, description="Between the set times, check at once when a task fails, at most this often a day."
+    )
     sources: list[str] = Field(
         default_factory=lambda: ["gmail", "gcalendar"], description="Connected apps watched for new items."
     )
@@ -1306,6 +1315,7 @@ class DreamingConfig(BaseModel):
     require_idle_minutes: int = Field(
         30, ge=0, le=1440, description="Only dream when you have not chatted for this many minutes."
     )
+    only_after_changes: bool = Field(False, description="Skip a night when no memory was added or changed since the last.")
     role: str = Field("fast", description="Model role used to merge memories and confirm contradictions.")
     max_facts: int = Field(500, ge=10, le=20000, description="Most recent facts reviewed per dream.")
     max_model_calls: int = Field(20, ge=0, le=500, description="Upper bound on model calls for merging and contradictions.")
