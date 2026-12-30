@@ -277,14 +277,17 @@ def duty_links(
         core = SentientApp(load_config(), enable_background=False)
         await core.store.open()
         try:
-            pairs = {_hash(p["key"], p["ref"])[:6]: p for p in await core.signals.links(days)}
+            async def listed() -> dict[str, dict]:
+                return {_hash(p["key"], p["ref"])[:6]: p for p in await core.signals.links(days)}
+
+            pairs = await listed()
             for given, related in ((wrong, False), (right, True)):
                 if given and given not in pairs:
                     console.print(f"[red]There is no pair {given} in the last {days} days.[/red]")
                     raise typer.Exit(1)
                 if given:
                     await core.signals.judge_link(pairs[given]["key"], pairs[given]["ref"], related)
-            return [{"id": i} | p for i, p in pairs.items() if not (wrong or right) or i in (wrong, right)]
+            return [{"id": i} | p for i, p in (await listed()).items() if not (wrong or right) or i in (wrong, right)]
         finally:
             await core.store.close()
 
