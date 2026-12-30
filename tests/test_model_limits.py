@@ -10,6 +10,7 @@ import threading
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import litellm
 import pytest
 
 from sentient.app import SentientApp
@@ -75,6 +76,8 @@ def api():
 
 @pytest.fixture
 async def app(api, isolated_home, monkeypatch):
+    # LiteLLM keeps one client for all streams: over aiohttp, a later test's respx mock couldn't catch it
+    monkeypatch.setattr(litellm, "disable_aiohttp_transport", True)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-only")
     cfg = SentientConfig()
     m = cfg.models
