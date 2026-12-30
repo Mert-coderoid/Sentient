@@ -259,6 +259,7 @@ class SignalService(Service):
             await book.remember(found.events + [
                 Event(f"line:{line.key(n.project)}", n.source, n.project, n.private, _iso(min(now, book.end_of(line.said))), line.text)
                 for n in found.notes for line in n.lines if (book.today - line.said).days <= readers.NEW_DAYS])
+            await book.link(asking=False)
             here = {c.key: c for c in found.conversations}
             lanes: dict[str, Callable] = {
                 "mail": lambda: book.read_next("mail", here), "claude_code": lambda: book.read_next("claude_code", here),

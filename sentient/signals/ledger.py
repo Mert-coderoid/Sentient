@@ -401,9 +401,10 @@ class Ledger:
             await self._many(f"UPDATE {table} SET vector = ? WHERE {key} = ?",
                                          [(pack(v), r["id"]) for v, r in zip(vectors, rows, strict=False)])
 
-    async def link(self) -> bool:
+    async def link(self, asking: bool = True) -> bool:
         """Find which open duty an event is about, up to the first question: each new event against the duties open now,
-        then each duty learned since against the events known before it. Nothing is compared twice."""
+        then each duty learned since against the events known before it. Nothing is compared twice. Not ``asking``: only
+        settle what resembles nothing, which is nearly all and costs no question."""
         duties = await self.store.fetchall(f"SELECT * FROM signals WHERE closed_at IS NULL AND {CAN_BE_LINKED}")
         asked = self.asked
         for row in await self.store.fetchall("SELECT * FROM signal_events WHERE checked_at IS NULL ORDER BY at"):
@@ -413,6 +414,8 @@ class Ledger:
             if able and self.by_meaning and row["vector"] is None:
                 continue  # its meaning isn't known yet: that is no answer
             best = max((m for d in able if (m := self._likeness(d, e, row["vector"]))), key=lambda m: m[0], default=None)
+            if best and not asking:
+                continue
             if best:
                 await self._try(best[1], e, best[0], f"event:{e.ref}")
             await self.store.execute("UPDATE signal_events SET checked_at = ? WHERE ref = ?", (self.now.isoformat(), e.ref))
@@ -425,6 +428,8 @@ class Ledger:
             if self.by_meaning and d["vector"] is None:
                 continue
             found = [(m[0], e) for r in rows if self._possible(d, e := _event(r)) and (m := self._likeness(d, e, r["vector"]))]
+            if found and not asking:
+                continue
             for score, e in sorted(found, key=lambda f: (f[0], f[1].at), reverse=True)[:LATE_COMPARED]:
                 if await self._try(d, e, score, f"duty:{d['key']}:{e.ref}"):
                     break

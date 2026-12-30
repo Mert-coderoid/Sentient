@@ -464,6 +464,19 @@ async def test_much_mail_does_not_keep_the_rest_waiting(app, local):
     assert asked["notes"] >= 12 and asked["mail"] >= 30  # every new line was read on the way, one a look
 
 
+async def test_events_about_nothing_open_need_no_turn(app, local):
+    local.open = [asks("I will send the garden plan", "promise", task="send the garden plan")]
+    await look(app, conversations=[talk(("Mia", "I will send the garden plan", 5))])
+    local.open = []
+    await app.store.execute("INSERT OR REPLACE INTO signal_counts VALUES('2026-09-15', 'asked:links', 40)")  # it had its share
+    events = [Event(f"commit:{i}", "git", "", True, NOW.isoformat(), f"something else entirely {i}", "committed") for i in range(9)]
+    talks = [talk(("Ann", f"Letter {i}", 0), key=f"mail:{i}") for i in range(9)]
+    await look(app, NOW + timedelta(minutes=1), conversations=talks, events=[*events, letter("mail:z:1", "Hi, here is the garden plan", 0)])
+    assert "same_matter" not in local.asked
+    waiting = (await app.signals.report(1000))["waiting"]
+    assert "links:git" not in waiting and waiting["links:mail"]["count"] == 1  # only this one needs a question
+
+
 async def test_what_the_limit_left_out_is_read_later_whatever_its_age(app, local):
     app.config.signals.judgements_per_day = 2
     local.kinds = [{"line": 1, "kind": "todo"}]

@@ -221,7 +221,7 @@ async def _note(app, folder: Path, heading: str, text: str, clipped: str | None 
 
 
 async def test_dated_notes_of_that_day_on(app, root):
-    today = NOW.date().isoformat()
+    today = NOW.astimezone().date().isoformat()
     await _note(app, root / "garden", f"Journal > {today} Beds", "Dug the first one.")
     await _note(app, root / "garden", f"Journal > {today} Beds", "And the second.")
     await _note(app, root / "garden", "Journal > 2020-01-01 Old", "x")
