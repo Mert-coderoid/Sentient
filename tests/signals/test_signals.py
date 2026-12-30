@@ -117,7 +117,7 @@ def test_a_whole_conversation_between_people_is_read():
 
 
 def test_a_conversation_is_shortened_from_its_old_end():
-    a, b, c = (Message(w, False, "2026-09-01", w * n) for w, n in (("a", 4000), ("b", 3000), ("c", 3000)))
+    a, b, c = (Message(w, False, "2026-09-01", w * n) for w, n in (("a", 3000), ("b", 2000), ("c", 2000)))
     assert [m.text[0] for m in fit([a, b, c])] == ["b", "c"]
     [one] = fit([Message("a", False, "2026-09-01", "start" + "x" * 9000 + "the end")])
     assert one.text.startswith("start") and one.text.endswith("the end") and len(one.text) < CONVERSATION_CHARS + 20
