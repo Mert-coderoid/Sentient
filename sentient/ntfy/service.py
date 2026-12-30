@@ -37,6 +37,7 @@ MORE = ("known", "wrong", "later")
 DUTY, DUTY_MORE, DUTY_RATE = ("done", "postpone", "more"), ("dropped", "wrong", "rate"), ("useful", "useless", "known")
 PUT_OFF = {"day": 1, "days": 3, "week": 7}
 PAIR = {"same": True, "apart": False}
+CLOSING = {"yes": True, "notyet": False}
 ASKS_ON = ("more", "postpone", "rate")  # these lead to other buttons
 QUIET = 2  # priority of what only answers a button
 MAX_AGE = timedelta(hours=12)
@@ -90,7 +91,7 @@ class NtfyService(Service):
         for r in rows:
             suggestion = json.loads(r["payload"])["suggestion"]
             about, _ = await self.app.signals.about(r["nid"])
-            await self._publish(self._message(r["nid"], suggestion["description"], {"duty": DUTY, "link": tuple(PAIR)}.get(about, FIRST)))
+            await self._publish(self._message(r["nid"], suggestion["description"], {"duty": DUTY, "link": tuple(PAIR), "closing": tuple(CLOSING)}.get(about, FIRST)))
             await self.app.store.execute(
                 "INSERT OR REPLACE INTO ntfy_sent(notification_id, sent_at) VALUES(?,?)", (r["nid"], now_iso())
             )
@@ -169,6 +170,11 @@ class NtfyService(Service):
                 return await self._on_duty(nid, what, answer)
             if about == "link" and answer in PAIR:
                 return await self._on_link(nid, what, PAIR[answer])
+            if about == "closing" and answer in CLOSING:
+                if not await self.app.signals.judge_closing(int(what), CLOSING[answer]):
+                    return False
+                await self._publish(self._message(nid, say(self.app.config.assistant.language, "said_right" if CLOSING[answer] else "said_wrong"), (), QUIET))
+                return True
             if answer == "more":
                 await self._publish(self._message(nid, await self.app.proactivity.details(nid), DUTY_MORE if about == "duty" else MORE))
             elif answer in RATINGS:

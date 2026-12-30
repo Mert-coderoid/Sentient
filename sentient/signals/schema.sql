@@ -95,6 +95,20 @@ CREATE TABLE IF NOT EXISTS signal_evidence (
     PRIMARY KEY (key, ref)
 );
 
+-- Every time something was closed, by whom and on what proof. It outlives a reopening, so mistakes can be counted.
+CREATE TABLE IF NOT EXISTS signal_closings (
+    id          INTEGER PRIMARY KEY,
+    key         TEXT NOT NULL,
+    at          TEXT NOT NULL,
+    how         TEXT NOT NULL,            -- done | dropped | gone
+    by          TEXT NOT NULL,            -- user | reply (a later message of the conversation) | link (another event) | session | memory | source
+    ref         TEXT,                     -- the event, for a link
+    shown_at    TEXT,                     -- when the message or event that proves it was written
+    proof       TEXT NOT NULL,
+    right       INTEGER,                  -- the user's word: 1 rightly closed, 0 wrongly; NULL: not answered
+    right_at    TEXT
+);
+
 CREATE TABLE IF NOT EXISTS signal_counts (
     day     TEXT NOT NULL,
     name    TEXT NOT NULL,

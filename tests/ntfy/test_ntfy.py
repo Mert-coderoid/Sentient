@@ -9,6 +9,7 @@ import respx
 from sentient import secrets as keychain
 from sentient.app import SentientApp
 from sentient.proactivity.service import SuggestionError
+from sentient.signals import ledger
 from sentient.signals.readers import Signal
 from tests.conftest import FakeProvider
 
@@ -225,3 +226,21 @@ async def test_a_suggestion_without_a_duty_has_no_duty_buttons(app):
 def test_a_label_left_out_keeps_its_word(app):
     app.config.ntfy.labels = {"done": "Bitti"}
     assert [a["label"] for a in app.ntfy._message("0" * 32, "x", ("done", "postpone"))["actions"]] == ["Bitti", "Postpone"]
+
+
+@respx.mock
+async def test_a_closing_is_confirmed_or_taken_back_from_the_phone(app):
+    post = respx.post("http://127.0.0.1:2586").respond(200)
+    now = datetime.now(UTC)
+    for key, answer, closed, right in (("mail:a:1", "yes", "done", 1), ("mail:b:1", "notyet", None, 0)):
+        await app.signals._store([Signal("promised", key, "mail", "", "Send the plan", True, 0.8, "1")], now)
+        await ledger.close(app, key, "done", "sent", now, by="reply", shown_at=now.isoformat())
+        number = (await app.signals.closings())[0]["id"]
+        await app.proactivity.tell(key=f"closing:{number}", kind="closing_check", text=f"Is it done? {key}", value=0.8, why="", source="local", now=now)
+        await app.ntfy.send_waiting()
+        assert buttons(post) == ["yes", "notyet"]
+        nid = (await app.store.fetchone("SELECT notification_id AS nid FROM proactive_suggestions WHERE item_id = ?", (f"closing:{number}",)))["nid"]
+        assert not await app.ntfy.on_reply(f"s:{nid} done") and await app.ntfy.on_reply(f"s:{nid} {answer}")
+        assert (await app.store.fetchone("SELECT closed_as FROM signals WHERE key = ?", (key,)))["closed_as"] == closed
+        assert (await app.store.fetchone("SELECT right FROM signal_closings WHERE id = ?", (number,)))["right"] == right
+    assert (await app.signals.report(1))["closings"]["by_models"]["wrong_share"] == 0.5 and await app.proactivity.preference_scores() == {}

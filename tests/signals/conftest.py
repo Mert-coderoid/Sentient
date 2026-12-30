@@ -22,6 +22,7 @@ class LocalModels:
         self.open: list[dict] = []
         self.settled, self.kinds, self.relation, self.stage = "", [], "unrelated", ("no", "none")
         self.proven, self.languages, self.status = "yes", [], 200
+        self.other = "\0"   # a duty that is always another matter
         self.broken = "\0"  # a text it answers with nonsense
         self.translation = "Ann'e planı gönder."
 
@@ -37,7 +38,7 @@ class LocalModels:
         said = {
             "summary": {"summary": "s", "open": self.open}, "settled": {"settled": "yes" if self.settled else "no", "quote": self.settled},
             "lines": {"lines": self.kinds}, "relation": {"relation": self.relation}, "added": {"added": "", "proven": self.proven},
-            "same_matter": {"same_matter": self.stage[0], "stage": self.stage[1]},
+            "same_matter": {"same_matter": "no" if self.other in self.texts[-1] else self.stage[0], "stage": self.stage[1]},
             "language": {"language": self.languages[0] if self.languages else "Turkish"},
         }[fields[0]]
         if fields[0] == "language":

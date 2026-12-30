@@ -442,6 +442,91 @@ async def test_an_event_waits_while_its_meaning_or_the_model_is_missing(app, loc
     assert (await rows(app))[0]["closed_as"] == "done"
 
 
+async def plans(app, local, *tasks: str) -> None:
+    for i, task in enumerate(tasks):
+        local.open = [asks(f"I will {task}", "promise", task=task)]
+        await look(app, conversations=[talk(("Mia", f"I will {task}", 5), key=f"mail:p{i}")])
+    assert len(await rows(app)) == len(tasks)
+    local.open = []
+
+
+async def test_when_the_most_alike_is_another_matter_the_next_one_is_tried(app, local):
+    await plans(app, local, "send the garden plan", "send the garden plan drawing")
+    # the drawing resembles it more, but is another matter
+    local.other, local.stage, local.settled = "Duty: send the garden plan drawing\n", ("yes", "told"), "here is the garden plan"
+    await look(app, NOW + timedelta(minutes=1), events=[letter("mail:z:1", "Hi, here is the garden plan", 0)])
+    await look(app, NOW + timedelta(minutes=2))
+    pairs = {r["key"].split(":")[1]: (r["linked"], r["closed"]) for r in await app.store.fetchall("SELECT * FROM signal_evidence")}
+    assert pairs == {"p1": (0, 0), "p0": (1, 1)}
+    assert {r["text"]: r["closed_as"] for r in await rows(app)} == {"send the garden plan drawing": None, "send the garden plan": "done"}
+
+
+async def test_one_event_costs_three_questions_at_most(app, local):
+    await plans(app, local, *(f"send the garden plan {w}" for w in ("a", "b", "c", "d", "e")))
+    local.stage = ("no", "none")
+    before = local.asked.count("same_matter")
+    for minute in range(1, 6):
+        await look(app, NOW + timedelta(minutes=minute), events=[letter("mail:z:1", "here is the garden plan", 0)])
+    assert local.asked.count("same_matter") - before == 3
+    assert not [k for k in (await app.signals.report(1000))["waiting"] if k.startswith("links")]
+
+
+async def test_once_it_fits_no_other_duty_is_asked_about(app, local):
+    await plans(app, local, "send the garden plan", "send the garden plan drawing")
+    local.stage = ("yes", "told")
+    for minute in range(1, 4):
+        await look(app, NOW + timedelta(minutes=minute), events=[letter("mail:z:1", "here is the garden plan", 0)])
+    assert local.asked.count("same_matter") == 1
+
+
+# ---------------------------------------------------------------- what was closed without the user
+async def test_every_closing_is_kept_with_its_proof_and_the_share_of_wrong_ones(app, local):
+    await plans(app, local, "send the garden plan", "water the flowers", "call uncle Bob")
+    local.settled = "the flowers are watered"
+    first = ("Mia", "I will water the flowers", 5)
+    await look(app, conversations=[talk(first, ("Mia", "Done, the flowers are watered", 0), key="mail:p1")])
+    local.stage, local.settled = ("yes", "told"), "here is the garden plan"
+    await look(app, NOW + timedelta(minutes=1), events=[letter("mail:z:1", "Hi, here is the garden plan", 0)])
+    await app.signals.close_duty((await rows(app, where="closed_at IS NULL"))[0]["key"])
+    await app.signals._store([signal("s")], NOW)
+    await look(app, NOW + timedelta(minutes=2), over={"s": ("done", "Odoo: done")})
+    found = {c["by"]: c for c in await app.signals.closings(1000)}
+    assert set(found) == {"reply", "link", "source"}  # not what the user closed
+    assert found["reply"]["proof"] == "the flowers are watered" and found["reply"]["shown_at"] == NOW.isoformat()
+    assert found["link"]["event"] == "Hi, here is the garden plan" and found["link"]["score"] >= 0.45
+    numbers = (await app.signals.report(1000))["closings"]
+    assert numbers["by_models"] == {"closed": 2, "right": 0, "wrong": 0, "unanswered": 2, "wrong_share": None}
+    assert numbers["user"]["closed"] == 1 and numbers["source"]["closed"] == 1
+    assert await app.signals.judge_closing(found["reply"]["id"], True) and await app.signals.judge_closing(found["link"]["id"], False)
+    numbers = (await app.signals.report(1000))["closings"]
+    assert numbers["by_models"] == {"closed": 2, "right": 1, "wrong": 1, "unanswered": 0, "wrong_share": 0.5}
+    assert [r["text"] for r in await rows(app, where="closed_at IS NULL")] == ["send the garden plan"]
+    # open again, closed by the user since: the old answer must not open it once more
+    [again] = [r["key"] for r in await rows(app, where="closed_at IS NULL")]
+    await app.signals.close_duty(again)
+    await app.signals.judge_closing(found["link"]["id"], False)
+    assert await rows(app, where="closed_at IS NULL") == [] and not await app.signals.judge_closing(999, True)
+
+
+async def test_a_closing_from_an_earlier_version_is_taken_over(app, local):
+    local.stage, local.settled = ("yes", "told"), "here is the garden plan"
+    await late_duty(app, local, letter("mail:z:1", "Hi, here is the garden plan", 1))
+    await app.store.execute("DELETE FROM signal_closings")
+    for _ in range(2):
+        await app.signals._upgrade()
+    [c] = await app.signals.closings(1000)
+    assert (c["by"], c["proof"], c["right"]) == ("link", "here is the garden plan", None)
+
+
+async def test_the_report_says_what_is_stored(app, local):
+    app.config.signals.judgements_per_day = 0
+    await look(app, notes=[note("Order new shelves for the kitchen today")], events=[letter("mail:z:1", "Hi, here is the garden plan", 0)])
+    storage = (await app.signals.report(1))["storage"]
+    assert storage["not_processed"]["to_read"]["rows"] == 1 and storage["not_processed"]["to_read"]["kb"] > 0
+    assert storage["kept"]["events"]["rows"] == 2 and storage["kept"]["events"]["vectors_kb"] > 0
+    assert storage["files_mb"]["database"] > 0 and {"folders", "memories", "duties"} <= set(storage["kept"])
+
+
 # ---------------------------------------------------------------- nothing starves, nothing gets lost
 async def test_much_mail_does_not_keep_the_rest_waiting(app, local):
     await write(app, local, "Never water the garden at noon in summer", "rule", said=NOW - timedelta(days=1))

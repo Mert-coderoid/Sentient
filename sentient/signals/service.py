@@ -42,6 +42,7 @@ from sentient.worklog.readers import Projects, Unavailable, clean
 log = logging.getLogger(__name__)
 
 USER_SAID = "The user said so"
+MODEL_CLOSED = "'reply', 'link'"  # closings a local model decided on
 COUNTS = "COALESCE(related, linked) = 1"  # evidence: the user's word over what was decided here
 PRIVATE_SOURCE = "local"    # suggestions of private signals: never listed to a model
 SHARED_SOURCE = "signals"
@@ -66,6 +67,24 @@ PAGE_MATCHES = 12           # one local search by meaning each
 def _matter(key: str) -> str:
     """What a key is about: the conversation, for each of the duties in it."""
     return ":".join(key.split(":")[:2])
+
+
+def _kb(size: int | None) -> float:
+    return round((size or 0) / 1024, 1)
+
+
+def _files(folder: Path, name: str) -> dict[str, float]:
+    """The database with its journal, older copies of it beside it, and everything in the folder."""
+    size: dict[str, int] = defaultdict(int)
+    for path in folder.rglob("*") if folder.is_dir() else []:
+        try:
+            if path.is_file() and not path.is_symlink():
+                n = path.stat().st_size
+                size["everything"] += n
+                size["database" if path.name.startswith(name) else "copies" if path.suffix in (".db", ".zip") else "other"] += n
+        except OSError:  # it went away while we looked
+            continue
+    return {k: round(v / 2**20, 1) for k, v in size.items()}
 
 
 def _hours(value: timedelta) -> float:
@@ -107,6 +126,10 @@ class SignalService(Service):
         store = self.app.store
         columns = await store.columns("signals")
         if "postponed_to" in columns:
+            await store.execute(  # closed before closings were kept
+                "INSERT INTO signal_closings(key, at, how, by, ref, shown_at, proof) SELECT s.key, s.closed_at, s.closed_as, CASE WHEN e.ref IS NOT NULL THEN 'link'"
+                " WHEN s.proof = ? THEN 'user' ELSE 'source' END, e.ref, e.at, COALESCE(s.proof, '') FROM signals s LEFT JOIN signal_evidence e ON e.key = s.key AND e.closed = 1"
+                " WHERE s.closed_at IS NOT NULL AND s.closed_as != 'gone' AND s.key NOT IN (SELECT key FROM signal_closings)", (USER_SAID,))
             return
         for table, column, kind in (
                 ("signals", "postponed_to", "TEXT"), ("signals", "matched_at", "TEXT"), ("signal_verdicts", "source", "TEXT NOT NULL DEFAULT ''"),
@@ -148,7 +171,7 @@ class SignalService(Service):
                 return {"found": 0, "unavailable": {"secrets": str(exc)}, "told": None}
             await self._store(found.signals, now)
             for key, (how, proof) in found.over.items():
-                await ledger.close(self.app, key, how, proof, now)
+                await ledger.close(self.app, key, how, proof, now, by="source")
             await self._understand(found, set(failed), now)
             await self._upkeep(now)
             told = await self.tell_next(now) if self.app.config.proactivity.enabled else None
@@ -338,7 +361,8 @@ class SignalService(Service):
         # a page the user read yesterday is no news; everything else waits for proof
         await store.execute("DELETE FROM signals WHERE kind = 'seen_before' AND last_seen < ? AND told_at IS NULL", (_iso(now - timedelta(days=1)),))
         await store.execute("DELETE FROM signals WHERE closed_at < ? OR (done_when = 'source' AND last_seen < ?)", (old_day, old_day))
-        await store.execute("DELETE FROM signal_evidence WHERE key NOT IN (SELECT key FROM signals)")
+        for table in ("signal_evidence", "signal_closings"):
+            await store.execute(f"DELETE FROM {table} WHERE key NOT IN (SELECT key FROM signals)")
         await store.execute(f"DELETE FROM signal_verdicts WHERE at < ? AND NOT ({ledger.WAITS_FOR_CHECK_IN}) AND NOT ({ledger.WAITS_TO_COMPARE})", (old_day,))
         await store.execute("DELETE FROM signal_events WHERE at < ? AND checked_at IS NOT NULL", (_iso(now - timedelta(days=EVENT_DAYS)),))
         await store.execute("DELETE FROM resource_samples WHERE at < ?", (old_day,))
@@ -396,38 +420,45 @@ class SignalService(Service):
                            source=PRIVATE_SOURCE if r["private"] else SHARED_SOURCE)
             await store.execute("UPDATE signals SET told_mark = mark, told_at = ?, next_check = ?, postponed_to = NULL WHERE key = ?", (_iso(now), self._again(r, today), r["key"]))
             return r["key"]
-        return await self._ask_about_link(now)
+        return await self._ask_back(now)
 
-    async def _ask_about_link(self, now: datetime) -> str | None:
-        """When there is nothing else to say: were these two really one matter? The user's answers are the only measure of
-        that. First what ended a duty, then links and rejected pairs by turns."""
+    async def _ask_back(self, now: datetime) -> str | None:
+        """When there is nothing else to say: was something closed rightly, were two things really one matter? The user's
+        answers are the only measure of that. First what a model closed, then links and rejected pairs by turns."""
         cfg, store, pro = self.cfg, self.app.store, self.app.proactivity
-        asked = await store.fetchone("SELECT COUNT(*) AS n FROM proactive_suggestions WHERE item_id LIKE 'link:%' AND created_at >= ?", (pro._local_midnight_iso(now),))
+        asked = await store.fetchone("SELECT COUNT(*) AS n FROM proactive_suggestions WHERE (item_id LIKE 'link:%' OR item_id LIKE 'closing:%') AND created_at >= ?", (pro._local_midnight_iso(now),))
         if not cfg.judge_model or asked["n"] >= cfg.link_checks_per_day:
             return None
+        fields = "s.text AS duty, s.quote, s.private AS duty_private, s.person, s.address AS theirs, s.source AS duty_source, v.address FROM"
+        new = "NOT EXISTS (SELECT 1 FROM proactive_suggestions p WHERE p.item_id ="
         pair = await store.fetchone(
-            "SELECT e.*, s.text AS duty, s.quote, s.private AS duty_private, s.person, s.address AS theirs, v.address, v.mine FROM signal_evidence e JOIN signals s ON s.key = e.key"
-            " LEFT JOIN signal_events v ON v.ref = e.ref WHERE e.related IS NULL AND e.how != '' AND NOT EXISTS (SELECT 1 FROM"
-            " proactive_suggestions p WHERE p.item_id = 'link:' || e.key || '|' || e.ref) ORDER BY e.closed DESC, (SELECT COUNT(*) FROM"
-            " signal_evidence o WHERE o.related IS NOT NULL AND o.linked = e.linked), e.linked DESC, e.score DESC, e.judged_at DESC LIMIT 1")
-        key = f"link:{pair['key']}|{pair['ref']}" if pair else ""
-        if pair is None or self._unsaid.get((key, ""), 0) >= WORDING_TRIES:
+            f"SELECT 'closing:' || c.id AS item, c.by, COALESCE(c.shown_at, c.at) AS at, v.source, v.text AS line, v.private, 1 AS closed, 1 AS linked, {fields}"
+            " signal_closings c JOIN signals s ON s.key = c.key LEFT JOIN signal_events v ON v.ref = c.ref"
+            f" WHERE c.by IN ({MODEL_CLOSED}) AND c.right IS NULL AND {new} 'closing:' || c.id) ORDER BY c.at DESC LIMIT 1") or await store.fetchone(
+            f"SELECT 'link:' || e.key || '|' || e.ref AS item, '' AS by, e.at, e.source, e.line, e.private, 0 AS closed, e.linked, {fields}"
+            " signal_evidence e JOIN signals s ON s.key = e.key LEFT JOIN signal_events v ON v.ref = e.ref WHERE e.related IS NULL AND e.closed = 0"
+            f" AND e.how != '' AND {new} 'link:' || e.key || '|' || e.ref) ORDER BY (SELECT COUNT(*) FROM signal_evidence o"
+            " WHERE o.related IS NOT NULL AND o.linked = e.linked), e.linked DESC, e.score DESC, e.judged_at DESC LIMIT 1")
+        if pair is None or self._unsaid.get((pair["item"], ""), 0) >= WORDING_TRIES:
             return None
+        key, source = pair["item"], pair["source"] or pair["duty_source"]
         language, day = self.app.config.assistant.language, self._now_local(datetime.fromisoformat(pair["at"])).date()
-        letter = pair["source"] == "mail"
+        letter = source == "mail" or not pair["line"]
         try:
             # a mail is named by its day and person only: its words are somebody else's
-            task, *line = await self._in_words([pair["duty"]] if letter else [pair["duty"], pair["line"]], pair["quote"] if pair["duty_private"] else "", now)
+            task, *line = await self._in_words([pair["duty"]] if letter else [pair["duty"], clean(pair["line"], 200)], pair["quote"] if pair["duty_private"] else "", now)
         except (NotJudged, Unavailable) as exc:
-            log.warning("a question about a link could not be put into words: %s", exc)
+            log.warning("a question to the user could not be put into words: %s", exc)
             self._unsaid[key, ""] = self._unsaid.get((key, ""), 0) + 1
             return None
-        event = say(language, "a_letter", person=pair["person"] if pair["person"] and pair["address"] == pair["theirs"] else pair["address"] or "?", day=day) if letter else say(
-            language, "a_record", source=pair["source"], day=day, line=line[0].rstrip(" ."))
+        same_person = pair["address"] is None or pair["address"] == pair["theirs"]
+        event = say(language, "a_letter", person=pair["person"] if pair["person"] and same_person else pair["address"] or "?", day=day) if letter else say(
+            language, "a_record", source=source, day=day, line=line[0].rstrip(" ."))
         text = say(language, "closed_by_link" if pair["closed"] else "linked" if pair["linked"] else "not_linked", task=task.rstrip(" ."), event=event)
-        await pro.tell(key=key, kind="link_check", text=text, value=cfg.min_value, now=now, why=say(language, "why_link"),
+        await pro.tell(key=key, kind="closing_check" if pair["closed"] else "link_check", text=text, value=cfg.min_value, now=now,
+                       why=say(language, "why_closing" if pair["closed"] else "why_link"),
                        source=PRIVATE_SOURCE if pair["private"] or pair["duty_private"] else SHARED_SOURCE)
-        await self.count("links_asked", 1, now)
+        await self.count("asked_back", 1, now)
         return key
 
     @staticmethod
@@ -530,7 +561,7 @@ class SignalService(Service):
         row = await self.app.store.fetchone("SELECT private FROM signals WHERE key = ?", (key,))
         if row is None or (only_shared and row["private"]):
             return False
-        return await ledger.close(self.app, key, how, USER_SAID, datetime.now(UTC))
+        return await ledger.close(self.app, key, how, USER_SAID, datetime.now(UTC), by="user")
 
     async def reopen_duty(self, key: str, *, now: datetime | None = None) -> bool:
         """The user says it isn't over. Counted when it wasn't the user who closed it: that was a mistake."""
@@ -540,6 +571,7 @@ class SignalService(Service):
             return False
         await store.execute("UPDATE signals SET closed_at = NULL, closed_as = NULL, proof = NULL, next_check = ? WHERE key = ?", (_iso(now + timedelta(days=1)), key))
         await store.execute("UPDATE signal_evidence SET closed = 0 WHERE key = ?", (key,))
+        await store.execute("UPDATE signal_closings SET right = 0, right_at = ? WHERE by != 'user' AND id = (SELECT MAX(id) FROM signal_closings WHERE key = ?)", (_iso(now), key))
         if row["proof"] != USER_SAID:
             await self.count("closed_by_mistake", 1, now)
         return True
@@ -559,19 +591,45 @@ class SignalService(Service):
         return day
 
     async def about(self, notification_id: str) -> tuple[str, str]:
-        """What a notice is about: ``("duty", key)``, ``("link", "<duty>|<event>")`` or ``("", "")``."""
+        """What a notice is about: ``("duty", key)``, ``("link", "<duty>|<event>")``, ``("closing", id)`` or ``("", "")``."""
         row = await self.app.store.fetchone(
             "SELECT s.item_id, d.key FROM proactive_suggestions s LEFT JOIN signals d ON d.key = s.item_id"
             " WHERE s.notification_id = ? AND s.source IN (?,?)", (notification_id, PRIVATE_SOURCE, SHARED_SOURCE))
         if row is None:
             return "", ""
-        if row["item_id"].startswith("link:"):
-            return "link", row["item_id"].removeprefix("link:")
+        kind, _, what = row["item_id"].partition(":")
+        if kind in ("link", "closing"):
+            return kind, what
         return ("duty", row["key"]) if row["key"] else ("", "")
 
     async def judge_link(self, key: str, ref: str, related: bool, *, now: datetime | None = None) -> bool | None:
         """The user says whether a duty and an event are one matter. A wrong link is undone."""
         return await ledger.judge_link(self.app, key, ref, related, now or datetime.now(UTC))
+
+    async def judge_closing(self, number: int, right: bool, *, now: datetime | None = None) -> bool:
+        """The user says whether something was rightly closed. If not, it is open again."""
+        now, store = now or datetime.now(UTC), self.app.store
+        row = await store.fetchone("SELECT c.*, s.closed_at FROM signal_closings c JOIN signals s ON s.key = c.key WHERE c.id = ? AND c.by != 'user'", (number,))
+        if row is None:
+            return False
+        await store.execute("UPDATE signal_closings SET right = ?, right_at = ? WHERE id = ?", (int(right), _iso(now), number))
+        if not right and row["closed_at"] == row["at"]:  # not when it was closed once more since
+            await self.reopen_duty(row["key"], now=now)
+        if right and row["ref"]:
+            await store.execute("UPDATE signal_evidence SET related = 1, related_at = ? WHERE key = ? AND ref = ? AND related IS NULL", (_iso(now), row["key"], row["ref"]))
+        await self.app.proactivity.settle(f"closing:{number}", now)
+        return True
+
+    async def closings(self, days: int = 30) -> list[dict]:
+        """What was closed without the user, newest first, with the words that proved it. Private ones too: for the user's
+        own window, never for a model."""
+        rows = await self.app.store.fetchall(
+            "SELECT c.id, c.key, c.at, c.how, c.by, c.shown_at, c.proof, c.right, s.kind, s.source, s.project, s.person, s.text AS duty, s.quote, s.since, s.due_at,"
+            " s.closed_at IS NULL AS open_again, v.source AS event_source, v.text AS event, e.score, e.stage, MAX(s.private, COALESCE(v.private, 0)) AS private"
+            " FROM signal_closings c JOIN signals s ON s.key = c.key LEFT JOIN signal_events v ON v.ref = c.ref"
+            " LEFT JOIN signal_evidence e ON e.key = c.key AND e.ref = c.ref WHERE c.by != 'user' AND c.at >= ? ORDER BY c.at DESC, c.id DESC",
+            (_iso(datetime.now(UTC) - timedelta(days=days)),))
+        return [dict(r) | {"open_again": bool(r["open_again"]), "private": bool(r["private"]), "right": None if r["right"] is None else bool(r["right"])} for r in rows]
 
     async def links(self, days: int = 30) -> list[dict]:
         """Pairs that were decided on, newest first, private ones too: for the user's own window, never for a model."""
@@ -658,7 +716,7 @@ class SignalService(Service):
             "asked_for": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("asked:")},
             "waiting": await self._waiting(now), "delays": await self._delays(since),
             "withdrawn": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("withdrawn:")},
-            "links": await self._link_numbers(since),
+            "links": await self._link_numbers(since), "closings": await self._closing_numbers(since), "storage": await self._storage(),
             "duties": await self._duty_numbers(counts, now),
             "learned": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("learned:")},
             "relations": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("relation:")},
@@ -713,6 +771,52 @@ class SignalService(Service):
                     f"SELECT source, COUNT(*) AS n, AVG(s) AS mean, MAX(s) AS longest FROM ({sql}) GROUP BY source", (since,)):
                 out[r["source"]] = {"done": r["n"], "mean_hours": round(r["mean"] / 3600, 1), "longest_hours": round(r["longest"] / 3600, 1)}
         return out
+
+    async def _closing_numbers(self, since: str) -> dict[str, dict]:
+        """How often something was closed wrongly, by who closed it. Only the user's answers count: ``wrong_share`` is
+        None without any. ``by_models`` sums up what a local model decided."""
+        out: dict[str, dict] = {}
+        for r in await self.app.store.fetchall(
+                "SELECT by, COUNT(*) AS closed, SUM(right = 1) AS right, SUM(right = 0) AS wrong FROM signal_closings WHERE at >= ? GROUP BY by", (since,)):
+            for name in [r["by"], *(["by_models"] if f"'{r['by']}'" in MODEL_CLOSED else [])]:
+                n = out.setdefault(name, {"closed": 0, "right": 0, "wrong": 0})
+                for k in n:
+                    n[k] += r[k] or 0
+        out.pop("user", None) if not out.get("user", {}).get("closed") else None
+        for name, n in out.items():
+            answered = n["right"] + n["wrong"]
+            if name != "user":
+                n |= {"unanswered": n["closed"] - answered, "wrong_share": round(n["wrong"] / answered, 2) if answered else None}
+        return out
+
+    async def _storage(self) -> dict:
+        """What Sentient keeps on the disk. ``not_processed``: what still waits; ``kept``: texts and vectors by table, in KB."""
+        store = self.app.store
+        path = Path((await store.fetchone("SELECT file FROM pragma_database_list WHERE name = 'main'"))["file"] or "-")
+        kept = {}
+        for name, table, text, vector in (
+                ("events", "signal_events", "text", "vector"), ("duties", "signals", "text || quote || COALESCE(proof, '')", "vector"),
+                ("links", "signal_evidence", "line", "NULL"), ("read", "signal_verdicts", "said", "NULL"),
+                ("folders", "folder_chunks", "text", None), ("memories", "facts", "content", None)):
+            if "vector" not in await store.columns(table) and vector == "vector":
+                continue
+            r = await store.fetchone(f"SELECT COUNT(*) AS n, SUM(LENGTH(CAST({text} AS BLOB))) AS text, SUM(LENGTH({vector or 'NULL'})) AS vectors FROM {table}")
+            kept[name] = {"rows": r["n"], "text_kb": _kb(r["text"]), "vectors_kb": _kb(r["vectors"])}
+        try:  # searchable vectors live in tables of their own; not every SQLite can say how big a table is
+            sizes = {r["name"]: r["size"] for r in await store.fetchall("SELECT name, pgsize AS size FROM dbstat WHERE aggregate = 1")}
+        except Exception:
+            sizes = {}
+        for name, prefix in (("folders", "folder_vec"), ("memories", "facts_vec")):
+            kept[name]["vectors_kb"] = _kb(sum(size for table, size in sizes.items() if table.startswith(prefix))) if sizes else None
+        lines = await store.fetchone("SELECT COUNT(*) AS n, SUM(LENGTH(CAST(COALESCE(item, '') AS BLOB))) AS text FROM signal_waiting")
+        events = await store.fetchone("SELECT COUNT(*) AS n, SUM(LENGTH(CAST(text AS BLOB)) + LENGTH(COALESCE(vector, ''))) AS text FROM signal_events WHERE checked_at IS NULL")
+        check = await store.fetchone(f"SELECT COUNT(*) AS n, SUM(LENGTH(CAST(said AS BLOB))) AS text FROM signal_verdicts WHERE {ledger.WAITS_FOR_CHECK_IN}")
+        files = await asyncio.to_thread(_files, path.parent, path.name)
+        return {
+            "not_processed": {k: {"rows": r["n"], "kb": _kb(r["text"])} for k, r in (("to_read", lines), ("to_link", events), ("for_check_in", check))},
+            "kept": kept, "largest_tables_kb": {k: _kb(v) for k, v in sorted(sizes.items(), key=lambda t: t[1], reverse=True)[:8]},
+            "files_mb": files,
+        }
 
     async def _link_numbers(self, since: str) -> dict[str, dict]:
         """How often a link was right, by how it was found. Only the user's answers count; without any there is no share."""

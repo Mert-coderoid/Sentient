@@ -74,6 +74,21 @@ async def judge_link(request: Request, body: dict):
     return {"ok": True, "undone": undone}
 
 
+@router.get("/closings")
+async def closings(request: Request, days: int = 30):
+    return await get_core(request).signals.closings(max(1, min(90, days)))
+
+
+@router.post("/closings/{number}")
+async def judge_closing(request: Request, number: int, body: dict):
+    """The user's word on whether something was rightly closed. ``right: false`` opens it again."""
+    if not isinstance(body.get("right"), bool):
+        raise HTTPException(400, "right must be true or false")
+    if not await get_core(request).signals.judge_closing(number, body["right"]):
+        raise HTTPException(404, "There is no such closing.")
+    return {"ok": True}
+
+
 @router.post("/poll-now")
 async def poll_now(request: Request):
     return await get_core(request).proactivity.poll_now()

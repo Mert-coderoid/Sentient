@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 from sentient import cli
 from sentient.app import SentientApp
 from sentient.gateway.app import create_app
+from sentient.signals import ledger
 from tests.conftest import FakeProvider
 from tests.signals.conftest import signal
 
@@ -37,6 +38,7 @@ def client(config, monkeypatch):
 
 
 def test_the_addresses_take_the_users_word(client):
+    assert client.get(f"{API}/closings").json() == []  # only what was closed without the user
     [pair] = client.get(f"{API}/links").json()
     assert pair["linked"] is True and pair["related"] is None and pair["closed"] is True and client.get(f"{API}/duties").json() == []
     assert client.post(f"{API}/links", json={"key": "a", "ref": "commit:1"}).status_code == 400
@@ -67,3 +69,24 @@ def test_links_are_listed_and_undone_from_the_command_line(config, monkeypatch):
     assert CliRunner().invoke(cli.app, ["links", "--wrong", "nope"]).exit_code == 1
     undone = CliRunner().invoke(cli.app, ["links", "--wrong", number])
     assert undone.exit_code == 0 and "you: two matters" in undone.output and "ended it" not in undone.output
+
+
+def test_closings_are_listed_and_answered(client, config, monkeypatch):
+    monkeypatch.setattr(cli, "load_config", lambda: config)
+    app = client.app.state.sentient
+
+    async def close_one() -> None:
+        now = datetime.now(UTC)
+        await app.signals._store([signal("b", kind="promised", text="Send the plan", private=True)], now)
+        await ledger.close(app, "b", "done", "here is the plan", now, by="reply", shown_at=now.isoformat())
+
+    client.portal.call(close_one)
+    [closing] = client.get(f"{API}/closings").json()
+    listed = CliRunner().invoke(cli.app, ["closed"]).output
+    assert "Send the plan" in listed and "here is the plan" in listed and "no answer yet" in listed
+    path = f"{API}/closings/{closing['id']}"
+    assert client.post(path, json={}).status_code == 400 and client.post(f"{API}/closings/99", json={"right": True}).status_code == 404
+    done = CliRunner().invoke(cli.app, ["closed", "--wrong", str(closing["id"])])
+    assert "you: wrong, open again" in done.output and "100% wrong" in done.output
+    assert [d["key"] for d in client.get(f"{API}/duties").json()] == ["b"]
+    assert CliRunner().invoke(cli.app, ["closed", "--right", "99"]).exit_code == 1

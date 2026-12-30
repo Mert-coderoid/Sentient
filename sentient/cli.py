@@ -299,6 +299,45 @@ def duty_links(
         console.print("noted")
 
 
+@app.command("closed")
+def closed_duties(
+    days: int = typer.Option(30, "--days", min=1, max=90, help="How many days, today included."),
+    right: int = typer.Option(0, "--right", help="Number of one that was rightly closed."),
+    wrong: int = typer.Option(0, "--wrong", help="Number of one that isn't done: it is opened again."),
+):
+    """What Sentient closed by itself, on what proof, and your word on it."""
+
+    async def run() -> tuple[list[dict], dict]:
+        from sentient.app import SentientApp
+
+        core = SentientApp(load_config(), enable_background=False)
+        await core.store.open()
+        try:
+            for number, good in ((right, True), (wrong, False)):
+                if number and not await core.signals.judge_closing(number, good):
+                    console.print(f"[red]There is no closing {number}.[/red]")
+                    raise typer.Exit(1)
+            return await core.signals.closings(days), (await core.signals.report(days))["closings"]
+        finally:
+            await core.store.close()
+
+    found, numbers = asyncio.run(run())
+    by = {"reply": "a later message of the same conversation", "link": "another record", "session": "the session went on", "memory": "a memory changed", "source": "its source"}
+    for c in found:
+        if (right or wrong) and c["id"] not in (right, wrong):
+            continue
+        word = {None: "your word is missing", True: "you: right", False: "you: wrong"}[c["right"]]
+        who = f", {c['person']}" if c["person"] else ""
+        lines = [f"{c['id']}  closed {c['at'][:16]} by {by[c['by']]} ({word}{', open again' if c['open_again'] else ''})",
+                 f"   duty ({c['kind']}, {c['source']}{who}, since {(c['since'] or '-')[:10]}): {c['duty']}", f"   it rests on: {c['quote']}" if c["quote"] else "",
+                 f"   closed on: {c['proof']}" + (f"  [{c['shown_at'][:16]}]" if c["shown_at"] else ""),
+                 f"   the record ({c['event_source']}, likeness {c['score']}): {c['event']}" if c["event"] else ""]
+        console.print("\n".join(filter(None, lines)) + "\n", markup=False, soft_wrap=True)
+    if total := numbers.get("by_models"):
+        share = "no answer yet" if total["wrong_share"] is None else f"{total['wrong_share']:.0%} wrong"
+        console.print(f"closed by the local model: {total['closed']}, right {total['right']}, wrong {total['wrong']}, unanswered {total['unanswered']}: {share}", markup=False, soft_wrap=True)
+
+
 @app.command()
 def doctor(
     models: bool = typer.Option(

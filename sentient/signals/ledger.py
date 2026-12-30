@@ -41,6 +41,7 @@ ALIKE = 0.6                 # bge-m3: below this two short texts are hardly ever
 SAME_ADDRESS = 0.45         # a mail between the same two people
 SAME_DUTY = 0.7             # asked again in the same conversation, in other words: 0.75 and more, another matter up to 0.65
 SAME_NUMBER = 2.0           # above every likeness
+CANDIDATES_COMPARED = 3     # duties one event is compared with, until one fits
 LATE_COMPARED = 3           # events a duty learned late is compared with, the most alike first
 EVENT_CHARS = 1000
 VECTORS_AT_ONCE = 40        # 0.1 to 0.8 s each without a graphics card; the rest waits for the next look
@@ -218,8 +219,8 @@ class Ledger:
         await self._count(f"event:{source}")
         await self._count(f"duty:{owner}")
 
-    async def close(self, key: str, how: str, proof: str) -> bool:
-        return await close(self.app, key, how, proof, self.now)
+    async def close(self, key: str, by: str, proof: str, *, shown_at: str = "", ref: str = "") -> bool:
+        return await close(self.app, key, "done", proof, self.now, by=by, shown_at=shown_at, ref=ref)
 
     async def conversation(self, c: Conversation) -> None:
         """Read a version of a conversation: what each side still has to do, and whether something open is over."""
@@ -232,7 +233,7 @@ class Ledger:
             for duty in found:
                 await self._from_conversation(c.key, c, duty, duty.said.at)
             if not found:  # it speaks only when answered, so what it asked before is answered
-                await self.close(c.key, "done", f"{self.me}, {c.messages[-1].at[:10]}")
+                await self.close(c.key, "session", f"{self.me}, {c.messages[-1].at[:10]}", shown_at=c.messages[-1].at)
         else:
             before = await self.store.fetchall(
                 "SELECT key, text, quote, since, owner, vector FROM signals WHERE key LIKE ? AND closed_at IS NULL", (f"{c.key}:%",))
@@ -244,7 +245,8 @@ class Ledger:
             for old in before:
                 later = [m for m in c.messages if m.at > old["since"]]
                 if later and (proof := await self._ask(self.model.settled, old["text"], later)):
-                    await self.close(old["key"], "done", clean(proof, 200))
+                    said = next((m for m in reversed(later) if contains(m.text, proof)), later[-1])
+                    await self.close(old["key"], "reply", clean(proof, 200), shown_at=said.at)
                 # else it stays: that the model didn't list it again proves nothing
         await self.note_seen(c.key, c.mark, {"summary": clean(summary, 300), "open": [
             {"owner": "me" if o.mine else "them", "task": clean(o.task, 200), "due": o.deadline} for o in found]})
@@ -384,7 +386,7 @@ class Ledger:
         for row in await self.store.fetchall("SELECT key FROM signals WHERE kind = 'conflict' AND closed_at IS NULL"):
             facts = [await self.app.memory.get_fact(int(i)) for i in row["key"].split(":")[1:]] if self.app.memory else []
             if facts and not all(f and f["state"] == "current" for f in facts):
-                await self.close(row["key"], "done", "One of the two no longer holds")
+                await self.close(row["key"], "memory", "One of the two no longer holds")
 
     # ------------------------------------------------------------------ progress
     async def remember(self, events: list[Event]) -> None:
@@ -409,15 +411,17 @@ class Ledger:
         asked = self.asked
         for row in await self.store.fetchall("SELECT * FROM signal_events WHERE checked_at IS NULL ORDER BY at"):
             e = _event(row)
-            done = {r["key"] for r in await self.store.fetchall("SELECT key FROM signal_evidence WHERE ref = ?", (e.ref,))}
-            able = [d for d in duties if d["key"] not in done and self._possible(d, e)]
+            judged = {r["key"]: r["linked"] for r in await self.store.fetchall("SELECT key, linked FROM signal_evidence WHERE ref = ?", (e.ref,))}
+            able = [d for d in duties if d["key"] not in judged and self._possible(d, e) and self.failures.get(f"{e.ref}|{d['key']}", 0) < TRIES]
             if able and self.by_meaning and row["vector"] is None:
                 continue  # its meaning isn't known yet: that is no answer
-            best = max((m for d in able if (m := self._likeness(d, e, row["vector"]))), key=lambda m: m[0], default=None)
+            # the most alike first; when that is another matter, the next one gets its turn
+            left = CANDIDATES_COMPARED - sum(not linked for linked in judged.values())
+            best = sorted((m for d in able if (m := self._likeness(d, e, row["vector"]))), key=lambda m: m[0], reverse=True)[:max(0, left)]
             if best and not asking:
                 continue
-            if best:
-                await self._try(best[1], e, best[0], f"event:{e.ref}")
+            if best and await self._try(best[0][1], e, best[0][0]) == "apart" and len(best) > 1:
+                return True
             await self.store.execute("UPDATE signal_events SET checked_at = ? WHERE ref = ?", (self.now.isoformat(), e.ref))
             if self.asked > asked:
                 return True
@@ -431,7 +435,7 @@ class Ledger:
             if found and not asking:
                 continue
             for score, e in sorted(found, key=lambda f: (f[0], f[1].at), reverse=True)[:LATE_COMPARED]:
-                if await self._try(d, e, score, f"duty:{d['key']}:{e.ref}"):
+                if await self._try(d, e, score) == "closed":
                     break
             await self.store.execute("UPDATE signals SET matched_at = ? WHERE key = ?", (self.now.isoformat(), d["key"]))
             if self.asked > asked:
@@ -452,8 +456,9 @@ class Ledger:
         score = cosine(unpack(vector), unpack(d["vector"])) if vector and d["vector"] else 0.0
         return (score, d) if score >= (SAME_ADDRESS if e.address and e.address == d["address"] else ALIKE) else None
 
-    async def _try(self, duty: Any, e: Event, score: float, name: str) -> bool:
-        """Decide on one pair and keep the decision. True when it ended the duty."""
+    async def _try(self, duty: Any, e: Event, score: float) -> str:
+        """Decide on one pair and keep the decision: ``closed`` (it ended the duty), ``linked`` or ``apart``."""
+        name = f"{e.ref}|{duty['key']}"
         try:
             sure = score == SAME_NUMBER
             said = "none" if sure else await self._ask(self.model.stage, duty["text"], e.text)
@@ -465,14 +470,14 @@ class Ledger:
             if self.failures[name] < TRIES:
                 raise
             await self._count("links_given_up")
-            return False
+            return "apart"
         await self.store.execute(
             "INSERT OR REPLACE INTO signal_evidence(key, ref, source, at, stage, line, private, linked, how, score, judged_at, closed)"
             " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             (duty["key"], e.ref, e.source, e.at, (e.stage or said) if said else "none", clean(e.text, 200), int(e.private), int(bool(said)),
              "number" if sure else "meaning", None if sure else round(score, 3), self.now.isoformat(), int(closed)))
         await self._count("linked" if said else "not_linked")
-        return closed
+        return "closed" if closed else "linked" if said else "apart"
 
     @staticmethod
     def _apart(duty: Any, event: Event) -> bool:
@@ -488,7 +493,7 @@ class Ledger:
             return False
         who = self.me if event.mine else duty["person"] or event.address
         proof = await self._ask(self.model.settled, duty["text"], [Message(who, event.mine, event.at, event.text)])
-        return bool(proof) and await self.close(duty["key"], "done", clean(proof, 200))
+        return bool(proof) and await self.close(duty["key"], "link", clean(proof, 200), shown_at=event.at, ref=event.ref)
 
 
 def _event(row: Any) -> Event:
@@ -505,6 +510,8 @@ async def judge_link(app: Any, key: str, ref: str, related: bool, now: datetime)
     await app.store.execute("UPDATE signal_evidence SET related = ?, related_at = ? WHERE key = ? AND ref = ?",
                             (int(related), now.isoformat(), key, ref))
     undone = not related and bool(pair["linked"] if pair["related"] is None else pair["related"])
+    if related and pair["closed"]:
+        await app.store.execute("UPDATE signal_closings SET right = 1, right_at = ? WHERE key = ? AND ref = ? AND right IS NULL", (now.isoformat(), key, ref))
     if undone:
         if pair["closed"]:
             await app.signals.reopen_duty(key, now=now)
@@ -518,13 +525,15 @@ def _day(fact: dict) -> str:
     return str((fact.get("ref") or {}).get("day") or fact["created_at"][:10])
 
 
-async def close(app: Any, key: str, how: str, proof: str, now: datetime) -> bool:
-    """Something is over, with what proves it. Its open notice goes away; the row stays as history."""
+async def close(app: Any, key: str, how: str, proof: str, now: datetime, *, by: str, shown_at: str = "", ref: str = "") -> bool:
+    """Something is over, with what proves it and who found that. Its open notice goes away; the row stays as history."""
     done = await app.store.execute(
         "UPDATE signals SET closed_at = ?, closed_as = ?, proof = ?, next_check = NULL WHERE key = ? AND closed_at IS NULL",
         (now.isoformat(), how, proof, key))
     if not done.rowcount:
         return False
+    await app.store.execute("INSERT INTO signal_closings(key, at, how, by, ref, shown_at, proof) VALUES(?,?,?,?,?,?,?)",
+                            (key, now.isoformat(), how, by, ref or None, shown_at or None, proof))
     await app.signals.count(f"closed:{how}", 1, now)
     await app.proactivity.settle(key, now)
     return True
