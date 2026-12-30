@@ -85,3 +85,14 @@ CREATE TABLE IF NOT EXISTS proactive_suggestions (
     delivered_at    TEXT                  -- when it was sent or shown
 );
 CREATE INDEX IF NOT EXISTS idx_proactive_suggestions_created ON proactive_suggestions(created_at);
+
+-- What the user said about a suggestion, from the window or the phone. The newest row counts.
+CREATE TABLE IF NOT EXISTS proactive_feedback (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    suggestion_id   TEXT NOT NULL,
+    value           TEXT NOT NULL,        -- useful | useless | known | wrong | later | approve | dismiss
+    channel         TEXT,                 -- app | ntfy
+    remind_at       TEXT,                 -- later: when it comes back (UTC ISO)
+    created_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_proactive_feedback_suggestion ON proactive_feedback(suggestion_id);

@@ -10,7 +10,7 @@ import { openExternal } from '@/features/integrations/InstructionsGuide'
 import { qk } from '@/hooks/queryKeys'
 import { useNotificationActions } from '@/hooks/notifications'
 import { errorMessage, isApiError } from '@/lib/api'
-import type { Notification, NotificationList, SuggestionPayload } from '@/lib/types'
+import type { Notification, NotificationList, SuggestionPayload, SuggestionRating } from '@/lib/types'
 import { cn, humanize } from '@/lib/utils'
 import { SOURCE_LABEL, taskRoute } from './utils'
 
@@ -24,6 +24,14 @@ function patchPayload(qc: ReturnType<typeof useQueryClient>, id: string, patch: 
       : old
   )
 }
+
+const RATINGS: { value: SuggestionRating; label: string }[] = [
+  { value: 'useful', label: 'Helpful' },
+  { value: 'useless', label: 'Not useful' },
+  { value: 'known', label: 'I knew that' },
+  { value: 'wrong', label: 'Wrong' },
+  { value: 'later', label: 'Later' }
+]
 
 export function ConfidenceMeter({ value, className }: { value: number; className?: string }) {
   const pct = Math.round(Math.max(0, Math.min(1, value)) * 100)
@@ -47,7 +55,7 @@ export function ConfidenceMeter({ value, className }: { value: number; className
 export function SuggestionCard({ n, onNavigate }: { n: Notification; onNavigate?: () => void }) {
   const qc = useQueryClient()
   const navigate = useNavigate()
-  const { respondToSuggestion } = useNotificationActions()
+  const { respondToSuggestion, rateSuggestion } = useNotificationActions()
   const [why, setWhy] = useState(false)
   const s = n.payload.suggestion
   if (!s) return null
@@ -200,8 +208,27 @@ export function SuggestionCard({ n, onNavigate }: { n: Notification; onNavigate?
             )}
           </>
         ) : (
-          <Badge tone="neutral">Dismissed</Badge>
+          <Badge tone="neutral">{status === 'snoozed' ? 'Coming back later' : 'Dismissed'}</Badge>
         )}
+      </div>
+      <div className="flex flex-wrap gap-1" role="group" aria-label="Rate this suggestion">
+        {RATINGS.filter((r) => r.value !== 'later' || status === 'pending').map((r) => (
+          <button
+            key={r.value}
+            type="button"
+            aria-pressed={n.payload.rating === r.value}
+            disabled={rateSuggestion.isPending}
+            onClick={() =>
+              rateSuggestion.mutate({ id: n.id, value: r.value }, { onError: (e) => toast.error("Couldn't save that", { description: errorMessage(e) }) })
+            }
+            className={cn(
+              'rounded-md border border-border px-1.5 py-0.5 text-2xs text-fg-subtle hover:bg-active hover:text-fg',
+              n.payload.rating === r.value && 'bg-active text-fg'
+            )}
+          >
+            {r.label}
+          </button>
+        ))}
       </div>
     </div>
   )

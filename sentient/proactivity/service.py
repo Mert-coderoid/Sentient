@@ -114,6 +114,10 @@ async def _maybe_await(value: Any) -> Any:
     return await value if inspect.isawaitable(value) else value
 
 
+# answers to a suggestion and what each says about its type: "I knew that" was the right kind, only not new
+RATINGS = {"useful": 1, "useless": -1, "wrong": -1, "known": 0, "later": 0}
+
+
 def _mark(entry: dict) -> str:
     return hashlib.sha256(json.dumps(entry, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
@@ -244,6 +248,7 @@ class ProactiveEngine(Service):
         if self.cfg.enabled:
             await self.check_held(now)
             await self.flush_deferred()
+            await self.wake_snoozed(now)
         await self.expire_stale(now)
         await self.brief.expire(now)
 
@@ -1532,6 +1537,84 @@ class ProactiveEngine(Service):
         finally:
             self._acting.discard(notification_id)
 
+    async def _rated(self, suggestion_id: str, value: str, channel: str, remind_at: str | None = None) -> None:
+        await self.app.store.execute(
+            "INSERT INTO proactive_feedback(suggestion_id, value, channel, remind_at, created_at) VALUES(?,?,?,?,?)",
+            (suggestion_id, value, channel, remind_at, _iso(datetime.now(UTC))),
+        )
+
+    async def rate(self, notification_id: str, value: str, *, channel: str = "app") -> dict:
+        """What the user thinks of a suggestion. It never starts anything: only ``act_on_suggestion`` does. Works after
+        the suggestion expired too; a changed answer replaces the earlier one."""
+        if value not in RATINGS:
+            raise SuggestionError(400, f"value must be one of {', '.join(RATINGS)}")
+        store = self.app.store
+        row = await store.fetchone(
+            "SELECT id, suggestion_type, status FROM proactive_suggestions WHERE notification_id = ?", (notification_id,)
+        )
+        if row is None:
+            raise SuggestionError(404, "suggestion not found")
+        if row["status"] == "approved" and value == "later":
+            raise SuggestionError(409, "suggestion already approved")
+        before = await store.fetchone(
+            "SELECT value FROM proactive_feedback WHERE suggestion_id = ? AND value != 'later' ORDER BY id DESC LIMIT 1", (row["id"],)
+        )
+        if before is not None and before["value"] == value:
+            return {"ok": True}
+        now, stype = datetime.now(UTC), row["suggestion_type"]
+        remind = _iso(now + timedelta(hours=self.cfg.later_hours)) if value == "later" else None
+        await self._rated(row["id"], value, channel, remind)
+        if value != "later":
+            if before is not None and RATINGS.get(before["value"]):
+                await self.undo_feedback(stype, RATINGS[before["value"]] > 0)
+            if RATINGS[value]:
+                await self.record_feedback(stype, RATINGS[value] > 0)
+        # a useful one stays open: the user may still want it done
+        status = {"later": "snoozed", "useful": row["status"]}.get(value, "dismissed")
+        if row["status"] == "approved":
+            status = "approved"
+        if status != row["status"]:
+            await store.execute(
+                "UPDATE proactive_suggestions SET status = ?, actioned_at = ? WHERE id = ?", (status, _iso(now), row["id"])
+            )
+        note = await self.app.notifications.get(notification_id)
+        if note is not None:
+            await self.app.notifications.update_payload(notification_id, {**note["payload"], "status": status, "rating": value})
+            await self.app.notifications.mark_read(notification_id)
+        return {"ok": True}
+
+    async def details(self, notification_id: str) -> str:
+        """The suggestion with why it was made, as plain text."""
+        row = await self.app.store.fetchone(
+            "SELECT payload FROM proactive_suggestions WHERE notification_id = ?", (notification_id,)
+        )
+        if row is None:
+            raise SuggestionError(404, "suggestion not found")
+        s = json.loads(row["payload"])["suggestion"]
+        return "\n\n".join(filter(None, [s["description"], s.get("reasoning")]))
+
+    async def wake_snoozed(self, now: datetime | None = None) -> int:
+        """Bring back what the user put off, once its time has come and it isn't quiet hours."""
+        now = now or datetime.now(UTC)
+        if self._quiet(now):
+            return 0
+        rows = await self.app.store.fetchall(
+            "SELECT s.id, s.notification_id FROM proactive_suggestions s WHERE s.status = 'snoozed' AND"
+            " (SELECT remind_at FROM proactive_feedback f WHERE f.suggestion_id = s.id AND f.value = 'later'"
+            " ORDER BY f.id DESC LIMIT 1) <= ?", (_iso(now),),
+        )
+        for r in rows:
+            note = await self.app.notifications.get(r["notification_id"])
+            await self.app.store.execute(
+                "UPDATE proactive_suggestions SET status = ?, delivered_at = ? WHERE id = ?",
+                ("pending" if note else "expired", _iso(now), r["id"]),
+            )
+            if note is not None:
+                payload = {**note["payload"], "status": "pending"}
+                await self.app.notifications.update_payload(r["notification_id"], payload)
+                self.app.bus.publish("notification.new", {**note, "payload": payload, "read": False})
+        return len(rows)
+
     async def _act_on_suggestion(self, notification_id: str, note: dict, payload: dict, action: str) -> dict:
         suggestion = payload["suggestion"]
         stype = suggestion.get("suggestion_type") or DEFAULT_TYPE
@@ -1576,6 +1659,11 @@ class ProactiveEngine(Service):
             (payload["status"], task_id, _iso(datetime.now(UTC)), notification_id),
         )
         await self.record_feedback(stype, action == "approve")
+        row = await self.app.store.fetchone(
+            "SELECT id FROM proactive_suggestions WHERE notification_id = ?", (notification_id,)
+        )
+        if row is not None:
+            await self._rated(row["id"], action, "app")
         return {"ok": True, "task_id": task_id} if action == "approve" else {"ok": True}
 
     # ------------------------------------------------------------------ status

@@ -20,6 +20,14 @@ async def act_on_suggestion(request: Request, notification_id: str, body: dict):
         raise HTTPException(exc.status, exc.detail) from exc
 
 
+@router.post("/suggestions/{notification_id}/rating")
+async def rate_suggestion(request: Request, notification_id: str, body: dict):
+    try:
+        return await get_core(request).proactivity.rate(notification_id, str(body.get("value", "")))
+    except SuggestionError as exc:
+        raise HTTPException(exc.status, exc.detail) from exc
+
+
 @router.get("/status")
 async def status(request: Request):
     return await get_core(request).proactivity.status()

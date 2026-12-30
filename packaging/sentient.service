@@ -1,0 +1,18 @@
+# Runs the engine for the logged-in user, without the desktop app. Copy to ~/.config/systemd/user/, change the path,
+# then: systemctl --user enable --now sentient.service
+[Unit]
+Description=Sentient personal assistant
+After=graphical-session.target ntfy-server.service
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=%h/sentient/.venv/bin/python -m sentient serve
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+MemoryMax=2G
+CPUWeight=30
+
+[Install]
+WantedBy=graphical-session.target

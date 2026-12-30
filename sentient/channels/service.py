@@ -54,7 +54,7 @@ TASK_RESULT_EVENTS = {
     "script_alert", "script_failed", "script_recovered", "handed_off", "source_missing",
 }
 STATUS_LABELS = {
-    "approved": "Approved", "declined": "Declined", "dismissed": "Dismissed", "answered": "Answered", "cancelled": "Cancelled",
+    "approved": "Approved", "declined": "Declined", "dismissed": "Dismissed", "snoozed": "Later", "answered": "Answered", "cancelled": "Cancelled",
     "expired": "Expired", "allow": "Allowed", "deny": "Denied",
     "kept": "Keeping them running", "paused": "Paused", "resumed": "Resumed",  # routines while away (#163)
 }

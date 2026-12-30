@@ -59,6 +59,7 @@ from sentient.memory.workspace import Workspace
 from sentient.migrate.memory_import import MemoryImports
 from sentient.nodes import NodeService
 from sentient.notifications import NotificationService
+from sentient.ntfy import NtfyService
 from sentient.presence import Presence
 from sentient.proactivity import ProactiveEngine
 from sentient.reminders import ReminderService
@@ -150,6 +151,7 @@ class SentientApp:
         self.backups = BackupService(self)
         self.folders = FolderService(self)  # folders and Obsidian vaults as searchable notes (#176)
         self.worklog = WorkLogService(self)  # commits, coding sessions and dated notes, read when asked
+        self.ntfy = NtfyService(self)  # suggestions on the phone, with buttons that rate them
         self.memory_imports = MemoryImports(self)  # memory from ChatGPT, Claude and OpenClaw exports (#156)
         self.incognito = IncognitoSweeper(self)  # incognito chats are deleted when closed (#154)
         self.timeline = Timeline(self)  # what Sentient did and will do, read from the other packages' tables (#147)
@@ -167,7 +169,7 @@ class SentientApp:
         return [
             self.notifications, self.integrations, self.snapshots, self.subagents, self.sandbox, self.terminal, self.browser, self.nodes,
             self.tasks, self.reminders, self.proactivity, self.evolution, self.user_model, self.dreaming, self.voice, self.channels,
-            self.backups, self.folders, self.worklog,
+            self.backups, self.folders, self.worklog, self.ntfy,
             self.incognito,
         ]
 

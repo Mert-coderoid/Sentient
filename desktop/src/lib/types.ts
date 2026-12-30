@@ -2240,10 +2240,14 @@ export interface FollowUp {
   mailbox?: string
 }
 
+export type SuggestionRating = 'useful' | 'useless' | 'known' | 'wrong' | 'later'
+
 export interface SuggestionPayload {
   suggestion: ProactiveSuggestion
-  status: 'pending' | 'approved' | 'dismissed'
+  status: 'pending' | 'approved' | 'dismissed' | 'snoozed'
   task_id: string | null
+  /** What the user said about it, in the window or on the phone. */
+  rating?: SuggestionRating
   /** Why it was told now or kept for the brief. */
   timing?: { decision: 'now' | 'brief'; reason: string }
 }

@@ -147,6 +147,7 @@ import type {
   HubUpdateResult,
   SkillUpdate,
   SuggestionActionResponse,
+  SuggestionRating,
   Task,
   TaskCreateRequest,
   TaskPatch,
@@ -728,6 +729,8 @@ export const api = {
   proactivity: {
     respond: (notificationId: string, action: 'approve' | 'dismiss') =>
       http.post<SuggestionActionResponse>(`/api/proactivity/suggestions/${enc(notificationId)}`, { action }),
+    rate: (notificationId: string, value: SuggestionRating) =>
+      http.post<OkResponse>(`/api/proactivity/suggestions/${enc(notificationId)}/rating`, { value }),
     status: () => http.get<ProactivityStatus>('/api/proactivity/status'),
     pollNow: () => http.post<{ ok: boolean; events: number }>('/api/proactivity/poll-now'),
     preferences: () => http.get<ProactivityPreference[]>('/api/proactivity/preferences'),

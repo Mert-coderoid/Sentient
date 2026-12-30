@@ -1,7 +1,7 @@
 /** React Query hooks for §6 notifications & proactivity. */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/lib/api'
-import type { BriefFeedback, BriefKind, BriefSectionId, BriefSetup, BriefState, NotificationList } from '@/lib/types'
+import type { BriefFeedback, BriefKind, BriefSectionId, BriefSetup, BriefState, NotificationList, SuggestionRating } from '@/lib/types'
 import { useNotificationStore } from '@/stores/notifications'
 import { qk } from './queryKeys'
 
@@ -52,6 +52,13 @@ export function useNotificationActions() {
       onMutate: () => {
         patchCache(() => ({ notifications: [], unread: 0 }))
         store().remove(null)
+      }
+    }),
+    rateSuggestion: useMutation({
+      mutationFn: ({ id, value }: { id: string; value: SuggestionRating }) => api.proactivity.rate(id, value),
+      onSettled: () => {
+        void qc.invalidateQueries({ queryKey: qk.notifications })
+        void qc.invalidateQueries({ queryKey: qk.proactivity.preferences })
       }
     }),
     respondToSuggestion: useMutation({

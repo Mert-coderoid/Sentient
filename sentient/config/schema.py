@@ -863,6 +863,22 @@ class DailyBriefConfig(BaseModel):
     )
 
 
+class NtfyConfig(BaseModel):
+    enabled: bool = Field(False, description="Send suggestions to your phone through your own ntfy server.")
+    url: str = Field("http://127.0.0.1:2586", description="Address of the ntfy server, from this computer.")
+    phone_url: str = Field("", description="The same server's address from the phone, for the buttons. Empty: as above.")
+    topic: str = Field("sentient", description="Topic the phone listens to.")
+    reply_topic: str = Field("", description="Topic the buttons write to. Empty: suggestions come without buttons.")
+    priority: int = Field(4, ge=1, le=5, description="How loudly suggestions arrive, 1 (silent) to 5 (urgent).")
+    labels: dict[str, str] = Field(
+        default_factory=lambda: {
+            "useful": "Helpful", "useless": "Not useful", "more": "Details", "known": "I knew that", "wrong": "Wrong",
+            "later": "Later",
+        },
+        description="Words on the buttons.",
+    )
+
+
 class ProactivityConfig(BaseModel):
     enabled: bool = Field(True, description="Let Sentient watch connected apps and suggest actions.")
     poll_interval_minutes: int = Field(10, ge=1, description="How often Gmail/Calendar are checked.")
@@ -907,6 +923,7 @@ class ProactivityConfig(BaseModel):
         14, ge=1, le=365,
         description="Something you dismissed stays quiet for this many days, unless it really changes.",
     )
+    later_hours: int = Field(3, ge=1, le=72, description="A suggestion answered with Later comes back after this long.")
     webhook_suggestions: bool = Field(
         True, description="Also suggest actions for webhook calls that no triggered task handles."
     )
@@ -1504,4 +1521,5 @@ class SentientConfig(BaseModel):
     backups: BackupsConfig = Field(default_factory=BackupsConfig)
     folders: FoldersConfig = Field(default_factory=FoldersConfig)
     worklog: WorkLogConfig = Field(default_factory=WorkLogConfig)
+    ntfy: NtfyConfig = Field(default_factory=NtfyConfig)
     ui: UIConfig = Field(default_factory=UIConfig)

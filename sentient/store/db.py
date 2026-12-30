@@ -31,6 +31,7 @@ MIGRATIONS = migrations.discover()
 SCHEMA_VERSION = MIGRATIONS[-1].number
 # Feature packages own their tables. Each file must be idempotent. Order matters for foreign keys.
 PACKAGE_SCHEMAS = [
+    "ntfy",
     "tasks", "integrations", "proactivity", "evolution", "voice", "memory", "nodes", "channels", "browser", "sandbox",
     "folders", "reminders", "snapshots",
 ]
