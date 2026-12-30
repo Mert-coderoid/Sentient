@@ -10,11 +10,12 @@ to a model string plus a fallback chain from config.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import logging
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -22,7 +23,7 @@ from sentient import secrets
 from sentient.config.schema import ProviderConfig, SentientConfig
 from sentient.llm.chatgpt import ChatGPTError
 from sentient.llm.errors import is_tool_support_error, plain_error
-from sentient.llm.jobs import ModelJobs
+from sentient.llm.jobs import ModelJobs, current_kind
 from sentient.llm.locality import billing, current_source, local_only_message, runs_here
 from sentient.llm.responses import ResponsesError
 
@@ -230,6 +231,41 @@ class LiteLLMProvider:
             raise LocalOnlyRefused(local_only_message(model))
         if self.meter is not None:
             await self.meter.admit(model, role)
+        elif self.config.models.limits.enabled and not runs_here(self.config, model):
+            raise BudgetReached("Model limits are on, but this call has no meter to check them, so it wasn't sent.")
+
+    @contextlib.asynccontextmanager
+    async def _limited(
+        self, model: str, role: str, messages: list[dict], tools: list[dict] | None, kwargs: dict
+    ) -> AsyncIterator[Callable[[Any], Awaitable[float | None]]]:
+        """One request to a paid model inside its hard limits (``models.limits``): its highest cost is set aside before
+        and replaced by the real one when the block calls ``settle(response)``, which returns that price (None: no
+        limits). The reply length is capped and hidden retries are off, so one ticket is one request."""
+        if self.meter is None or not self.config.models.limits.enabled or runs_here(self.config, model):
+            async def unlimited(_response: Any) -> None:
+                return None
+
+            yield unlimited
+            return
+        from sentient.llm.limits import CallLimits
+
+        limits, kind = CallLimits(self.config.models.limits), current_kind()
+        ticket = await asyncio.to_thread(
+            limits.reserve, model, role, messages, tools, purpose=kind, component=current_source(),
+            automatic=kind != "chat",
+        )
+        kwargs.update(max_tokens=ticket.limit.max_output_tokens, num_retries=0, max_retries=0)
+
+        async def settle(response: Any) -> float:
+            return await asyncio.to_thread(limits.settle, ticket, {**_usage_of(response), **_cache_of(response)})
+
+        try:
+            yield settle
+        except BaseException as exc:
+            limits.fail(ticket, exc)
+            raise
+        finally:
+            limits.fail(ticket, None)  # nothing to do once settled
 
     async def _count(self, model: str, role: str, usage: dict | None, cost: float | None) -> None:
         """Add one call to the usage table, with its price when known. Never fails the call."""
@@ -390,7 +426,9 @@ class LiteLLMProvider:
                     kwargs["tools"] = sent_tools
                     kwargs["tool_choice"] = "auto"
                 # a local model is held for the whole stream; cancelling the caller (Stop) lets it go
-                async with self.jobs.slot(model):
+                async with (
+                    self._limited(model, role, sent_messages, sent_tools, kwargs) as settle, self.jobs.slot(model)
+                ):
                     response = await litellm.acompletion(
                         model=litellm_model(model), messages=sent_messages, stream=True, **kwargs
                     )
@@ -427,8 +465,9 @@ class LiteLLMProvider:
                             # stopped early (Stop, an error): end the request so the model really is free for the next
                             with contextlib.suppress(Exception):
                                 await aclose()
+                    full = litellm.stream_chunk_builder(chunks, messages=messages)
+                    limited_cost = await settle(full)
                 # the slot is free again before the last chunk: its caller runs tools that may call the model again
-                full = litellm.stream_chunk_builder(chunks, messages=messages)
                 tool_calls: list[ToolCall] = []
                 msg = full.choices[0].message if full and full.choices else None
                 for tc in (getattr(msg, "tool_calls", None) or []):
@@ -440,7 +479,7 @@ class LiteLLMProvider:
                         "prompt_tokens": full.usage.prompt_tokens or 0,
                         "completion_tokens": full.usage.completion_tokens or 0,
                     }
-                cost = _response_cost(litellm, full, model)
+                cost = _response_cost(litellm, full, model) if limited_cost is None else limited_cost
                 await self._count(model, role, usage, cost)
                 yield StreamChunk(done=True, tool_calls=tool_calls, usage=usage, model=model, cost=cost)
                 return
@@ -525,9 +564,11 @@ class LiteLLMProvider:
                 else:
                     kwargs = await self._call_kwargs(model, role)
                     sent, _ = apply_prompt_cache(model, messages)
-                    async with self.jobs.slot(model):
+                    async with self._limited(model, role, sent, None, kwargs) as settle, self.jobs.slot(model):
                         resp = await litellm.acompletion(model=litellm_model(model), messages=sent, **kwargs)
-                    await self._count(model, role, _usage_of(resp), _response_cost(litellm, resp, model))
+                        cost = await settle(resp)
+                    cost = _response_cost(litellm, resp, model) if cost is None else cost
+                    await self._count(model, role, _usage_of(resp), cost)
                     text = resp.choices[0].message.content or ""
                 return re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
             except Stopped:
@@ -556,9 +597,11 @@ class LiteLLMProvider:
                 if _provider_prefix(model) not in {"ollama", "ollama_chat"}:
                     kwargs["response_format"] = {"type": "json_object"}
                 sent, _ = apply_prompt_cache(model, messages)
-                async with self.jobs.slot(model):
+                async with self._limited(model, role, sent, None, kwargs) as settle, self.jobs.slot(model):
                     resp = await litellm.acompletion(model=litellm_model(model), messages=sent, **kwargs)
-                await self._count(model, role, _usage_of(resp), _response_cost(litellm, resp, model))
+                    cost = await settle(resp)
+                cost = _response_cost(litellm, resp, model) if cost is None else cost
+                await self._count(model, role, _usage_of(resp), cost)
                 text = resp.choices[0].message.content or ""
                 return parse_json_loose(text)
             except Stopped:
@@ -580,6 +623,8 @@ class LiteLLMProvider:
         if _provider_prefix(model) == CHATGPT:
             raise ProviderError("ChatGPT plans don't include embedding models. Pick a local or API embedding model.")
         await self._admit(model, "embedding")
+        if self.config.models.limits.enabled and not runs_here(self.config, model):
+            raise BudgetReached("Model limits are on: embeddings only run on this computer.")
         kwargs = self._kwargs_for(model)
         kwargs.pop("timeout", None)
         try:
@@ -604,6 +649,15 @@ def _usage_of(resp: Any) -> dict[str, int]:
         return {}
     get = u.get if isinstance(u, dict) else (lambda k: getattr(u, k, None))
     return {"prompt_tokens": int(get("prompt_tokens") or 0), "completion_tokens": int(get("completion_tokens") or 0)}
+
+
+def _cache_of(resp: Any) -> dict[str, int]:
+    """How much of a response's input was read from or written to the prompt cache."""
+    u = getattr(resp, "usage", None)
+    details = getattr(u, "prompt_tokens_details", None)
+    read = getattr(u, "cache_read_input_tokens", None) or getattr(details, "cached_tokens", None)
+    write = getattr(u, "cache_creation_input_tokens", None) or getattr(details, "cache_creation_tokens", None)
+    return {"cache_read": int(read or 0), "cache_write": int(write or 0)}
 
 
 def _refuse_claude_code(config: SentientConfig, model: str, role: str) -> None:

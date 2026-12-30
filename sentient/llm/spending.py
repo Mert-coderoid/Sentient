@@ -18,7 +18,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from sentient.llm.locality import billing, short_name
+from sentient.llm.locality import billing, runs_here, short_name
 from sentient.llm.provider import BudgetReached
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -71,6 +71,10 @@ class Spending:
     # ------------------------------------------------------------------ the gate and the count (from the provider)
     async def admit(self, model: str, role: str) -> None:
         """Refuse a paid cloud model once this month's budget is used up. Plan and local models always pass."""
+        if self.models.limits.enabled and not runs_here(self.app.config, model):
+            from sentient.llm.limits import CallLimits
+
+            CallLimits(self.models.limits).limit_for(model)  # a plan or any other provider is refused here
         budget = float(self.models.monthly_budget_usd or 0)
         if not budget or billing(model) != "paid":
             return

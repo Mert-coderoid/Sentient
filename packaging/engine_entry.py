@@ -24,7 +24,7 @@ import sys
 # first build turned that into `serve claude-code-tools` because it was missing here.
 _COMMANDS = {
     "serve", "node", "doctor", "config", "version",
-    "claude-code-tools", "backup", "restore", "selfcheck", "mcp", "bench",
+    "claude-code-tools", "limits", "limits-init", "backup", "restore", "selfcheck", "mcp", "bench",
 }
 
 

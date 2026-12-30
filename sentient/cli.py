@@ -228,6 +228,23 @@ def restore(
     console.print("API keys and sign-ins are not in backups: sign in again to anything that asks.")
 
 
+@app.command("limits-init")
+def limits_init():
+    """Create the ledger the hard model limits (models.limits) need. An existing one is never replaced."""
+    from sentient.llm.limits import create_ledger, ledger_path
+
+    path = ledger_path(load_config().models.limits)
+    console.print(f"{'created' if create_ledger(path) else 'already there'}: {path}")
+
+
+@app.command("limits")
+def limits_report():
+    """Today's calls to paid models and this month's spending, from the ledger."""
+    from sentient.llm.limits import CallLimits
+
+    console.print_json(data=CallLimits(load_config().models.limits).report())
+
+
 @app.command()
 def doctor(
     models: bool = typer.Option(

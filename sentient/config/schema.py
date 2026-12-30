@@ -138,6 +138,38 @@ class ModelPreset(BaseModel):
         return out
 
 
+class ModelLimit(BaseModel):
+    """What one paid model may do and what it costs, in US dollars per million tokens."""
+
+    input_usd: float = Field(gt=0, description="Price of new input.")
+    output_usd: float = Field(gt=0, description="Price of output, thinking included.")
+    cache_write_usd: float = Field(gt=0, description="Price of input written to the 5-minute cache.")
+    cache_read_usd: float = Field(gt=0, description="Price of input read from the cache.")
+    daily_automatic_calls: int = Field(0, ge=0, description="Most calls a day that no chat message asked for.")
+    max_input_tokens: int = Field(15_000, ge=1, description="Longest request.")
+    max_output_tokens: int = Field(4_000, ge=1, description="Longest reply, thinking included.")
+
+
+class LimitsConfig(BaseModel):
+    enabled: bool = Field(
+        False,
+        description="Hard limits for paid models. The most a call could cost is set aside before it is sent. Only the "
+        "models listed here may be used, plans included, and nothing is sent when the ledger can't be read.",
+    )
+    ledger: str = Field(
+        "", description="The ledger file, made with 'python -m sentient limits-init'. Empty: in the data folder."
+    )
+    monthly_usd: float = Field(0.0, ge=0, description="Most all paid calls together may cost in a calendar month.")
+    environment: Literal["live", "dev", "test"] = Field("live", description="How calls from this setup are marked.")
+    daily_test_calls: int = Field(20, ge=0, description="Most calls a day from setups marked dev or test.")
+    bytes_per_token: float = Field(
+        2.0, ge=1, le=4, description="Used to judge a request's length before it is sent. Lower is more careful."
+    )
+    models: dict[str, ModelLimit] = Field(
+        default_factory=dict, description="The paid models that may be used, by full name, with prices and limits."
+    )
+
+
 class ModelsConfig(BaseModel):
     roles: ModelRoles = Field(default_factory=ModelRoles)
     presets: dict[str, ModelPreset] = Field(
@@ -164,6 +196,9 @@ class ModelsConfig(BaseModel):
         description="What happens when the monthly budget is used up. ask: paid cloud models pause until you choose "
         "Keep going this month, in a chat or in Settings > Usage. stop: they stay paused until next month or until "
         "you raise the budget.",
+    )
+    limits: LimitsConfig = Field(
+        default_factory=LimitsConfig, description="Hard limits checked before every request to a paid model."
     )
     fallbacks: dict[str, list[str]] = Field(
         default_factory=dict,
