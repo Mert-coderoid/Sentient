@@ -67,10 +67,12 @@ from sentient.proactivity.prefilter import (
     in_quiet_hours,
 )
 from sentient.services import Service, cancel_tasks
+from sentient.signals.judge import NotJudged
 from sentient.signals.texts import language_name, say
 from sentient.store.db import new_id
 from sentient.tools.base import Risk
 from sentient.tools.builtin.time_tool import resolve_tz
+from sentient.worklog.readers import Unavailable
 
 log = logging.getLogger(__name__)
 
@@ -134,9 +136,20 @@ def _cosine(a: list[float], b: list[float]) -> float:
     return sum(x * y for x, y in zip(a, b, strict=True)) / size if size else 0.0
 
 
+def _plain(text: Any) -> str:
+    return " ".join(re.findall(r"\w+", str(text).lower()))
+
+
+def claims(answer: dict) -> list[tuple[str, str]]:
+    """``(claim, quote)`` for everything a check-in's suggestion says is so."""
+    found = answer.get("claims") if isinstance(answer.get("claims"), list) else []
+    return [(str(c.get("claim") or "").strip(), str(c.get("quote") or "").strip()) if isinstance(c, dict) else ("", "") for c in found]
+
+
 def judge(answer: dict, facts: str) -> tuple[float, str]:
-    """``(worth, objection)`` of a check-in's suggestion. The model says how useful, new and certain it is; the quotes
-    it rests on are looked up in what it was given, so it can't rest on something invented."""
+    """``(worth, objection)`` of a check-in's suggestion. The model says how useful, new and certain it is. Every claim
+    needs a quote that stands in what the model was given, and every number it tells must be there too: one invented
+    detail among true ones makes the whole suggestion wrong."""
 
     def part(name: str) -> float:
         try:
@@ -144,15 +157,15 @@ def judge(answer: dict, facts: str) -> tuple[float, str]:
         except (TypeError, ValueError):
             return 0.0
 
-    def plain(text: Any) -> str:
-        return " ".join(re.findall(r"\w+", str(text).lower()))
-
     benefit, novelty, certainty = part("benefit"), part("novelty"), part("certainty")
     worth = round(0.5 * benefit + 0.25 * novelty + 0.25 * certainty, 3)
-    quotes = answer.get("evidence") if isinstance(answer.get("evidence"), list) else []
-    known = f" {plain(facts)} "
-    if not any(len(q) >= MIN_QUOTE and f" {q} " in known for q in map(plain, quotes)):
-        return worth, "Nothing Sentient knows supports it"
+    known, said = f" {_plain(facts)} ", claims(answer)
+    if not said or not all(claim and len(q := _plain(quote)) >= MIN_QUOTE and f" {q} " in known for claim, quote in said):
+        return worth, "Nothing Sentient knows supports all of it"
+    numbers = {int(n) for n in re.findall(r"\d+", facts)}
+    told = " ".join([str(answer.get("suggestion_description") or ""), *(claim for claim, _ in said)])
+    if any(int(n) not in numbers for n in re.findall(r"\d+", told)):
+        return worth, "It gives a number Sentient doesn't know"
     if benefit < 0.5:
         return worth, "Hearing it would change little"
     if novelty < 0.4:
@@ -313,7 +326,8 @@ class ProactiveEngine(Service):
         if not (self.cfg.check_times and self.cfg.urgent_checks_per_day) or self._quiet(now):
             return False
         urgent = {_mark(t) for t in await self._tasks_needing_attention() if t["status"] == "error"}
-        urgent |= {_signal_mark(s) for s in await self.app.signals.shared() if s["value"] >= URGENT_SIGNAL and s.get("needs_user")}
+        urgent |= {_signal_mark(s) for s in await self.app.signals.shared()
+                   if s["value"] >= URGENT_SIGNAL and s["who_acts"] == "the user" and s["time_has_come"]}
         if not urgent - await self._seen_marks():
             return False
         day = now.astimezone(resolve_tz(self.app.config.assistant.timezone)).date().isoformat()
@@ -1875,6 +1889,13 @@ class ProactiveEngine(Service):
         if await self.heartbeats_today(now) >= self.cfg.heartbeat_daily_cap:
             await count("daily_number_reached")
             return None
+        if self.app.config.worklog.enabled:
+            try:  # without the list of secrets none could be hidden, so nothing goes to a model
+                self.app.worklog.projects()
+            except Unavailable as exc:
+                log.warning("no check-in: %s", exc)
+                await count("secrets_unreadable")
+                return None
         upcoming = await self._upcoming_events(now)
         attention = await self._tasks_needing_attention()
         expiring = []
@@ -1911,7 +1932,7 @@ class ProactiveEngine(Service):
         if work:
             situation["recent_work"] = work
         if signals:
-            situation["signals"] = [{k: v for k, v in s.items() if k not in ("mark", "value", "needs_user")} for s in signals]
+            situation["signals"] = [{k: v for k, v in s.items() if k not in ("key", "mark", "value")} for s in signals]
         related = await self._related_memory(upcoming, work)
         if related:
             situation["related_memory"] = related
@@ -1955,12 +1976,20 @@ class ProactiveEngine(Service):
         objection = ""
         if only_new:
             parsed["confidence_score"], objection = judge(parsed, facts)
-            objection = objection or await self._said_before(desc, now)
+            objection = objection or await self._unproven(parsed) or await self._said_before(desc, now)
         return await self.handle_reasoner_result(
             parsed, source="heartbeat", event_type="heartbeat",
             item={"id": f"heartbeat:{now.strftime('%Y%m%d%H%M')}", "summary": "Periodic check-in"},
             context={"universal_search_results": situation}, now=now, objection=objection,
         )
+
+    async def _unproven(self, answer: dict) -> str:
+        """The reason when a model on this computer finds a claim its quote doesn't prove, or can't check it."""
+        try:
+            return "Its evidence doesn't prove what it says" if await self.app.signals.unproven(claims(answer)) else ""
+        except (NotJudged, Unavailable) as exc:
+            log.warning("a suggestion could not be checked: %s", exc)
+            return "Its evidence could not be checked"
 
     async def _answers(self, now: datetime, days: int = 30, limit: int = 12) -> list[dict]:
         """What the user thought of earlier suggestions, newest first. The local rules' private ones stay out."""

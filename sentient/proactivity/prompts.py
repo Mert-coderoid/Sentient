@@ -175,12 +175,17 @@ How to judge. Look across everything at once, not only for failures. Worth telli
 - something the current work will need soon
 - something you could prepare now: say what you would prepare
 - a chance that shows only when two independent sources are read together
-signals are things local rules noticed; the user may not have seen them. earlier_answers shows what the user thought of
+signals are open duties and findings of this computer: who_acts says whose turn it is, since when it was said, progress
+how far later records show it has come. A step such as committed or tested doesn't mean that it is live or that the
+person waiting knows. time_has_come false: tell it only if something else makes it matter now. earlier_answers shows what the user thought of
 earlier suggestions: more like the useful ones, nothing like the useless, known or wrong ones.
 Do not tell the user what they did themselves an hour ago. One suggestion at most, the one with the greatest use.
 
 Instead of confidence_score give these four keys:
-- evidence: one to three short passages copied word for word from the input that the suggestion rests on
+- claims: one to three objects {{"claim": ..., "quote": ...}}, one for everything the suggestion says is so. claim is one
+  plain sentence with a single statement; quote is the passage that proves it, copied word for word from one text of the
+  input, at least three words long. Say nothing in suggestion_description that no claim covers. If one claim has no proof
+  in the input, leave it out or answer NO_REPLY
 - benefit: 0 to 1, what the user gains by hearing it now, or loses by not hearing it. A pleasant remark is below 0.3
 - novelty: 0 to 1, how likely it is that the user does not have this in mind
 - certainty: 0 to 1, how well the evidence supports it
