@@ -24,7 +24,7 @@ import httpx
 from sentient.llm.limits import CallLimits
 from sentient.services import Service
 from sentient.signals import readers
-from sentient.signals.judge import NotJudged, judge, translate
+from sentient.signals.judge import NotJudged, copies, judge, translate
 from sentient.signals.readers import Mailbox, Signal
 from sentient.signals.texts import language_name, say
 from sentient.tools.builtin.time_tool import resolve_tz
@@ -55,6 +55,7 @@ class SignalService(Service):
 
     def __init__(self, app: Any):
         super().__init__(app)
+        self._copied: set[tuple[str, str]] = set()
         self._mailbox: Mailbox | None = None
         self._looking = asyncio.Lock()
 
@@ -145,7 +146,7 @@ class SignalService(Service):
         left = min(JUDGED_PER_LOOK, cfg.judgements_per_day - (used["n"] if used else 0))
         me, today = assistant.user_name or "the user", self._now_local(now).date()
         wanted = language_name(assistant.language)
-        waiting = sorted((s for s in waiting if (s.key, s.mark) not in known), key=lambda s: s.value, reverse=True)
+        waiting = sorted((s for s in waiting if (s.key, s.mark) not in known | self._copied), key=lambda s: s.value, reverse=True)
         async with httpx.AsyncClient(trust_env=False) as client:
             for s in waiting[:max(0, left)]:
                 await self.count("judged", 1, now)
@@ -158,6 +159,10 @@ class SignalService(Service):
                         verdict.summary = await self._in_words(client, verdict.summary)
                 except (NotJudged, Unavailable) as exc:
                     log.warning("a signal could not be judged on this computer: %s", exc)
+                    await self.count("not_judged", 1, now)
+                    continue
+                if verdict.needs_user and (copies(verdict.action, s.item) or copies(verdict.summary, s.item)):
+                    self._copied.add((s.key, s.mark))  # it would answer the same again
                     await self.count("not_judged", 1, now)
                     continue
                 await self.count("needs_user" if verdict.needs_user else "needs_nobody", 1, now)

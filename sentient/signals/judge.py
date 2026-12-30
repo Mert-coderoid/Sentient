@@ -67,8 +67,6 @@ async def judge(client: httpx.AsyncClient, base: str, model: str, *, about: str,
         needs = said["who_acts"] == "me" and bool(action)
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
         raise NotJudged(type(exc).__name__) from None
-    if needs and (copies(action, item) or copies(summary, item)):
-        raise NotJudged("it copied the text")
     return Verdict(needs, action, summary, str(said["deadline"]))
 
 

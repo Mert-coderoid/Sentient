@@ -154,14 +154,20 @@ async def test_a_date_that_is_not_the_users_is_not_told(app, judged, who):
 async def test_without_a_sound_answer_nothing_is_told(app, judged):
     judged["judge"].respond(500)
     assert await look(app, [letter()]) is None
-    copied = "Kannst du mir bitte den Plan bis 16.09. schicken?"
-    judged["judge"].respond(json=verdict(action=copied))
-    assert await look(app, [letter()]) is None
     judged["judge"].respond(json=verdict())
     judged["translate"].respond(500)
     assert await look(app, [letter()]) is None
     app.config.signals.judge_model = ""
     assert await look(app, [letter()]) is None and await told(app) == []
+
+
+async def test_a_copied_text_is_not_told_and_not_asked_again(app, judged):
+    copied = "Kannst du mir bitte den Plan bis 16.09. schicken?"
+    judged["judge"].respond(json=verdict(action=copied))
+    assert await look(app, [letter()]) == "m"  # translated, so it isn't the mail's own text
+    judged["translate"].respond(json={"choices": [{"message": {"content": copied + "!"}}]})
+    assert await look(app, [letter("n")]) is None and await look(app, [letter("n")]) is None
+    assert judged["judge"].call_count == 2
 
 
 async def test_an_invented_deadline_is_left_out(app, judged):
