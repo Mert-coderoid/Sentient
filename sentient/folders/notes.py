@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from urllib.parse import quote
 
@@ -19,7 +20,7 @@ from sentient.files.extract import extract_text
 from sentient.folders.scan import MARKDOWN
 
 MAX_TEXT_CHARS = 2_000_000  # one file's text; a longer one is read only this far
-MAX_CHUNKS = 400  # pieces from one file
+MAX_CHUNKS = 400  # pieces from one file, unless folders.max_chunks_per_file says otherwise
 _FRONT = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|\Z)", re.S)
 _HEADING = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t#]*$")
 _FENCE = re.compile(r"^\s*(```|~~~)")
@@ -172,8 +173,8 @@ def _split_long(paragraph: str, size: int) -> list[str]:
     return out
 
 
-def pieces(note: Note, *, markdown: bool, size: int = 1200) -> list[Piece]:
-    """The note cut into pieces of about ``size`` characters, at most ``MAX_CHUNKS``."""
+def pieces(note: Note, *, markdown: bool, size: int = 1200, limit: int = MAX_CHUNKS) -> list[Piece]:
+    """The note cut into pieces of about ``size`` characters, at most ``limit``."""
     out: list[Piece] = []
     for heading, body in _sections(readable(note.text) if markdown else note.text, markdown):
         paragraphs = [p.strip() for p in re.split(r"\n\s*\n", body) if p.strip()]
@@ -187,8 +188,8 @@ def pieces(note: Note, *, markdown: bool, size: int = 1200) -> list[Piece]:
                     cur = f"{cur}\n\n{part}" if cur else part
         if cur:
             out.append(Piece(heading, cur))
-        if len(out) >= MAX_CHUNKS:
-            return out[:MAX_CHUNKS]
+        if len(out) >= limit:
+            return out[:limit]
     return out
 
 
@@ -197,6 +198,26 @@ def embed_text(title: str, piece: Piece, tags: list[str] | None = None) -> str:
     head = title + (f" > {piece.heading}" if piece.heading else "")
     tag_line = f"\nTags: {', '.join(tags)}" if tags else ""
     return f"{head}{tag_line}\n{piece.text}"
+
+
+_ISO_DAY = re.compile(r"\b(20\d\d)-(\d\d)-(\d\d)\b")
+_DOTTED_DAY = re.compile(r"\b(\d{1,2})\.(\d{1,2})\.(20\d\d)\b")
+
+
+def heading_day(heading: str) -> str | None:
+    """The date in a piece's heading path, as ISO: the innermost heading that has one (a journal's entry)."""
+    for part in reversed(heading.split(" > ")):
+        if m := _ISO_DAY.search(part):
+            y, mo, d = m.groups()
+        elif m := _DOTTED_DAY.search(part):
+            d, mo, y = m.groups()
+        else:
+            continue
+        try:
+            return date(int(y), int(mo), int(d)).isoformat()
+        except ValueError:
+            continue
+    return None
 
 
 def obsidian_url(vault: str, rel: str) -> str:

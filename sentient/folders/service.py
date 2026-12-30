@@ -58,7 +58,6 @@ PUBLISH_EVERY_S = 1.0
 CANDIDATES = 60  # pieces each search method proposes before they are merged
 MAX_NEIGHBOURS = 4096  # the most neighbours one look in the vector index asks for (sqlite-vec's limit for k)
 RRF_K = 60
-PER_FILE = 2  # most pieces of one file in one search's results
 MIN_SIMILARITY = 0.3
 SIMILARITY_WINDOW = 0.15  # a piece found by meaning only counts within this much of the best one
 CLIPPED_SOURCE = "a web page clipped into your notes"
@@ -437,7 +436,7 @@ class FolderService(Service):
 
         def read() -> tuple[notes_mod.Note, list[notes_mod.Piece]]:
             note = notes_mod.read_note(real_file(root, rel), rel)  # checked again: it may have changed since the walk
-            return note, notes_mod.pieces(note, markdown=markdown, size=cfg.chunk_chars)
+            return note, notes_mod.pieces(note, markdown=markdown, size=cfg.chunk_chars, limit=cfg.max_chunks_per_file)
 
         db = self.app.store.db
         try:
@@ -458,8 +457,10 @@ class FolderService(Service):
         if old and old.get("digest") == dg:
             await db.execute("UPDATE folder_files SET size = ?, mtime_ns = ? WHERE id = ?", (size, mtime, old["id"]))
             return False
+        title = " ".join([note.title, *note.aliases, *note.tags])
+        kept: dict[int, int] = {}  # place in the new text -> the piece that is already indexed
         if old:
-            await self._forget_chunks_of([old["id"]], commit=False)
+            kept = await self._forget_changed(old["id"], pieces, title)
         rows = await db.execute_fetchall(  # one step, so no statement stays open while other work commits
             "INSERT INTO folder_files(folder_id, rel, size, mtime_ns, digest, title, tags, clipped, error, indexed_at)"
             " VALUES(?,?,?,?,?,?,?,?,NULL,?) ON CONFLICT(folder_id, rel) DO UPDATE SET size = excluded.size,"
@@ -469,20 +470,50 @@ class FolderService(Service):
              now_iso()),
         )
         file_id = next(iter(rows))[0]
-        if pieces:  # few round trips per file; the scan commits every few files
+        if kept:
+            await db.executemany("UPDATE folder_chunks SET ord = ? WHERE id = ?", list(kept.items()))
+        fresh = [(i, p) for i, p in enumerate(pieces) if i not in kept]
+        if fresh:  # few round trips per file; the scan commits every few files
             await db.executemany(
                 "INSERT INTO folder_chunks(file_id, folder_id, ord, heading, text) VALUES(?,?,?,?,?)",
-                [(file_id, fid, i, p.heading, p.text) for i, p in enumerate(pieces)],
+                [(file_id, fid, i, p.heading, p.text) for i, p in fresh],
             )
-            ids = await db.execute_fetchall("SELECT id FROM folder_chunks WHERE file_id = ? ORDER BY ord", (file_id,))
-            title = " ".join([note.title, *note.aliases, *note.tags])
+            held = set(kept.values())
+            ids = [r for r in await db.execute_fetchall(
+                "SELECT id FROM folder_chunks WHERE file_id = ? ORDER BY ord", (file_id,)
+            ) if r[0] not in held]
             await db.executemany(
                 "INSERT INTO folder_fts(rowid, title, heading, text) VALUES(?,?,?,?)",
-                [(r[0], title, p.heading, p.text) for r, p in zip(ids, pieces, strict=True)],
+                [(r[0], title, p.heading, p.text) for r, (_, p) in zip(ids, fresh, strict=True)],
             )
         return True
 
     # ------------------------------------------------------------------ forgetting
+    async def _forget_changed(self, file_id: int, pieces: list[notes_mod.Piece], title: str) -> dict[int, int]:
+        """Forget the file's stored pieces that are not in ``pieces`` any more. Returns the ones that stay, with their
+        keyword entry and vector: ``{place in pieces: piece id}``. One edit in a long file then costs one piece. ``title`` (with aliases
+        and tags) is stored with every piece: when it changed, none stays."""
+        stored: dict[tuple[str, str, str | None], list[int]] = {}
+        for r in await self.app.store.fetchall(
+            "SELECT c.id, c.heading, c.text, t.title FROM folder_chunks c LEFT JOIN folder_fts t ON t.rowid = c.id"
+            " WHERE c.file_id = ? ORDER BY c.ord DESC", (file_id,)
+        ):
+            stored.setdefault((r["heading"], r["text"], r["title"]), []).append(int(r["id"]))
+        kept = {i: ids.pop() for i, p in enumerate(pieces) if (ids := stored.get((p.heading, p.text, title)))}
+        await self._forget_chunks([i for ids in stored.values() for i in ids])
+        return kept
+
+    async def _forget_chunks(self, chunk_ids: list[int]) -> None:
+        db = self.app.store.db
+        vec = self.vec.ready or await self.vec.exists()
+        for j in range(0, len(chunk_ids), 500):
+            ids = chunk_ids[j: j + 500]
+            marks = ",".join("?" * len(ids))
+            await db.execute(f"DELETE FROM folder_fts WHERE rowid IN ({marks})", ids)
+            if vec:
+                await db.execute(f"DELETE FROM folder_vec WHERE rowid IN ({marks})", ids)
+            await db.execute(f"DELETE FROM folder_chunks WHERE id IN ({marks})", ids)
+
     async def _forget_where(self, where: str, params: tuple) -> None:
         """Forget every file (and its pieces) of ``folder_files`` matching ``where``."""
         ids = [r["id"] for r in await self.app.store.fetchall(f"SELECT id FROM folder_files WHERE {where}", params)]
@@ -499,23 +530,14 @@ class FolderService(Service):
         await db.commit()
 
     async def _forget_chunks_of(self, file_ids: list[int], *, commit: bool = True) -> None:
-        db = self.app.store.db
-        vec = self.vec.ready or await self.vec.exists()
         for i in range(0, len(file_ids), 500):
             part = file_ids[i: i + 500]
             marks = ",".join("?" * len(part))
-            chunk_ids = [r[0] for r in await self.app.store.fetchall(
+            await self._forget_chunks([r[0] for r in await self.app.store.fetchall(
                 f"SELECT id FROM folder_chunks WHERE file_id IN ({marks})", part
-            )]
-            for j in range(0, len(chunk_ids), 500):
-                ids = chunk_ids[j: j + 500]
-                cm = ",".join("?" * len(ids))
-                await db.execute(f"DELETE FROM folder_fts WHERE rowid IN ({cm})", ids)
-                if vec:
-                    await db.execute(f"DELETE FROM folder_vec WHERE rowid IN ({cm})", ids)
-            await db.execute(f"DELETE FROM folder_chunks WHERE file_id IN ({marks})", part)
+            )])
         if commit:
-            await db.commit()
+            await self.app.store.db.commit()
 
     # ------------------------------------------------------------------ embeddings
     def _embed_model(self) -> str:
@@ -600,8 +622,8 @@ class FolderService(Service):
         self, query: str, *, limit: int | None = None, folder: str = "", scope: str | None = None,
         everywhere: bool = False,
     ) -> dict:
-        """The pieces of the user's notes that best match ``query``, best first, at most ``PER_FILE`` per file. Only
-        folders a run in ``scope`` reads (#392; None: every folder), unless ``everywhere``: a result from a folder kept
+        """The pieces of the user's notes that best match ``query``, best first, at most ``folders.results_per_file`` per
+        file. Only folders a run in ``scope`` reads (#392; None: every folder), unless ``everywhere``: a result from a folder kept
         for another scope then says which (``kept_for``)."""
         return (await self._search(query, limit=limit, folder=folder, scope=scope, everywhere=everywhere))[0]
 
@@ -699,7 +721,7 @@ class FolderService(Service):
             if c is None or c["folder_id"] not in allowed:
                 continue
             key = (c["folder_id"], c["rel"])
-            if per_file.get(key, 0) >= PER_FILE:
+            if per_file.get(key, 0) >= self.app.config.folders.results_per_file:
                 continue
             per_file[key] = per_file.get(key, 0) + 1
             item = self._result(allowed[c["folder_id"]], c, similarity.get(cid))
@@ -790,6 +812,7 @@ class FolderService(Service):
             "folder": folder["name"],
             "path": c["rel"],
             "heading": c["heading"] or None,
+            "date": notes_mod.heading_day(c["heading"] or ""),
             "text": c["text"],
             "tags": json.loads(c["tags"] or "[]")[:10] or None,
             "file": abs_path,

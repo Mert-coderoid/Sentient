@@ -1387,8 +1387,14 @@ class FoldersConfig(BaseModel):
     chunk_chars: int = Field(
         1200, ge=300, le=6000, description="About how many characters one searchable piece of a note holds.",
     )
+    max_chunks_per_file: int = Field(
+        400, ge=10, le=20000, description="Most pieces kept of one file. The rest of a longer file isn't searched.",
+    )
     results: int = Field(
         6, ge=1, le=20, description="How many pieces of your notes one search gives the assistant.",
+    )
+    results_per_file: int = Field(
+        2, ge=1, le=20, description="Most pieces of one file in a search. Raise it when a file holds a whole project.",
     )
     prompt_notes: int = Field(
         3, ge=0, le=5,
