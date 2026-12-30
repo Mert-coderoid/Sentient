@@ -268,6 +268,61 @@ async def test_check_in_sees_new_work_once(app, root):
     assert "harvest" in sent and "Dug." not in sent
 
 
+async def _index(app, folder: Path, text: str) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "journal.md").write_text(text, encoding="utf-8")
+    await app.folders.add(str(folder))
+    await app.folders.idle()
+
+
+async def test_check_in_brings_matching_older_notes_along(app, root):
+    app.config.proactivity.quiet_hours, app.config.worklog.related_similarity = "", 0.3
+    await _index(app, root / "garden", "# Journal\n\n## 2020-05-01 Beds\n\nThe north beds need lime before spring.\n\n"
+                 "## 2020-05-02 Offer\n\nGlobex wants the north beds too.\n")
+    await _index(app, root / "acme-shop", "# Journal\n\n## 2020-05-03 Acme\n\nThe north beds of acme.\n")
+    git(root / "garden", "init", "-q")
+    git(root / "garden", "config", "user.email", "me@example.com")
+    git(root / "garden", "commit", "-q", "--allow-empty", "-m", "prepare the north beds for spring")
+    app.llm.replies = ["NO_REPLY"]
+    await app.proactivity.heartbeat(NOW + timedelta(minutes=1), only_new=True)
+    [call] = app.llm.text_calls  # the search is local: still one model call
+    sent = call["messages"][1]["content"]
+    found = json.loads(sent)["related_memory"]
+    assert [(r["project"], r["day"], r["heading"]) for r in found] == [("garden", "2020-05-01", "2020-05-01 Beds")]
+    assert "Globex" not in sent and "acme" not in sent.lower()
+
+
+async def test_a_match_has_to_stand_out(app, root, monkeypatch):
+    app.config.worklog.related_similarity = 0.5
+
+    def pieces(*sims):
+        found = [{"file": str(root / "garden/j.md"), "heading": f"2020-05-{i + 1:02d}", "text": f"t{i}", "similarity": s} for i, s in enumerate(sims)]
+
+        async def search(query, **k):
+            return {"results": found}, True
+        monkeypatch.setattr(app.folders, "_search", search)
+
+    pieces(0.59, *[0.55] * 8)  # everything is a little alike
+    assert await app.worklog.related(["q"]) == []
+    pieces(0.59, *[0.45] * 8)
+    assert [r["similarity"] for r in await app.worklog.related(["q"])] == [0.59]
+    pieces(0.49, *[0.30] * 8)  # stands out, but isn't close
+    assert await app.worklog.related(["q"]) == []
+    pieces(0.59)  # nothing to compare with: it has to be clearly close
+    assert await app.worklog.related(["q"]) == []
+    pieces(0.61)
+    assert len(await app.worklog.related(["q"])) == 1
+
+
+async def test_related_leaves_out_what_the_work_already_holds_and_weak_matches(app, root):
+    await _index(app, root / "garden", "# Journal\n\n## 2020-05-01 Beds\n\nThe north beds need lime.\n")
+    app.config.worklog.related_similarity = 0.2
+    assert len(await app.worklog.related(["north beds lime"])) == 1
+    assert await app.worklog.related(["north beds lime"], {"notes": [{"project": "garden", "heading": "2020-05-01 Beds"}]}) == []
+    app.config.worklog.related_similarity = 1.0
+    assert await app.worklog.related(["something else entirely"]) == []
+
+
 async def test_a_failed_model_call_keeps_the_work_for_the_next_check(app, root, monkeypatch):
     app.config.proactivity.quiet_hours = ""
     repo(root, "garden", "plan the beds")

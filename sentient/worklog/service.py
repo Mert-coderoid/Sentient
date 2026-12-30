@@ -18,6 +18,14 @@ from sentient.worklog import readers
 
 PLUGIN_ID = "worklog"
 NOTE_CHARS = 240
+RELATED_QUERIES = 10  # one search by meaning each, about 60 ms with a local model
+QUERY_CHARS = 300  # a longer text is a little like everything
+# Any two texts about work are fairly alike, so a match must also stand out from the pieces around it. Measured with
+# bge-m3 on real journals: unrelated work reached 0.59, but hardly ever led the nearest pieces by this much.
+STANDS_OUT = 0.1
+NEAREST, ENOUGH = 20, 8
+RELATED_CHARS = 500
+RELATED_MAX = 6
 
 
 class WorkLogService(Service):
@@ -67,6 +75,36 @@ class WorkLogService(Service):
                 out[key] = [i for i in out[key] if i["project"].lower() == wanted]
         self._fit(out)
         return out
+
+    async def related(self, queries: list[str], work: dict | None = None) -> list[dict]:
+        """What the user noted or told Sentient earlier that matches ``queries``, found by meaning on this computer.
+        Entries ``work`` already holds are left out, and so is everything a model may not see."""
+        cfg = self.cfg
+        projects = readers.Projects(cfg.roots, cfg.shared_projects, cfg.private_words)
+        known = {(n["project"], n["heading"]) for n in (work or {}).get("notes", [])}
+        found: dict[tuple, dict] = {}
+        for query in [q for q in dict.fromkeys(queries) if q.strip()][:RELATED_QUERIES]:
+            # every piece with its similarity, not only the first few by fused rank
+            notes, by_meaning = await self.app.folders._search(query[:QUERY_CHARS], limit=NEAREST, window=False)
+            pieces = [r for r in notes.get("results") or [] if by_meaning and r.get("similarity") is not None]
+            # with few notes there is nothing to stand out from: the setting itself has to be passed clearly
+            usual = sum(r["similarity"] for r in pieces) / len(pieces) if len(pieces) >= ENOUGH else cfg.related_similarity
+            for r in pieces:
+                project, heading = projects.of(r["file"]), readers.clean((r.get("heading") or "").split(" > ")[-1], 160)
+                if r["similarity"] < max(cfg.related_similarity, usual + STANDS_OUT):
+                    continue
+                if r.get("clipped_from") or (project, heading) in known:
+                    continue
+                if projects.is_shared(project) and not projects.mentions_private(r.get("heading") or "", r["text"]):
+                    entry = {"project": project, "day": r.get("date"), "heading": heading,
+                             "text": readers.clean(r["text"], RELATED_CHARS), "similarity": r["similarity"]}
+                    found.setdefault((project, heading, entry["text"]), entry)
+            if self.app.memory is not None:
+                for f in await self.app.memory.recall(query, top_k=3, min_similarity=cfg.related_similarity, track=False):
+                    if not projects.mentions_private(f["content"]):
+                        entry = {"remembered": readers.clean(f["content"], RELATED_CHARS), "similarity": round(f.get("similarity") or 0, 3)}
+                        found.setdefault((entry["remembered"],), entry)
+        return sorted(found.values(), key=lambda e: e["similarity"], reverse=True)[:RELATED_MAX]
 
     def _fit(self, out: dict) -> None:
         """A busy day must not make the request too big: a refused check-in would only find more the next time."""

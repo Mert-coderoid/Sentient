@@ -1455,6 +1455,10 @@ class WorkLogConfig(BaseModel):
     max_chars: int = Field(
         15000, ge=2000, le=100000, description="Most characters of recent work at once. The oldest entries go first.",
     )
+    related_similarity: float = Field(
+        0.5, ge=0.0, le=1.0,
+        description="At a check-in, how closely an older note must match the new work to go along. Higher sends fewer.",
+    )
     max_hours: int = Field(
         72, ge=1, le=336, description="How far back a check-in looks at most when the last one was long ago.",
     )

@@ -278,3 +278,11 @@ async def test_a_failed_task_gets_one_urgent_check_a_day(app, fake_tasks):
     assert len(llm.text_calls) == 1  # used up for today: it waits for 19:00
     await pro._tick(noon + timedelta(hours=7))
     assert len(llm.text_calls) == 2
+
+
+async def test_the_model_knows_which_confidence_is_shown(app, fake_tasks):
+    fake_tasks.tasks = [FAILED_TASK]
+    app.config.proactivity.quiet_hours, app.config.proactivity.base_confidence_threshold = "", 0.65
+    app.fake.replies = ["NO_REPLY"]
+    await app.proactivity.heartbeat()
+    assert "Below 0.65 it is never shown" in app.fake.text_calls[-1]["messages"][0]["content"]

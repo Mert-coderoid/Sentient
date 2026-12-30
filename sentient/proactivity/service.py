@@ -1668,6 +1668,23 @@ class ProactiveEngine(Service):
         # an open agent alone is no news: its last answer is among the sessions
         return (work if any(work[kind] for kind in kinds) else None), marks
 
+    async def _related_memory(self, upcoming: list[dict], work: dict | None) -> list[dict]:
+        """Older notes and memories about what a check-in is looking at: one search for each entry."""
+        if not self.app.config.worklog.enabled:
+            return []
+        work = work or {}
+        queries = [
+            *(str(e.get("summary") or "") for e in upcoming[:2]),
+            *(n["heading"] for n in work.get("notes", [])[:2]),
+            *(s["user_said"] or s["claude_said"] for s in work.get("sessions", [])[:4]),
+            *(c["subject"] for c in work.get("commits", [])),
+        ]
+        try:
+            return await self.app.worklog.related(queries, work)
+        except Exception:
+            log.exception("related memories could not be looked up")
+            return []
+
     async def heartbeat(
         self, now: datetime | None = None, *, role: str = "fast", only_new: bool = False
     ) -> dict | None:
@@ -1712,11 +1729,16 @@ class ProactiveEngine(Service):
             situation["about_the_user"] = about
         if work:
             situation["recent_work"] = work
+        related = await self._related_memory(upcoming, work)
+        if related:
+            situation["related_memory"] = related
+        system = prompts.HEARTBEAT_SYSTEM + (prompts.RECENT_WORK_NOTE if work or related else "")
+        system += prompts.HEARTBEAT_CONFIDENCE_NOTE.format(threshold=self.threshold_for(0))
         try:
             text = await self.app.llm.complete_text(
                 role,
                 [
-                    {"role": "system", "content": prompts.HEARTBEAT_SYSTEM + (prompts.RECENT_WORK_NOTE if work else "")},
+                    {"role": "system", "content": system},
                     {"role": "user", "content": json.dumps(situation, default=str, ensure_ascii=False)},
                 ],
             )
