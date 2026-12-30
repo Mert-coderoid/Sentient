@@ -40,19 +40,64 @@ _PRIVATE = [
         r"(?<!\d)\d{1,3}(?:\.\d{1,3}){3}(?!\d)",
     )
 ]
+_PRIVATE += [
+    # looks random: small and capital letters and digits mixed, as generated passwords and keys are
+    re.compile(r"(?<![\w/.])(?=[^\W_]*[a-z])(?=[^\W_]*[A-Z])(?=[^\W_]*\d)(?=(?:[a-z]+|[A-Z]+|\d+){5})[^\W_]{10,}(?!\w)"),
+    # the password after a sign-in name: `name@host` / `password`
+    re.compile(rf"(?<={re.escape(_HIDDEN)})`?\s*/\s*`?[^\s`]{{6,}}`?"),
+]
+_SECRET_NAME = re.compile(r"(?:export\s+)?(\w*(?:PASS|PWD|TOKEN|KEY|SECRET|PIN)\w*)\s*=\s*(.+)", re.IGNORECASE)
+# a mail quoted or drafted in other text: from its header, "... wrote:" or greeting on
+_MAIL = re.compile(
+    r"^\W*(?:von|from|kimden)\W*:.*\n(?:.*\n){0,3}\W*(?:an|to|kime|gesendet|sent|betreff|subject|konu)\W*:[\s\S]*"
+    r"|^.{0,120}\b(?:schrieb|wrote)\b.{0,40}:\s*\n[\s\S]*"
+    r"|^\W*(?:sehr geehrte|hallo|guten (?:tag|morgen)|liebe|dear|hi|merhaba|sayın)\b.{0,60}\n[\s\S]*?"
+    r"(?:freundlichen? gr[uü][sß]|viele gr|beste gr|liebe gr|best regards|kind regards|saygılar).*",
+    re.IGNORECASE | re.MULTILINE,
+)
+_known: tuple[str, ...] = ()
+
+
+def learn_secrets(patterns: list[str]) -> int:
+    """Remember the values in the user's own secret files (NAME=value lines), so ``clean`` hides each one wherever it is
+    written. They stay in memory. Returns how many there are."""
+    global _known
+    found = set()
+    for pattern in patterns:
+        path = Path(pattern).expanduser()
+        for file in path.parent.glob(path.name):
+            try:
+                lines = file.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                m = _SECRET_NAME.match(line.strip())
+                value = m[2].strip().strip("'\"") if m else ""
+                if len(value) >= 6:
+                    found.add(value)
+    _known = tuple(sorted(found, key=len, reverse=True))
+    return len(_known)
 
 
 class Unavailable(Exception):
     """The source could not be read. The message is a plain sentence."""
 
 
-def clean(text: str, limit: int) -> str:
-    """One line without secrets and contact details. Of a long text the start and the end stay: the answer usually
-    stands at the start and the question at the end."""
-    text = hide_secrets(text or "")
+def hide(text: str) -> str:
+    """``text`` without secrets, contact details and copied mails; its lines stay."""
+    text = text or ""
+    for value in _known:
+        text = text.replace(value, _HIDDEN)
+    text = hide_secrets(_MAIL.sub("[mail]", text))
     for pattern in _PRIVATE:
         text = pattern.sub(_HIDDEN, text)
-    text = " ".join(text.split())
+    return text
+
+
+def clean(text: str, limit: int) -> str:
+    """One line of ``hide``. Of a long text the start and the end stay: the answer usually stands at the start and the
+    question at the end."""
+    text = " ".join(hide(text).split())
     if len(text) <= limit:
         return text
     head = limit // 2
@@ -81,11 +126,6 @@ class Projects:
 
     def mentions_private(self, *texts: str) -> bool:
         return self._private is not None and any(self._private.search(t or "") for t in texts)
-
-    def private_word(self, text: str) -> str:
-        """The first private word in ``text``: which client a mail is about. For this computer only."""
-        found = self._private.search(text or "") if self._private is not None else None
-        return found[0].lower() if found else ""
 
     def repositories(self) -> Iterator[tuple[str, Path]]:
         for root in self.roots:

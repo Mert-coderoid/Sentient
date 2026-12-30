@@ -168,7 +168,8 @@ confidence_score is how sure you are that the user would be glad to hear this no
 
 CHECK_NOTE = """
 How to judge. Look across everything at once, not only for failures. Worth telling are for example:
-- a date that is close and not prepared, or someone waiting for the user
+- a date that is close, that the user has to meet and has not prepared for, or someone waiting for the user. A date
+  alone is no reason: it may be someone else's
 - a duty or a piece of work the user started and seems to have forgotten
 - two decisions or notes that contradict each other (compare recent_work with related_memory)
 - something the current work will need soon
@@ -184,8 +185,9 @@ Instead of confidence_score give these four keys:
 - novelty: 0 to 1, how likely it is that the user does not have this in mind
 - certainty: 0 to 1, how well the evidence supports it
 Give honest numbers, not the ones that get it shown: weak suggestions are dropped, and that is fine.
-Write suggestion_description and reasoning in the user's language. In the description say what it is about and what to
-do next, in one or two plain sentences.
+Write suggestion_description and reasoning in {language}, also when the input is in another language, and never paste
+text from it there. In the description say what it is about and what the user should do next, in one or two plain
+sentences.
 """
 
 CHANGED_NOTE = (

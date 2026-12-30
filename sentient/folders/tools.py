@@ -30,7 +30,11 @@ async def folder_search(ctx: ToolContext, query: str, folder: str = "", limit: i
     if svc is None:
         return {"error": "Searching your folders isn't available right now."}
     scope = await memory_scopes.for_context(ctx)
-    return await svc.search(query, limit=limit or None, folder=folder, scope=scope, everywhere=bool(everywhere))
+    found = await svc.search(query, limit=limit or None, folder=folder, scope=scope, everywhere=bool(everywhere))
+    if (work := getattr(svc.app, "worklog", None)) is not None:
+        for r in found.get("results") or []:
+            r["text"] = work.hide(r["file"], r["text"])
+    return found
 
 
 @tool("folder_read", risk=Risk.read, untrusted_output=False)
@@ -55,6 +59,8 @@ async def folder_read(ctx: ToolContext, path: str, offset: int = 0, limit: int =
             )}
         return {"error": "That isn't a file in the user's folders. Use the `file` a folder_search result gave."}
     folder, row, text = found
+    if (work := getattr(svc.app, "worklog", None)) is not None:
+        text = work.hide(str(Path(folder["path"]) / row["rel"]), text)
     budget = max(1000, part_budget(ctx) - 600)  # room for the title, path and link around the part
     want = min(int(limit) if limit and int(limit) > 0 else budget, budget)
     offset = max(0, int(offset or 0))

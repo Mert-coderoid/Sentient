@@ -35,12 +35,13 @@ service name `sentient`.
 | Turn on the **terminal** | Commands run on your computer as you, so a command you approve can reach the internet (for example `git push`) or change files outside the folders you allowed. Off until you turn it on. |
 | Turn on **ntfy** | The text of each suggestion goes to the ntfy server you set, and from there to your phone. With your own server it stays on your devices. Off until you turn it on. |
 | Turn on **signals** | Local rules read your mailbox, project journals, tasks, coding sessions and browser history on this computer. With `signals.github` on, GitHub is asked for your open reviews and issues through `gh`. Signals about the projects you list in `worklog` go to your chosen model at a check-in; mail, browser and other projects never do. Off until you turn it on. |
-| Turn on **your recent work** (`worklog`) | Commit messages, the last exchange of Claude Code sessions, titles of open coding agents and dated journal entries of the projects you list, and the start of changed Joplin notes and Odoo tasks from the notebooks and Odoo projects you list, go to your chosen model when you ask or at a check-in. Passwords, keys, addresses and numbers are masked. Other projects are only counted. Off until you turn it on. |
+| Turn on **your recent work** (`worklog`) | Commit messages, the last exchange of Claude Code sessions, titles of open coding agents and dated journal entries of the projects you list, and the start of changed Joplin notes and Odoo tasks from the notebooks and Odoo projects you list, go to your chosen model when you ask or at a check-in. Passwords, keys, addresses, numbers and mails copied into notes are masked, and so is every value in the files you name in `worklog.secret_files`, which are read into memory only. Other projects are only counted. Off until you turn it on. |
 
-What `signals` keeps from models: mail, page titles and projects you did not list are read by rules (and, if you set
-`signals.mail_model`, by a model on this computer; another address is refused). They tell you directly, on the screen
+What `signals` keeps from the models you chose: mail, page titles and projects you did not list are read by rules and, if
+you set `signals.judge_model` and `signals.translator_url`, by models on this computer; another address is refused. The
+local model decides whether you have to act, and only then you are told, in your language and in its words, on the screen
 and through ntfy if you use it. Such a notice can't be turned into a task, because a task would show it to your model.
-The mailbox is opened read-only, and the text of a mail is not stored: only its sender, its subject and a line with a date.
+The mailbox is opened read-only, and the text of a mail is not stored: only its sender, and the sentence that says what to do.
 
 ## Safety rails
 

@@ -14,7 +14,7 @@ from sentient.signals import readers
 from sentient.signals.dates import due_days
 from sentient.signals.readers import Mailbox, Signal
 from sentient.signals.texts import say
-from sentient.worklog.readers import Projects, Unavailable
+from sentient.worklog.readers import Unavailable
 from tests.conftest import FakeProvider
 
 NOW = datetime(2026, 9, 15, 12, tzinfo=UTC)
@@ -32,7 +32,7 @@ async def app(config):
 
 
 def signal(key="a", **more) -> Signal:
-    return Signal(**{"kind": "due", "key": key, "source": "journal", "project": "garden", "text": f"Text {key}", "private": False,
+    return Signal(**{"kind": "due_task", "key": key, "source": "journal", "project": "garden", "text": f"Text {key}", "private": False,
                      "value": 0.9, "mark": "1", **more})
 
 
@@ -79,11 +79,11 @@ class Box(Mailbox):
 
 
 def read_mail(app, *args):
-    return readers.mail(Projects([], [], ["acme"]), Box(*args), app.config.proactivity.followups,
+    return readers.mail(lambda text: "acme" if "acme" in text else "", Box(*args), app.config.proactivity.followups,
                         lambda kind, **f: say("en", kind, **f), NOW, NOW.date(), 7)
 
 
-async def test_mail_that_waits(app):
+async def test_mail_that_may_wait(app):
     old = NOW - timedelta(days=6)
     found = read_mail(app, [
         mail("Ann <ann@acme.test>", ME, "Offer", old, "1"),
@@ -91,11 +91,13 @@ async def test_mail_that_waits(app):
         mail("News <news@x.test>", ME, "Really?", old, "4", extra="List-Unsubscribe: <x>\r\n"),
         mail("Cem <cem@x.test>", ME, "Bilgi", old, "5"),
         mail("Dana <dana@x.test>", ME, "Papers", NOW - timedelta(days=1), "6"),
-    ], {"1": "Kannst du mir bitte Bescheid geben?", "3": "Yes!", "5": "Rapor ektedir, iyi günler dilerim size.", "6": "Bitte bis 18.09. schicken."})
-    by = {(s.kind, s.value) for s in found}
-    assert by == {("waiting_on_you", 0.86), ("waiting_on_you", 0.55), ("due", 0.8)}
-    assert all(s.private for s in found)
-    assert next(s for s in found if s.value == 0.86).project == "acme"
+        mail("Eve <eve@x.test>", ME, "Hello", NOW - timedelta(days=1), "7"),
+    ], {"1": "Kannst du mir bitte Bescheid geben?", "3": "Yes!", "5": "Rapor ektedir, iyi günler dilerim size.",
+        "6": "Bitte bis 18.09. schicken.", "7": "Nice weather here."})
+    by = {s.fields["person"]: s for s in found}
+    assert {k: s.value for k, s in by.items()} == {"Ann": 0.86, "Cem": 0.76, "Dana": 0.8}
+    assert all(s.private and s.item not in s.text for s in found)
+    assert by["Ann"].project == "acme" and by["Dana"].dates == ("2026-09-18",)
 
 
 def test_a_quoted_mail_is_not_the_new_text():
@@ -103,55 +105,117 @@ def test_a_quoted_mail_is_not_the_new_text():
     assert readers._body(raw).strip() == "Fine."
 
 
-async def test_the_local_model_is_asked_once_and_only_on_this_computer(app):
-    app.config.signals.mail_model = "small"
-    with respx.mock:
-        post = respx.post("http://localhost:11434/api/chat").respond(json={"message": {"content": '{"needs_answer": false}'}})
-        first = signal("m", kind="waiting_on_you", source="mail", private=True, letter="Thanks?")
-        await app.signals._check_mail([first], NOW)
-        again = signal("m", kind="waiting_on_you", source="mail", private=True, letter="Thanks?")
-        await app.signals._check_mail([again], NOW)
-        assert post.call_count == 1 and first.value == again.value == 0.5
-        app.config.models.providers["ollama"].api_base = "https://elsewhere.example"
-        other = signal("n", mark="2", source="mail", private=True, letter="Can you?")
-        await app.signals._check_mail([other], NOW)  # nothing is mocked there: a request would fail loudly
-        assert other.value == 0.9
+def verdict(**more) -> dict:
+    said = {"summary": "Ann asks for the plan.", "who_acts": "me", "action": "Send Ann the plan.", "deadline": "2026-09-16", **more}
+    return {"message": {"content": json.dumps(said)}}
+
+
+def letter(key="m", **more) -> Signal:
+    return signal(key, **{"kind": "waiting_on_you", "source": "mail", "private": True, "text": "Ann wrote", "fields": {"person": "Ann"},
+                          "item": "Kannst du mir bitte den Plan bis 16.09. schicken?", "about": "Email to {me}", "dates": ("2026-09-16",), **more})
+
+
+async def look(app, found, now=NOW):
+    await app.signals._store(found, {"mail", "journal"}, now)
+    await app.signals._judge(found, now)
+    return await app.signals.tell_next(found, now)
+
+
+@pytest.fixture
+def judged(app):
+    app.config.signals.judge_model, app.config.signals.gap_minutes = "small", 0
+    app.config.assistant.language, app.config.signals.translator_url = "tr", "http://127.0.0.1:8791"
+    with respx.mock(assert_all_called=False) as mock:
+        mock.post("http://localhost:11434/api/chat", name="judge").respond(json=verdict())
+        mock.post("http://127.0.0.1:8791/v1/chat/completions", name="translate").respond(
+            json={"choices": [{"message": {"content": "Ann'e planı gönder."}}]})
+        yield mock
+
+
+async def test_a_mail_is_told_in_the_users_language_and_never_as_written(app, judged):
+    assert await look(app, [letter()]) == "m"
+    row = await app.store.fetchone("SELECT payload FROM proactive_suggestions")
+    s = json.loads(row["payload"])["suggestion"]
+    assert s["description"] == "Ann: Ann'e planı gönder. Son gün 16 Eylül Çarşamba."
+    assert "Kannst" not in row["payload"] and "Kaynak: posta" in s["reasoning"]
+    assert (await app.notifications.list())[0]["title"] == "Öneri"
+    await look(app, [letter()])
+    assert judged["judge"].call_count == 1  # once for each version
+
+
+@pytest.mark.parametrize("who", ["sender", "someone_else", "nobody"])
+async def test_a_date_that_is_not_the_users_is_not_told(app, judged, who):
+    judged["judge"].respond(json=verdict(who_acts=who, action="Wait for Ann."))
+    note = signal("n", kind="due", item="Ann is away until 16.09.", about="A note", dates=("2026-09-16",))
+    assert await look(app, [letter(value=0.95), note]) is None
+    assert await told(app) == []
+
+
+async def test_without_a_sound_answer_nothing_is_told(app, judged):
+    judged["judge"].respond(500)
+    assert await look(app, [letter()]) is None
+    copied = "Kannst du mir bitte den Plan bis 16.09. schicken?"
+    judged["judge"].respond(json=verdict(action=copied))
+    assert await look(app, [letter()]) is None
+    judged["judge"].respond(json=verdict())
+    judged["translate"].respond(500)
+    assert await look(app, [letter()]) is None
+    app.config.signals.judge_model = ""
+    assert await look(app, [letter()]) is None and await told(app) == []
+
+
+async def test_an_invented_deadline_is_left_out(app, judged):
+    judged["judge"].respond(json=verdict(deadline="2026-09-20"))
+    await look(app, [letter()])
+    assert await told(app) == ["Ann: Ann'e planı gönder."]
+
+
+async def test_other_peoples_titles_are_translated(app, judged):
+    ask = signal("r", kind="review", source="github", value=0.9, item="Fix the lamp", fields={}, text="raw: Fix the lamp")
+    await look(app, [ask])
+    assert await told(app) == ["garden: senden inceleme bekleniyor. Konu: Ann'e planı gönder."]
+
+
+async def test_models_elsewhere_are_refused(app, judged):
+    app.config.signals.translator_url = "https://elsewhere.example"
+    assert await look(app, [letter()]) is None  # nothing is mocked there: a request would fail loudly
+    app.config.models.providers["ollama"].api_base = "https://elsewhere.example"
     with pytest.raises(Unavailable):
         app.signals._ollama()
 
 
 # ---------------------------------------------------------------- storing and telling
 async def test_signals_are_told_one_at_a_time_and_once(app):
-    s, store = app.signals, app.signals._store
-    assert await store([signal("a"), signal("b", value=0.95), signal("c", value=0.8)], {"journal"}, NOW) == 3
-    assert await s.tell_next(NOW) == "b"
-    assert await s.tell_next(NOW + timedelta(minutes=10)) is None  # too soon after the last one
-    assert await s.tell_next(NOW + timedelta(minutes=61)) == "a"
-    assert await s.tell_next(NOW + timedelta(minutes=130)) is None  # a shared one that isn't certain is for the check-in
-    assert await store([signal("a", mark="2")], {"journal"}, NOW) == 1
+    async def tell(found, minutes):
+        now = NOW + timedelta(minutes=minutes)
+        await app.signals._store(found, {"journal"}, now)
+        return await app.signals.tell_next(found, now)
+
+    three = [signal("a"), signal("b", value=0.95), signal("c", value=0.8)]
+    assert await tell(three, 0) == "b"
+    assert await tell(three, 10) is None  # too soon after the last one
+    assert await tell(three, 61) == "a"
+    assert await tell(three, 130) is None  # a shared one that isn't certain is for the check-in
     app.config.signals.notices_per_day = 2
-    assert await s.tell_next(NOW + timedelta(minutes=200)) is None
+    assert await tell([signal("a", mark="2")], 200) is None
     app.config.signals.notices_per_day = 3
-    assert await s.tell_next(NOW + timedelta(minutes=200)) == "a"  # something new happened to it
+    assert await tell([signal("a", mark="2")], 200) == "a"  # something new happened to it
     assert app.llm.text_calls == []
 
 
 async def test_an_unwanted_signal_stays_quiet_and_its_kind_counts_less(app):
-    await app.signals._store([signal("a")], {"journal"}, NOW)
-    await app.signals.tell_next(NOW)
+    app.config.signals.gap_minutes = 0
+    await look(app, [signal("a")])
     row = await app.store.fetchone("SELECT notification_id FROM proactive_suggestions")
     await app.proactivity.rate(row["notification_id"], "useless")
-    await app.signals._store([signal("a", mark="2")], {"journal"}, NOW)
-    app.config.signals.gap_minutes = 0
-    assert await app.signals.tell_next(NOW + timedelta(hours=2)) is None
+    assert await look(app, [signal("a", mark="2")]) is None
     app.config.signals.min_value = 0.88
-    await app.signals._store([signal("b", value=0.9)], {"journal"}, NOW)
-    assert await app.signals.tell_next(NOW + timedelta(hours=2)) is None  # 0.90 less 0.04 for the answer
+    assert await look(app, [signal("b", value=0.9)]) is None  # 0.90 less 0.04 for the answer
 
 
 async def test_a_source_that_cannot_be_read_closes_nothing(app):
-    await app.signals._store([signal("a"), signal("m", source="mail", private=True, value=0.6)], {"journal", "mail"}, NOW)
-    await app.signals.tell_next(NOW)
+    found = [signal("a"), signal("m", source="mail", private=True, value=0.6)]
+    await look(app, found)
     await app.signals._store([], {"mail"}, NOW)
     closed = {r["key"] for r in await app.store.fetchall("SELECT key FROM signals WHERE closed_at IS NOT NULL")}
     assert closed == {"m"}
@@ -162,18 +226,19 @@ async def test_a_source_that_cannot_be_read_closes_nothing(app):
 async def test_two_sources_about_one_project_support_each_other(app):
     found = [signal("a", private=False), signal("b", source="mail", private=True, value=0.8, project="acme"),
              signal("c", source="git", value=0.7, project="acme-shop")]
-    app.signals._connect(Projects([], [], ["acme"]), found, lambda kind, **f: say("en", kind, **f))
+    app.signals._connect(lambda p: "acme" if "acme" in p else "", found, lambda kind, **f: say("en", kind, **f))
     a, b, c = found
     assert (a.value, round(b.value, 2), round(c.value, 2)) == (0.9, 0.86, 0.76)
-    assert "In the same project: Text c" in b.text and "also" not in a.text
+    assert "In the same project: Text c" in b.text and "same project" not in a.text
+    found = [signal("x", project="acme"), signal("y", source="mail", private=True, value=0.6, project="acme")]
+    app.signals._connect(lambda p: p, found, lambda kind, **f: say("en", kind, **f))
+    assert "Text y" not in found[0].text and not found[0].private  # a mail is never quoted in what a model may see
 
 
 # ---------------------------------------------------------------- what a model may see
 async def test_private_signals_never_reach_the_check_in(app):
-    app.config.signals.gap_minutes = 0
-    await app.signals._store([signal("secret", source="mail", private=True, text="Ann waits"), signal("open", value=0.82, text="Plan is due")],
-                             {"mail", "journal"}, NOW)
-    assert await app.signals.tell_next(NOW) == "secret"
+    assert await look(app, [signal("secret", source="mail", private=True, text="Ann waits"),
+                            signal("open", value=0.82, text="Plan is due")]) == "secret"
     row = await app.store.fetchone("SELECT notification_id FROM proactive_suggestions")
     await app.proactivity.rate(row["notification_id"], "useful")
     with pytest.raises(SuggestionError):

@@ -386,3 +386,38 @@ async def test_turned_off_reads_nothing(app, monkeypatch):
     app.config.worklog.enabled = False
     monkeypatch.setattr(app.worklog, "recent", None)
     assert await app.proactivity._recent_work(NOW) == (None, set())
+
+
+# ---------------------------------------------------------------- secrets and mails inside the user's own words
+@pytest.mark.parametrize("text", [
+    "Open it as `ann@example.com` / `green-Horse!`", "admin: Kx7Qp2LmZ9wTa4 works", "the key is Zz9-stored-value here",
+    "Pay to DE89 3704 0044 0532 0130 00", "şifre: Horse7", "login code 482913",
+])
+def test_secrets_are_hidden(text, tmp_path):
+    (tmp_path / "shop.env").write_text("SHOP_URL=https://shop.example\nexport SHOP_PASSWORD='Zz9-stored-value'\n")
+    assert readers.learn_secrets([str(tmp_path / "*.env")]) == 1
+    try:
+        out = readers.clean(text, 500)
+        assert "[hidden]" in out or "hidden" in out.lower()
+        for secret in ("green-Horse!", "Kx7Qp2LmZ9wTa4", "Zz9-stored-value", "3704", "Horse7", "482913"):
+            assert secret not in out
+    finally:
+        readers.learn_secrets([])
+
+
+def test_a_mail_inside_a_note_stays_out():
+    draft = "Here is the draft:\nHallo Ann,\ndie Rechnung ist falsch.\nViele Grüße\nBob\nShall I change it?"
+    out = readers.clean(draft, 500)
+    assert "Rechnung" not in out and "Shall I change it?" in out
+    quoted = "She answered.\nVon: Ann\nAn: Bob\nBetreff: Offer\nThe price is too high."
+    assert "price" not in readers.clean(quoted, 500)
+    plain = "Fixed the invoice for sale_order_line in v19.0.1, commit 4f2a9c1b, S24Ultra"
+    assert readers.clean(plain, 500) == plain
+
+
+async def test_note_tools_hide_secrets_of_projects(app, root):
+    folder = root / "garden"
+    folder.mkdir(parents=True, exist_ok=True)
+    text = "## Beds\npassword: Horse7x\nDug."
+    assert "Horse7x" not in app.worklog.hide(str(folder / "journal.md"), text)
+    assert app.worklog.hide("/somewhere/else.md", text) == text

@@ -19,11 +19,16 @@ CREATE TABLE IF NOT EXISTS signals (
     missed      TEXT                      -- why this looks like something that should have been told
 );
 
--- What the local model said about a mail, by the hash of its id. Asked once for each mail.
-CREATE TABLE IF NOT EXISTS mail_verdicts (
-    mark        TEXT PRIMARY KEY,
-    needs_answer INTEGER NOT NULL,
-    at          TEXT NOT NULL
+-- What the local model decided, once for each version of a signal. In the user's language, never the source's own text.
+CREATE TABLE IF NOT EXISTS signal_verdicts (
+    key         TEXT NOT NULL,
+    mark        TEXT NOT NULL,
+    needs_user  INTEGER NOT NULL,
+    action      TEXT NOT NULL,
+    summary     TEXT NOT NULL,
+    deadline    TEXT NOT NULL,
+    at          TEXT NOT NULL,
+    PRIMARY KEY (key, mark)
 );
 
 CREATE TABLE IF NOT EXISTS signal_counts (

@@ -12,8 +12,9 @@ import re
 import sqlite3
 import time
 import tomllib
+from collections.abc import Callable
 from contextlib import closing, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
@@ -39,7 +40,11 @@ class Signal:
     value: float
     mark: str = ""
     due_at: str | None = None
-    letter: str = ""  # the mail itself, for the local model only: never stored
+    # What others wrote, and what it is. Only the local model reads it: it is never stored nor told as it stands.
+    item: str = ""
+    about: str = ""
+    fields: dict[str, Any] = field(default_factory=dict)  # names and numbers for the notice
+    dates: tuple[str, ...] = ()  # days the item names: a deadline must be one of them
 
 
 class Everything(Projects):
@@ -193,31 +198,37 @@ def _body(raw: bytes) -> str:
     return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(">"))[:8000]
 
 
-def mail(projects: Projects, box: Mailbox, cfg: Any, say: Any, now: datetime, today: date, due_within: int) -> list[Signal]:
+def mail(client: Callable[[str], str], box: Mailbox, cfg: Any, say: Any, now: datetime, today: date, due_within: int) -> list[Signal]:
+    """Conversations that may wait for the user: one signal each. Whether they really do is for the local model."""
     threads, me = box.threads(cfg.max_age_days)
     out = []
     for thread in threads:
         last = thread["messages"][-1]
-        subject = clean(followups.clean_subject(last["subject"]) or "-", 90)
-        everyone = " ".join(f"{m['from']} {m['to']} {m['subject']}" for m in thread["messages"])
-        project = projects.private_word(everyone)
+        body = f"{last['subject']}\n{last.get('body') or ''}"
+        key = f"mail:{_hash(thread['thread_id'])}"
+        project = client(" ".join(f"{m['from']} {m['to']} {m['subject']}" for m in thread["messages"]))
         candidate, _ = followups.classify("email_imap", thread, {me}, cfg, now)
-        if candidate is not None:
-            asked = bool(followups._ASK_RE.search(f"{last['subject']}\n{last.get('body') or ''}"))
-            on_you = candidate.kind == followups.WAITING_ON_YOU
-            # without a question in it most mail needs no answer
-            value = (0.86 if candidate.days >= 5 else 0.8) if on_you and asked else 0.72 if asked else 0.55
-            out.append(Signal(candidate.kind, f"mail:{_hash(thread['thread_id'])}", "mail", project,
-                              say(candidate.kind, person=candidate.person_full, days=candidate.days, subject=subject),
-                              True, value, mark=_hash(last["message_id"]),
-                              letter=followups.thread_text(candidate, max_messages=1)[:1800] if on_you and asked else ""))
-        if last["from_me"] or followups.is_bulk(last) or followups.is_noreply(last["sender_email"]):
+        if candidate is not None and candidate.kind == followups.WAITING_ON_THEM:
+            subject = clean(followups.clean_subject(last["subject"]) or "-", 90)
+            out.append(Signal(candidate.kind, key, "mail", project, say(candidate.kind, person=candidate.person_full, days=candidate.days),
+                              True, 0.72, mark=_hash(last["message_id"]), item=subject,
+                              fields={"person": candidate.person_full, "days": candidate.days}))
             continue
-        for day, line in due_days(f"{last['subject']}\n{last.get('body') or ''}", today, due_within)[:1]:
-            out.append(Signal("due", f"mail-due:{_hash(thread['thread_id'], day)}", "mail", project,
-                              say("due_mail", day=day, person=followups._name_of(last["from"], last["sender_email"])[1],
-                                  subject=subject, line=clean(line, 160)),
-                              True, nearness(day, today), mark=_mark(day, today), due_at=day.isoformat()))
+        personal = not (last["from_me"] or followups.is_bulk(last) or followups.is_noreply(last["sender_email"]))
+        days = [d for d, _ in due_days(body, today, due_within)] if personal and me in followups.addresses(last["to"]) else []
+        if candidate is None and not days:
+            continue
+        waited = max(0, (now - datetime.fromisoformat(last["date"])).days)
+        asked = bool(followups._ASK_RE.search(body))
+        value = 0.76 if not asked else 0.86 if waited >= 5 else 0.8
+        person = followups._name_of(last["from"], last["sender_email"])[1]
+        others = len(followups.addresses(last["to"])) + len(followups.addresses(last["cc"])) - 1
+        out.append(Signal(
+            followups.WAITING_ON_YOU, key, "mail", project, say(followups.WAITING_ON_YOU, person=person, days=waited), True,
+            max(value, nearness(min(days), today)) if days else value, mark=_hash(last["message_id"]),
+            item=f"Subject: {last['subject']}\n\n{(last.get('body') or '').strip()[:1800]}",
+            about=f"Email from {person} to {{me}}{f' and {others} others' if others > 0 else ''}, received {waited} days ago.",
+            fields={"person": person}, dates=tuple(d.isoformat() for d in days)))
     return out
 
 
@@ -238,7 +249,8 @@ def journals(projects: Projects, say: Any, today: date, within: int, max_age_day
                 out.append(Signal("due", f"journal-due:{_hash(project, day, line)}", "journal", project,
                                   say("due_note", project=project, day=day, line=clean(line, 220)),
                                   not projects.is_shared(project) or projects.mentions_private(line), nearness(day, today),
-                                  mark=_mark(day, today), due_at=day.isoformat()))
+                                  mark=_mark(day, today), due_at=day.isoformat(), item=clean(line, 600), dates=(day.isoformat(),),
+                                  about=f"A line from {{me}}'s own notes on the project {project}."))
     return out
 
 
@@ -251,7 +263,7 @@ def odoo_due(projects: Projects, database: str, allowed: list[str], say: Any, to
             continue
         day = date.fromisoformat(t["due"])
         private = t["project"].lower() not in {a.lower() for a in allowed} or projects.mentions_private(t["task"], t["text"])
-        out.append(Signal("due", f"task-due:{_hash(t['project'], t['task'])}", "odoo", t["project"],
+        out.append(Signal("due_task", f"task-due:{_hash(t['project'], t['task'])}", "odoo", t["project"],
                           say("due_task", project=t["project"], day=day, line=t["task"]), private,
                           # long overdue is a stale entry more often than a forgotten duty
                           nearness(max(day, today), today) if day >= today - timedelta(days=14) else 0.5,
@@ -279,7 +291,8 @@ def waiting_agents(projects: Projects, folder: str, herdr: bool, say: Any, now: 
         out.append(Signal("agent_waiting", f"session:{s['session']}", "claude_code", s["project"],
                           say("agent_waiting", project=s["project"], hours=int(hours), line=s["claude_said"][-200:]),
                           not projects.is_shared(s["project"]) or projects.mentions_private(s["user_said"], s["claude_said"]),
-                          value, mark=s["at"]))
+                          value, mark=s["at"], item=s["claude_said"],
+                          about=f"The last message of a coding assistant to {{me}} in the project {s['project']}."))
     return out
 
 
@@ -316,7 +329,8 @@ def github(projects: Projects, say: Any) -> list[Signal]:
             repo = i["repository_url"].split("/repos/")[-1]
             out.append(Signal(kind, f"github:{_hash(i['html_url'])}", "github", repo,
                               say(kind, project=repo, line=clean(i["title"], 140)),
-                              projects.mentions_private(repo, i["title"]), 0.8 if kind == "review" else 0.7, mark=i["updated_at"]))
+                              projects.mentions_private(repo, i["title"]), 0.8 if kind == "review" else 0.7, mark=i["updated_at"],
+                              item=clean(i["title"], 200)))
     return out
 
 

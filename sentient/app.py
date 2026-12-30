@@ -66,7 +66,7 @@ from sentient.reminders import ReminderService
 from sentient.sandbox import SandboxService
 from sentient.sensors import SensorRegistry
 from sentient.services import Service
-from sentient.signals import SignalService
+from sentient.signals.service import SignalService
 from sentient.skills.hub import SkillsHub
 from sentient.skills.loader import SkillLibrary
 from sentient.snapshots import FileSnapshots

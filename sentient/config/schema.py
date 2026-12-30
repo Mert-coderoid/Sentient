@@ -1464,6 +1464,11 @@ class WorkLogConfig(BaseModel):
         default_factory=list,
         description="An entry with one of these words is kept back too, for example the names of your customers.",
     )
+    secret_files: list[str] = Field(
+        default_factory=list,
+        description="Your files with NAME=value lines of passwords and keys (* is allowed in the file name). Each value is "
+        "hidden wherever it turns up in your work.",
+    )
     claude_code_dir: str = Field(
         "~/.claude/projects", description="Where Claude Code keeps its sessions. Empty: don't look at them.",
     )
@@ -1502,13 +1507,21 @@ class SignalsConfig(BaseModel):
         "local rules. Mail, browser and private projects are never shown to a model: these rules tell you themselves.",
     )
     interval_minutes: int = Field(20, ge=5, le=240, description="How often the rules look.")
+    clients: list[str] = Field(
+        default_factory=list, description="Names of your clients as they appear in mail and in project names, so that a "
+        "client's mail and work are seen together.",
+    )
     mail_config: str = Field("~/.config/himalaya/config.toml", description="Himalaya's settings file, for the mail account.")
     mail_account: str = Field("", description="Name of the Himalaya account to watch (read only). Empty: don't look at mail.")
-    mail_model: str = Field(
-        "", description="A small Ollama model on this computer that checks whether a mail really needs your answer, for "
-        "example qwen3:4b-instruct. Mail is never sent anywhere else. Empty: the rules decide alone.",
+    judge_model: str = Field(
+        "", description="A small Ollama model on this computer that decides whether a mail, a dated note or an open question "
+        "really needs you, for example qwen3:4b-instruct. Empty: such things are not told, because a rule can't know.",
     )
-    mail_model_calls_per_day: int = Field(40, ge=0, le=500, description="At most this many mails are checked that way per day.")
+    judgements_per_day: int = Field(60, ge=0, le=500, description="At most this many items are judged that way per day.")
+    translator_url: str = Field(
+        "", description="A translation model on this computer behind an OpenAI-style address, for example "
+        "http://127.0.0.1:8791. Small models judge well but write many languages badly. Empty: the judging model writes.",
+    )
     browser_histories: list[str] = Field(
         default_factory=list,
         description="History files of Chromium browsers (a * covers every profile). Page titles are compared with your "

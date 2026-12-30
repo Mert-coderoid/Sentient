@@ -67,6 +67,7 @@ from sentient.proactivity.prefilter import (
     in_quiet_hours,
 )
 from sentient.services import Service, cancel_tasks
+from sentient.signals.texts import language_name, say
 from sentient.store.db import new_id
 from sentient.tools.base import Risk
 from sentient.tools.builtin.time_tool import resolve_tz
@@ -312,7 +313,7 @@ class ProactiveEngine(Service):
         if not (self.cfg.check_times and self.cfg.urgent_checks_per_day) or self._quiet(now):
             return False
         urgent = {_mark(t) for t in await self._tasks_needing_attention() if t["status"] == "error"}
-        urgent |= {_signal_mark(s) for s in await self.app.signals.shared() if s["value"] >= URGENT_SIGNAL}
+        urgent |= {_signal_mark(s) for s in await self.app.signals.shared() if s["value"] >= URGENT_SIGNAL and s.get("needs_user")}
         if not urgent - await self._seen_marks():
             return False
         day = now.astimezone(resolve_tz(self.app.config.assistant.timezone)).date().isoformat()
@@ -1241,6 +1242,12 @@ class ProactiveEngine(Service):
                 await self.app.notifications.update_payload(notification_id, {**note["payload"], "status": "expired"})
                 await self.app.notifications.mark_read(notification_id)
 
+    def _title(self, suggestion: dict) -> str:
+        source = (suggestion.get("source_event") or {}).get("source")
+        if source in ("local", "signals") or (source == "heartbeat" and language_name(self.app.config.assistant.language) != "English"):
+            return say(self.app.config.assistant.language, "title")
+        return self.notification_title(suggestion)
+
     @staticmethod
     def notification_title(suggestion: dict) -> str:
         """'Gmail: Jane Doe: Meeting about Project Phoenix' says what the suggestion is about at a glance."""
@@ -1276,7 +1283,7 @@ class ProactiveEngine(Service):
             message = followups.notification_message(s) if s.get("follow_up") else s["description"]
             with contextlib.suppress(sqlite3.IntegrityError):  # the periodic check posted it a moment ago
                 await self.app.notifications.create(
-                    "proactive", message, title=self.notification_title(s), payload=payload, notification_id=nid,
+                    "proactive", message, title=self._title(s), payload=payload, notification_id=nid,
                     silent=silent,
                 )
         if not settle:
@@ -1904,7 +1911,7 @@ class ProactiveEngine(Service):
         if work:
             situation["recent_work"] = work
         if signals:
-            situation["signals"] = [{k: v for k, v in s.items() if k not in ("mark", "value")} for s in signals]
+            situation["signals"] = [{k: v for k, v in s.items() if k not in ("mark", "value", "needs_user")} for s in signals]
         related = await self._related_memory(upcoming, work)
         if related:
             situation["related_memory"] = related
@@ -1912,7 +1919,7 @@ class ProactiveEngine(Service):
         if only_new:
             facts = json.dumps({k: v for k, v in situation.items() if k not in _NOT_EVIDENCE}, default=str, ensure_ascii=False)
             situation["earlier_answers"] = await self._answers(now)
-            system += prompts.CHECK_NOTE
+            system += prompts.CHECK_NOTE.format(language=language_name(self.app.config.assistant.language))
         else:
             system += prompts.HEARTBEAT_CONFIDENCE_NOTE.format(threshold=self.threshold_for(0))
         await count("asked")

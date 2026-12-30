@@ -43,12 +43,24 @@ class WorkLogService(Service):
             self.app.registry.register(WorkLogPlugin())
         self.app.registry.set_hidden(PLUGIN_ID, not self.cfg.enabled)
 
+    def projects(self) -> readers.Projects:
+        """What may be shown, by the settings as they are now."""
+        cfg = self.cfg
+        readers.learn_secrets(cfg.secret_files)
+        return readers.Projects(cfg.roots, cfg.shared_projects, cfg.private_words)
+
+    def hide(self, file: str, text: str) -> str:
+        """A note of one of the user's projects without secrets, contact details and mails. Other notes stay as they are."""
+        if not self.cfg.enabled:
+            return text
+        return readers.hide(text) if self.projects().of(file) else text
+
     async def recent(self, since: datetime, project: str = "") -> dict:
         """``{since, commits, sessions, open_agents, notes, joplin, tasks, held_back, unavailable}``. ``held_back`` counts what a
         model may not see; ``unavailable`` names each source that couldn't be read, with the reason; ``left_out``
         counts older entries dropped for size."""
         cfg = self.cfg
-        projects = readers.Projects(cfg.roots, cfg.shared_projects, cfg.private_words)
+        projects = self.projects()
         out: dict[str, Any] = {"since": since.astimezone(UTC).isoformat(timespec="seconds"), "commits": [], "sessions": [],
                                "open_agents": [], "notes": [], "joplin": [], "tasks": [], "held_back": {}, "unavailable": {}}
 
@@ -86,7 +98,7 @@ class WorkLogService(Service):
         """What the user noted or told Sentient earlier that matches ``queries``, found by meaning on this computer.
         Entries ``work`` already holds are left out, and so is everything a model may not see."""
         cfg = self.cfg
-        projects = readers.Projects(cfg.roots, cfg.shared_projects, cfg.private_words)
+        projects = self.projects()
         known = {(n["project"], n["heading"]) for n in (work or {}).get("notes", [])}
         found: dict[tuple, dict] = {}
         for query in [q for q in dict.fromkeys(queries) if q.strip()][:RELATED_QUERIES]:
