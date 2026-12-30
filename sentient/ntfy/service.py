@@ -1,8 +1,10 @@
-"""Suggestions on the phone through the user's own ntfy server, with buttons that say how good they were.
+"""Suggestions on the phone through the user's own ntfy server, with buttons for the user's answer.
 
-The buttons only rate. Nothing on the phone can approve or start anything: a pressed button writes
-``s:<notification id> <answer>`` to a second topic, which this service reads. The token inside a button can write to
-that topic and do nothing else, and an answer counts only for a suggestion Sentient itself sent.
+Three answers are kept apart: how good a notice was (a rating), how the duty it is about stands (done, dropped, put
+off), and whether two connected things belong together. None of them says anything about the others. Nothing on the phone
+can approve or start anything: a pressed button writes ``s:<notification id> <answer>`` to a second topic, which this
+service reads. The token inside a button can write to that topic and do nothing else, and an answer counts only for a
+suggestion Sentient itself sent.
 """
 
 from __future__ import annotations
@@ -17,8 +19,10 @@ from datetime import UTC, datetime, timedelta
 import httpx
 
 from sentient import secrets as keychain
-from sentient.proactivity.service import SuggestionError
+from sentient.config.schema import NtfyConfig
+from sentient.proactivity.service import RATINGS, SuggestionError
 from sentient.services import Service
+from sentient.signals.texts import say
 from sentient.store.db import now_iso
 from sentient.tools.sensitive import mask
 
@@ -30,10 +34,15 @@ BUTTON_TOKEN = "ntfy_reply_write_token"  # travels in the buttons: may only writ
 LAST_REPLY = "ntfy.last_reply"
 FIRST = ("useful", "useless", "more")  # Android shows at most three buttons
 MORE = ("known", "wrong", "later")
+DUTY, DUTY_MORE, DUTY_RATE = ("done", "postpone", "more"), ("dropped", "wrong", "rate"), ("useful", "useless", "known")
+PUT_OFF = {"day": 1, "days": 3, "week": 7}
+PAIR = {"same": True, "apart": False}
+ASKS_ON = ("more", "postpone", "rate")  # these lead to other buttons
+QUIET = 2  # priority of what only answers a button
 MAX_AGE = timedelta(hours=12)
 LOOK_EVERY_S = 60
 RETRY_S = 15
-_REPLY = re.compile(r"^s:([0-9a-f]{32}) (useful|useless|known|wrong|later|more)$")
+_REPLY = re.compile(r"^s:([0-9a-f]{32}) ([a-z]{3,9})$")
 
 
 class NtfyService(Service):
@@ -80,22 +89,24 @@ class NtfyService(Service):
         )
         for r in rows:
             suggestion = json.loads(r["payload"])["suggestion"]
-            await self._publish(self._message(r["nid"], suggestion["description"], FIRST))
+            about, _ = await self.app.signals.about(r["nid"])
+            await self._publish(self._message(r["nid"], suggestion["description"], {"duty": DUTY, "link": tuple(PAIR)}.get(about, FIRST)))
             await self.app.store.execute(
                 "INSERT OR REPLACE INTO ntfy_sent(notification_id, sent_at) VALUES(?,?)", (r["nid"], now_iso())
             )
         return len(rows)
 
-    def _message(self, nid: str, text: str, answers: tuple[str, ...]) -> dict:
+    def _message(self, nid: str, text: str, answers: tuple[str, ...], priority: int | None = None) -> dict:
         cfg = self.cfg
+        labels = NtfyConfig().labels | cfg.labels
         out = {
             "topic": cfg.topic, "title": self.app.config.assistant.name, "message": mask(text)[:3500],
-            "priority": cfg.priority, "sequence_id": nid,  # the details replace the first message
+            "priority": priority or cfg.priority, "sequence_id": nid,  # the details replace the first message
         }
         token = keychain.get_secret(BUTTON_TOKEN)
         if token and cfg.reply_topic:
             out["actions"] = [
-                {"action": "http", "label": cfg.labels.get(a, a), "method": "POST", "clear": a != "more",
+                {"action": "http", "label": labels.get(a, a), "method": "POST", "clear": a not in ASKS_ON,
                  "url": f"{(cfg.phone_url or cfg.url).rstrip('/')}/{cfg.reply_topic}",
                  "headers": {"Authorization": f"Bearer {token}"}, "body": f"s:{nid} {a}"}
                 for a in answers
@@ -152,12 +163,46 @@ class NtfyService(Service):
         nid, answer = m.groups()
         if not await self.app.store.fetchone("SELECT 1 FROM ntfy_sent WHERE notification_id = ?", (nid,)):
             return False
+        about, what = await self.app.signals.about(nid)
         try:
+            if about == "duty" and answer in ("done", "dropped", "open", "postpone", "rate", *PUT_OFF):
+                return await self._on_duty(nid, what, answer)
+            if about == "link" and answer in PAIR:
+                return await self._on_link(nid, what, PAIR[answer])
             if answer == "more":
-                await self._publish(self._message(nid, await self.app.proactivity.details(nid), MORE))
-            else:
+                await self._publish(self._message(nid, await self.app.proactivity.details(nid), DUTY_MORE if about == "duty" else MORE))
+            elif answer in RATINGS:
                 await self.app.proactivity.rate(nid, answer, channel="ntfy")
+            else:
+                return False
         except SuggestionError as exc:
             log.info("answer from the phone not used: %s", exc.detail)
             return False
+        return True
+
+    async def _on_duty(self, nid: str, key: str, answer: str) -> bool:
+        """The user's word on the duty itself. It is no rating, so it teaches nothing about notices."""
+        signals = self.app.signals
+        text = (await self.app.proactivity.details(nid)).split("\n")[0]
+        if answer in ("postpone", "rate"):
+            await self._publish(self._message(nid, text, tuple(PUT_OFF) if answer == "postpone" else DUTY_RATE, QUIET))
+            return True
+        day = None
+        if answer in PUT_OFF:
+            done = day = await signals.postpone_duty(key, PUT_OFF[answer])
+        else:
+            done = await (signals.reopen_duty(key) if answer == "open" else signals.close_duty(key, answer))
+        if not done:
+            return False
+        await signals.count(f"phone:{answer}")
+        said = say(self.app.config.assistant.language, f"said_{'postponed' if day else answer}", line=text, day=day)
+        await self._publish(self._message(nid, said, ("open", "rate") if answer in ("done", "dropped") else ("done", "dropped", "rate"), QUIET))
+        return True
+
+    async def _on_link(self, nid: str, pair: str, related: bool) -> bool:
+        key, ref = pair.split("|", 1)
+        undone = await self.app.signals.judge_link(key, ref, related)
+        if undone is None:
+            return False
+        await self._publish(self._message(nid, say(self.app.config.assistant.language, "said_same" if related else "said_undone" if undone else "said_apart"), (), QUIET))
         return True

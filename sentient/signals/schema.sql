@@ -29,19 +29,54 @@ CREATE TABLE IF NOT EXISTS signals (
     closed_as   TEXT,                     -- done | dropped | gone (its source no longer asks for it)
     proof       TEXT,
     fields      TEXT NOT NULL DEFAULT '{}',   -- JSON: names and numbers for the notice
-    vector      BLOB                      -- its meaning, to compare later events with
+    vector      BLOB,                     -- its meaning, to compare later events with
+    postponed_to TEXT,                    -- the user wants to hear of it again then
+    matched_at  TEXT                      -- when the events known before it were searched for it; NULL: not yet
+);
+
+-- What waits for the local model. It stays until it was read, however long ago it was written; what its source took back
+-- goes. A conversation is read from its source again, so only a note's line, which can move on, keeps its text here.
+CREATE TABLE IF NOT EXISTS signal_waiting (
+    key         TEXT PRIMARY KEY,         -- a conversation or line:<hash>
+    source      TEXT NOT NULL,
+    mark        TEXT NOT NULL,
+    since       TEXT NOT NULL,            -- when it began to wait
+    written     TEXT NOT NULL,            -- when it was said
+    tries       INTEGER NOT NULL DEFAULT 0,
+    tried_at    TEXT,
+    item        TEXT                      -- JSON, for a line
+);
+
+-- Things that happened, kept for a month so that a duty learned later still finds what was done about it.
+CREATE TABLE IF NOT EXISTS signal_events (
+    ref         TEXT PRIMARY KEY,
+    source      TEXT NOT NULL,
+    project     TEXT NOT NULL,
+    private     INTEGER NOT NULL,
+    at          TEXT NOT NULL,
+    text        TEXT NOT NULL,            -- shortened, without secrets
+    stage       TEXT NOT NULL,
+    address     TEXT NOT NULL,
+    mine        INTEGER NOT NULL,
+    vector      BLOB,
+    first_seen  TEXT NOT NULL,
+    checked_at  TEXT                      -- when it was compared with the duties open then; NULL: it waits
 );
 
 -- What was read already, once for each version, and what came of it: earlier states stay here as history.
 CREATE TABLE IF NOT EXISTS signal_verdicts (
-    key         TEXT NOT NULL,            -- a conversation, line:<hash> or event:<ref>
+    key         TEXT NOT NULL,            -- a conversation or line:<hash>
     mark        TEXT NOT NULL,
     said        TEXT NOT NULL,            -- JSON
     at          TEXT NOT NULL,
+    source      TEXT NOT NULL DEFAULT '',
+    waited_s    INTEGER,                  -- how long it had waited
     PRIMARY KEY (key, mark)
 );
 
--- Later events that are about an open duty, and how far each shows it has come. A step is not the end.
+-- Every pair of a duty and an event that was looked at closely, also those found to be two matters. ``linked`` is what was
+-- decided here, ``related`` what the user says about it: the user's word counts, and the two together show how often the
+-- decision is right. A step is not the end.
 CREATE TABLE IF NOT EXISTS signal_evidence (
     key         TEXT NOT NULL,
     ref         TEXT NOT NULL,            -- where it was found: commit:<id>, mail:<id>, line:<hash>, session:<id>
@@ -50,6 +85,13 @@ CREATE TABLE IF NOT EXISTS signal_evidence (
     stage       TEXT NOT NULL,            -- planned | built | tested | committed | live | told | none
     line        TEXT NOT NULL,
     private     INTEGER NOT NULL,
+    linked      INTEGER NOT NULL DEFAULT 1,
+    how         TEXT NOT NULL DEFAULT '',     -- number (a shared ticket or commit) | meaning
+    score       REAL,                     -- likeness, when found by meaning
+    judged_at   TEXT,
+    closed      INTEGER NOT NULL DEFAULT 0,   -- 1: it ended the duty
+    related     INTEGER,                  -- the user's word: 1 one matter, 0 two; NULL: not asked
+    related_at  TEXT,
     PRIMARY KEY (key, ref)
 );
 

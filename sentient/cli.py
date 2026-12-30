@@ -262,6 +262,40 @@ def proactivity_report(days: int = typer.Option(7, "--days", min=1, max=90, help
     console.print_json(data=asyncio.run(read()))
 
 
+@app.command("links")
+def duty_links(
+    days: int = typer.Option(14, "--days", min=1, max=90, help="How many days, today included."),
+    wrong: str = typer.Option("", "--wrong", help="Id of a pair that is not one matter: a link is undone."),
+    right: str = typer.Option("", "--right", help="Id of a pair that is one matter."),
+):
+    """Which events Sentient connected with your open duties, and your word on them."""
+    from sentient.signals.readers import _hash
+
+    async def run() -> list[dict]:
+        from sentient.app import SentientApp
+
+        core = SentientApp(load_config(), enable_background=False)
+        await core.store.open()
+        try:
+            pairs = {_hash(p["key"], p["ref"])[:6]: p for p in await core.signals.links(days)}
+            for given, related in ((wrong, False), (right, True)):
+                if given and given not in pairs:
+                    console.print(f"[red]There is no pair {given} in the last {days} days.[/red]")
+                    raise typer.Exit(1)
+                if given:
+                    await core.signals.judge_link(pairs[given]["key"], pairs[given]["ref"], related)
+            return [{"id": i} | p for i, p in pairs.items() if not (wrong or right) or i in (wrong, right)]
+        finally:
+            await core.store.close()
+
+    for p in asyncio.run(run()):
+        word = {None: "", True: ", you: right" if p["linked"] else ", you: they belong together", False: ", you: two matters"}[p["related"]]
+        found = "ended it" if p["closed"] else p["stage"] if p["linked"] else "not linked"
+        console.print(f"{p['id']}  {p['at'][:10]} {p['source']}, {found}{word}\n        {p['duty']}\n        {p['event']}", markup=False)
+    if wrong or right:
+        console.print("noted")
+
+
 @app.command()
 def doctor(
     models: bool = typer.Option(

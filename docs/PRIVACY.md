@@ -43,6 +43,9 @@ local model reads each new version of a conversation once and marks what is stil
 wrote the sentence. What it found is kept in Sentient's database on this computer, marked private. When you have to act, and only then you are told, in your language and in its words, on the screen
 and through ntfy if you use it. Such a notice can't be turned into a task, because a task would show it to your model.
 The mailbox is opened read-only, and the text of a mail is not stored: only its sender, and the sentence that says what to do.
+Events that may be about a duty are kept for 30 days in Sentient's database on this computer, shortened to 1000 characters
+and without secrets, so that a duty learned later still finds them. Lines of shared notes wait there until they are read;
+of a mail that waits only its key is kept.
 
 ## Safety rails
 

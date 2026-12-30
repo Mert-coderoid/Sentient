@@ -1973,10 +1973,10 @@ class ProactiveEngine(Service):
         except ValueError:
             await count("unreadable_answer")
             return None
+        if note_lines:
+            await self.app.signals.sort_notes(note_lines, parsed.get("notes") if isinstance(parsed, dict) else None, now)
         if not isinstance(parsed, dict):
             return None
-        if note_lines and isinstance(parsed.get("notes"), list):
-            await self.app.signals.sort_notes(note_lines, parsed["notes"], now)
         if parsed.get("actionable") is False:
             await count("stayed_quiet")
             return None

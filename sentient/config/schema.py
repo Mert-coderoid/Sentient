@@ -873,9 +873,10 @@ class NtfyConfig(BaseModel):
     labels: dict[str, str] = Field(
         default_factory=lambda: {
             "useful": "Helpful", "useless": "Not useful", "more": "Details", "known": "I knew that", "wrong": "Wrong",
-            "later": "Later",
+            "later": "Later", "done": "Done", "dropped": "Not needed", "postpone": "Postpone", "day": "Tomorrow", "days": "In 3 days",
+            "week": "In a week", "open": "Undo", "rate": "Rate notice", "same": "Same matter", "apart": "Two matters",
         },
-        description="Words on the buttons.",
+        description="Words on the buttons. One you leave out keeps its English word.",
     )
 
 
@@ -1534,6 +1535,10 @@ class SignalsConfig(BaseModel):
     min_value: float = Field(0.75, ge=0.0, le=1.0, description="How useful a signal must be to be told, from 0 to 1.")
     notices_per_day: int = Field(5, ge=0, le=50, description="At most this many signals are told per day.")
     gap_minutes: int = Field(60, ge=0, le=720, description="At least this long between two of them.")
+    link_checks_per_day: int = Field(
+        1, ge=0, le=5, description="When there is nothing else to tell, ask this often a day whether two things Sentient "
+        "connected really belong together. Counts as a notice. 0: never.",
+    )
 
 
 class SentientConfig(BaseModel):

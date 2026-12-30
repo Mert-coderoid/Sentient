@@ -45,14 +45,33 @@ async def duties(request: Request):
 
 @router.post("/duties/{key}")
 async def answer_duty(request: Request, key: str, body: dict):
-    """The user's word: ``done``, ``dropped`` or ``open`` (it was closed by mistake)."""
-    signals, state = get_core(request).signals, str(body.get("state", ""))
-    if state not in ("done", "dropped", "open"):
-        raise HTTPException(400, "state must be done, dropped or open")
-    changed = await (signals.reopen_duty(key) if state == "open" else signals.close_duty(key, state))
+    """The user's word: ``done``, ``dropped``, ``postponed`` for some ``days``, or ``open`` (it was closed by mistake)."""
+    signals, state, days = get_core(request).signals, str(body.get("state", "")), body.get("days", 1)
+    if state not in ("done", "dropped", "open", "postponed"):
+        raise HTTPException(400, "state must be done, dropped, postponed or open")
+    if state == "postponed" and not (isinstance(days, int) and 1 <= days <= 90):
+        raise HTTPException(400, "days must be a number from 1 to 90")
+    changed = await (signals.reopen_duty(key) if state == "open" else signals.postpone_duty(key, days) if state == "postponed"
+                     else signals.close_duty(key, state))
     if not changed:
         raise HTTPException(404, "There is nothing to change under this key.")
     return {"ok": True}
+
+
+@router.get("/links")
+async def links(request: Request, days: int = 30):
+    return await get_core(request).signals.links(max(1, min(90, days)))
+
+
+@router.post("/links")
+async def judge_link(request: Request, body: dict):
+    """The user's word on whether a duty and an event are one matter. ``related: false`` undoes a link."""
+    if not isinstance(body.get("related"), bool):
+        raise HTTPException(400, "related must be true or false")
+    undone = await get_core(request).signals.judge_link(str(body.get("key", "")), str(body.get("ref", "")), body["related"])
+    if undone is None:
+        raise HTTPException(404, "There is no such pair.")
+    return {"ok": True, "undone": undone}
 
 
 @router.post("/poll-now")

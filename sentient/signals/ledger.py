@@ -1,6 +1,6 @@
 """What is open and what holds: duties in ``signals``, lasting knowledge in the memory's ``facts``.
 
-The local model reads each new version of a conversation once and only marks sentences. Of the user's own notes it only
+What is new waits in ``signal_waiting`` until the local model has read it. It reads each version of a conversation once and only marks sentences. Of the user's own notes it only
 picks lines; the timed check-in, which may see those notes anyway, sorts them in the same request. Everything that has
 consequences is decided here by code: whose duty it is, when to look at it again, what replaces what, and when
 something is over. Over needs proof: the words of a later message, the source's own state, or the user saying so.
@@ -21,8 +21,8 @@ from typing import Any
 from sentient.llm.locality import runs_here
 from sentient.memory.vectors import cosine, pack, unpack
 from sentient.signals.dates import named_days
-from sentient.signals.judge import LocalModel, Message, Open, contains, plain
-from sentient.signals.readers import Conversation, Event, Note, _hash
+from sentient.signals.judge import LocalModel, Message, ModelAway, NotJudged, Open, contains, plain
+from sentient.signals.readers import NEW_DAYS, Conversation, Event, Note, _hash
 from sentient.tools.builtin.time_tool import resolve_tz
 from sentient.worklog.readers import clean
 
@@ -31,11 +31,19 @@ log = logging.getLogger(__name__)
 LASTING = ("decision", "rule", "preference", "owns")
 NOTE_KINDS = {"promise": "promised", "waiting": "waiting_on_them", "todo": "todo", "research": "research"}
 QUIET_DAYS = {"promised": 3, "todo": 14, "agent_waiting": 0}   # without a day: when a word is worth it
-CANDIDATE, CANDIDATE_DAYS, CANDIDATES_SHOWN = "candidate", 3, 6
+CANDIDATE, CANDIDATES_SHOWN, SHOWN_AT_MOST = "candidate", 6, 3
+WAITS_FOR_CHECK_IN = f"key LIKE 'line:%' AND json_extract(said, '$.state') = '{CANDIDATE}'"
+WAITS_TO_COMPARE = "key LIKE 'compare:%' AND said = 'null'"
+CAN_BE_LINKED = "done_when IN ('reply', 'their_reply', 'report') AND kind != 'conflict'"
+TRIES, TRIES_AT_MOST = 3, 10    # unusable answers in a row, then one try a day, then only the report shows it
 LINES_AT_ONCE, CHARS_AT_ONCE = 12, 2500
 ALIKE = 0.6                 # bge-m3: below this two short texts are hardly ever about one matter
 SAME_ADDRESS = 0.45         # a mail between the same two people
 SAME_DUTY = 0.7             # asked again in the same conversation, in other words: 0.75 and more, another matter up to 0.65
+SAME_NUMBER = 2.0           # above every likeness
+LATE_COMPARED = 3           # events a duty learned late is compared with, the most alike first
+EVENT_CHARS = 1000
+VECTORS_AT_ONCE = 40        # 0.1 to 0.8 s each without a graphics card; the rest waits for the next look
 COMPARED = 2                # older memories a new one is compared with
 _REFS = re.compile(r"(?<![\w/])(?:[\w.-]+)?#\d{1,6}\b|\b(?=[0-9a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}\b")
 
@@ -54,8 +62,11 @@ def references(text: str) -> set[str]:
 class Ledger:
     """One look's work on the stored state. ``allow`` counts and limits every question to the local model."""
 
-    def __init__(self, app: Any, model: LocalModel | None, allow: Allow | None, now: datetime):
+    def __init__(self, app: Any, model: LocalModel | None, allow: Allow | None, now: datetime, failures: dict[str, int] | None = None):
         self.app, self.model, self.allow, self.now = app, model, allow, now
+        self.failures = {} if failures is None else failures
+        self.asked = 0
+        self.by_meaning = runs_here(app.config, app.llm.model_for("embedding"))
         self.store = app.store
         self.zone = resolve_tz(app.config.assistant.timezone)
         self.today: date = now.astimezone(self.zone).date()
@@ -64,7 +75,13 @@ class Ledger:
     async def _ask(self, question: Callable, *args: Any) -> Any:
         if not await self.allow():
             raise OutOfTurns
+        self.asked += 1
         return await question(*args)
+
+    async def _many(self, sql: str, rows: list[tuple]) -> None:
+        if rows:
+            await self.store.db.executemany(sql, rows)
+            await self.store.db.commit()
 
     async def _count(self, name: str) -> None:
         await self.app.signals.count(name, 1, self.now)
@@ -79,18 +96,87 @@ class Ledger:
         return await self.store.fetchone("SELECT 1 FROM signal_verdicts WHERE key = ? AND mark = ?", (key, mark)) is not None
 
     async def note_seen(self, key: str, mark: str = "", said: Any = None) -> None:
-        await self.store.execute("INSERT OR REPLACE INTO signal_verdicts(key, mark, said, at) VALUES(?,?,?,?)",
-                                 (key, mark, json.dumps(said, ensure_ascii=False), self.now.isoformat()))
+        """Keep what came of reading ``key``. It waits no longer, and how long it did is kept too."""
+        row = await self.store.fetchone("SELECT source, since FROM signal_waiting WHERE key = ? AND mark = ?", (key, mark))
+        waited = round((self.now - datetime.fromisoformat(row["since"])).total_seconds()) if row else None
+        await self.store.execute(
+            "INSERT INTO signal_verdicts(key, mark, said, at, source, waited_s) VALUES(?,?,?,?,?,?) ON CONFLICT(key, mark) DO UPDATE SET"
+            " said = excluded.said, at = excluded.at, source = COALESCE(NULLIF(excluded.source, ''), source), waited_s = COALESCE(excluded.waited_s, waited_s)",
+            (key, mark, json.dumps(said, ensure_ascii=False), self.now.isoformat(), row["source"] if row else "", waited))
+        await self.store.execute("DELETE FROM signal_waiting WHERE key = ? AND mark = ?", (key, mark))
+
+    async def _vectors(self, texts: list[str]) -> list[list[float]] | None:
+        """Their meaning, by an embedding model on this computer only: the texts may be private."""
+        try:
+            return await self.app.llm.embed(texts) if texts and self.by_meaning else None
+        except Exception as exc:
+            log.warning("texts could not be compared by meaning: %s", type(exc).__name__)
+            return None
 
     async def _vector(self, text: str) -> list[float] | None:
-        """Its meaning, by an embedding model on this computer only: the text may be private."""
+        return (await self._vectors([text]) or [None])[0]
+
+    # ------------------------------------------------------------------ waiting
+    async def queue(self, conversations: list[Conversation], notes: list[Note], failed: set[str]) -> None:
+        """Write down what is new, so that a busy day or a full budget only delays it. What its source no longer has
+        is taken off, unless the source couldn't be read."""
+        here = {c.key: c for c in conversations}
+        for c in conversations:
+            if not await self.seen(c.key, c.mark):
+                await self._wait(c.key, c.source, c.mark, c.messages[-1].at)
+        lines, files = set(), {note.path for note in notes}
+        for note in notes:
+            for line in note.lines:
+                key = f"line:{line.key(note.project)}"
+                lines.add(key)
+                # nothing on this computer sorts private notes well enough, so they don't wait for it
+                if not note.private and not await self.seen(key):
+                    await self._wait(key, note.source, "", self._at(line.said), {
+                        "text": line.text, "project": note.project, "source": note.source, "path": note.path,
+                        "day": line.said.isoformat(), "due": line.due.isoformat() if line.due else ""})
+        recent = (self.today - timedelta(days=NEW_DAYS)).isoformat()
+        for row in await self.store.fetchall("SELECT key, source, item FROM signal_waiting"):
+            if row["source"] in failed or row["key"] in here or row["key"] in lines:
+                continue
+            line = json.loads(row["item"]) if row["item"] else None
+            if line and (line["day"] < recent or line["path"] not in files):
+                continue  # too old to be listed, or its file was left out this time: that says nothing about the line
+            await self.store.execute("DELETE FROM signal_waiting WHERE key = ?", (row["key"],))
+            await self._count(f"withdrawn:{row['source']}")
+
+    async def _wait(self, key: str, source: str, mark: str, written: str, item: dict | None = None) -> None:
+        await self.store.execute(
+            "INSERT INTO signal_waiting(key, source, mark, since, written, item) VALUES(?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET"
+            " tries = CASE WHEN mark = excluded.mark THEN tries ELSE 0 END, mark = excluded.mark, written = excluded.written",
+            (key, source, mark, self.now.isoformat(), written, json.dumps(item, ensure_ascii=False) if item else None))
+
+    async def _next(self, where: str, limit: int, newest: bool = False) -> list[Any]:
+        """What waits and may be tried: one that keeps failing is tried once a day."""
+        order = "written DESC" if newest else "since, written"
+        return await self.store.fetchall(
+            f"SELECT * FROM signal_waiting WHERE {where} AND (tries < ? OR (tries < ? AND tried_at < ?)) ORDER BY {order}, rowid LIMIT ?",
+            (TRIES, TRIES_AT_MOST, (self.now - timedelta(days=1)).isoformat(), limit))
+
+    async def _tried(self, keys: list[str]) -> None:
+        await self._many("UPDATE signal_waiting SET tries = tries + 1, tried_at = ? WHERE key = ?",
+                                     [(self.now.isoformat(), k) for k in keys])
+
+    async def read_next(self, source: str, conversations: dict[str, Conversation]) -> bool:
+        """Read one waiting conversation of ``source``: the newest, which may be urgent, and the longest waiting by turns."""
+        picked = await self.store.fetchone("SELECT COALESCE(SUM(n), 0) AS n FROM signal_counts WHERE name = ?", (f"read:{source}",))
+        rows = await self._next(f"source = '{source}' AND item IS NULL", 500, newest=picked["n"] % 2 == 0)
+        c = next((conversations[r["key"]] for r in rows if r["key"] in conversations), None)
+        if c is None:
+            return False
         try:
-            if not runs_here(self.app.config, self.app.llm.model_for("embedding")):
-                return None
-            return (await self.app.llm.embed([text]))[0]
-        except Exception as exc:
-            log.warning("a duty could not be compared by meaning: %s", type(exc).__name__)
-            return None
+            await self.conversation(c)
+        except (OutOfTurns, ModelAway):
+            raise
+        except NotJudged:
+            await self._tried([c.key])
+            raise
+        await self._count(f"read:{source}")
+        return True
 
     # ------------------------------------------------------------------ duties
     def next_check(self, kind: str, since: str, due: str) -> str | None:
@@ -105,7 +191,7 @@ class Ledger:
     async def open(self, *, key: str, kind: str, source: str, project: str, private: bool, text: str, quote: str, since: str,
                    due: str, person: str = "", address: str = "", done_when: str, fields: dict | None = None) -> None:
         """Write a duty down, or bring it up to date. One that was closed opens again only for something said later."""
-        old = await self.store.fetchone("SELECT mark, since, closed_at FROM signals WHERE key = ?", (key,))
+        old = await self.store.fetchone("SELECT mark, since, closed_at, due_at, postponed_to, next_check FROM signals WHERE key = ?", (key,))
         mark, stamp = _hash(quote, due), self.now.isoformat()
         if old and old["closed_at"] and old["since"] and since <= old["since"]:
             return
@@ -114,17 +200,21 @@ class Ledger:
                                      (stamp, project, int(private), key))
             return
         vector = await self._vector(text if quote in text else f"{text}\n{quote}")
+        later = old["postponed_to"] if old and not old["closed_at"] else None
+        if later and (later <= stamp or (due and due != old["due_at"])):
+            later = None  # the user's day passed, or there is a new one to think of
         owner = "them" if kind in ("waiting_on_them", "promised_to_you") else "me"
         await self.store.execute(
             "INSERT INTO signals(key, kind, source, project, text, private, value, mark, due_at, first_seen, last_seen, owner, person,"
-            " address, quote, since, next_check, done_when, fields, vector) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+            " address, quote, since, next_check, done_when, fields, vector, postponed_to) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
             " ON CONFLICT(key) DO UPDATE SET kind = excluded.kind, source = excluded.source, project = excluded.project,"
             " text = excluded.text, private = excluded.private, value = excluded.value, mark = excluded.mark, due_at = excluded.due_at,"
             " last_seen = excluded.last_seen, owner = excluded.owner, person = excluded.person, address = excluded.address,"
             " quote = excluded.quote, since = excluded.since, next_check = excluded.next_check, done_when = excluded.done_when,"
-            " fields = excluded.fields, vector = excluded.vector, closed_at = NULL, closed_as = NULL, proof = NULL, missed = NULL",
+            " fields = excluded.fields, vector = excluded.vector, postponed_to = excluded.postponed_to, matched_at = NULL, closed_at = NULL, closed_as = NULL, proof = NULL, missed = NULL",
             (key, kind, source, project, text, int(private), 0.82, mark, due or None, stamp, stamp, owner, person, address, quote, since,
-             self.next_check(kind, since, due), done_when, json.dumps(fields or {}, ensure_ascii=False), pack(vector) if vector else None))
+             later or self.next_check(kind, since, due), done_when, json.dumps(fields or {}, ensure_ascii=False),
+             pack(vector) if vector else None, later))
         await self._count(f"event:{source}")
         await self._count(f"duty:{owner}")
 
@@ -184,35 +274,45 @@ class Ledger:
                         done_when="reply" if duty.mine else "their_reply")
 
     # ------------------------------------------------------------------ notes
-    async def notes(self, note: Note) -> None:
-        """Pick the lines of a shareable note worth sorting: a few at a time, so a long entry takes several looks. Private
-        notes are left alone: nothing on this computer sorts them well enough."""
-        if note.private:
-            return
-        lines, size = [], 0
-        for line in note.lines:
-            if await self.seen(f"line:{line.key(note.project)}"):
-                continue
-            if len(lines) == LINES_AT_ONCE or (lines and size + len(line.text) > CHARS_AT_ONCE):
+    async def pick_lines(self) -> bool:
+        """Pick the waiting lines worth sorting: a few at a time, the longest waiting first."""
+        rows, size = [], 0
+        for row in await self._next("item IS NOT NULL", LINES_AT_ONCE):
+            size += len(json.loads(row["item"])["text"])
+            if rows and size > CHARS_AT_ONCE:
                 break
-            lines.append(line)
-            size += len(line.text)
-        if not lines:
-            return
-        picked = {i for i, _ in await self._ask(self.model.sort, [line.text for line in lines])}
-        for i, line in enumerate(lines):
-            await self.note_seen(f"line:{line.key(note.project)}", said={
-                "state": CANDIDATE, "text": line.text, "project": note.project, "source": note.source, "path": note.path,
-                "day": line.said.isoformat(), "due": line.due.isoformat() if line.due else ""} if i in picked else None)
+            rows.append(row)
+        if not rows:
+            return False
+        items = [json.loads(r["item"]) for r in rows]
+        try:
+            picked = {i for i, _ in await self._ask(self.model.sort, [item["text"] for item in items])}
+        except (OutOfTurns, ModelAway):
+            raise
+        except NotJudged:
+            await self._tried([r["key"] for r in rows])
+            raise
+        for i, (row, item) in enumerate(zip(rows, items, strict=True)):
+            await self.note_seen(row["key"], said={"state": CANDIDATE, "since": self.now.isoformat()} | item if i in picked else None)
         await self._count("notes_read")
+        return True
 
     async def candidates(self) -> dict[str, dict]:
-        """Lines the local model picked that nobody has sorted yet, newest first. Half of its picks are mere reports, so
-        none counts before the check-in's model has sorted it."""
+        """Lines the local model picked that nobody has sorted yet, the longest waiting first. Half of its picks are mere
+        reports, so none counts before the check-in's model has sorted it."""
         rows = await self.store.fetchall(
-            "SELECT key, said FROM signal_verdicts WHERE key LIKE 'line:%' AND json_extract(said, '$.state') = ? AND at >= ?"
-            " ORDER BY at DESC, rowid DESC LIMIT ?", (CANDIDATE, (self.now - timedelta(days=CANDIDATE_DAYS)).isoformat(), CANDIDATES_SHOWN))
+            f"SELECT key, said FROM signal_verdicts WHERE {WAITS_FOR_CHECK_IN} ORDER BY at, rowid LIMIT ?", (CANDIDATES_SHOWN,))
         return {r["key"]: json.loads(r["said"]) for r in rows}
+
+    async def not_sorted(self, shown: dict[str, dict]) -> None:
+        """The check-in's model said nothing about these. Shown often enough, they make room for the next ones."""
+        for key, line in shown.items():
+            times = line.get("shown", 0) + 1
+            gone = times >= SHOWN_AT_MOST
+            await self.store.execute("UPDATE signal_verdicts SET said = ? WHERE key = ? AND mark = ''", (
+                json.dumps(line | {"shown": times} | ({"state": "not_sorted"} if gone else {}), ensure_ascii=False), key))
+            if gone:
+                await self._count("note_lines_not_sorted")
 
     async def keep(self, shown: dict[str, dict], answers: Any) -> None:
         """Store what the check-in's model made of the lines it was shown. Its words must stand in the line; a line it
@@ -256,9 +356,9 @@ class Ledger:
         for other in [n for n in near if n["id"] != saved["id"]][:COMPARED]:
             await self.note_seen(f"compare:{saved['id']}:{other['id']}")
 
-    async def compare(self, limit: int = 1) -> None:
+    async def compare(self) -> bool:
         """Settle how a new memory relates to an older one. The later day wins, not the one learned later."""
-        rows = await self.store.fetchall("SELECT key FROM signal_verdicts WHERE key LIKE 'compare:%' AND said = 'null' LIMIT ?", (limit,))
+        rows = await self.store.fetchall(f"SELECT key FROM signal_verdicts WHERE {WAITS_TO_COMPARE} ORDER BY at, rowid LIMIT 1")
         for row in rows:
             a, b = [await self.app.memory.get_fact(int(i)) for i in row["key"].split(":")[1:]]
             relation = "gone"
@@ -271,6 +371,7 @@ class Ledger:
                     await self._conflict(older, newer)
                 await self._count(f"relation:{relation}")
             await self.note_seen(row["key"], said=relation)
+        return bool(rows)
 
     async def _conflict(self, older: dict, newer: dict) -> None:
         """Both stay true until the user says otherwise; the check-in decides whether it is worth a word."""
@@ -286,51 +387,125 @@ class Ledger:
                 await self.close(row["key"], "done", "One of the two no longer holds")
 
     # ------------------------------------------------------------------ progress
-    async def link(self, events: list[Event]) -> None:
-        """Find which open duty a later event is about: by a shared number, else by meaning and then the local model's
-        word. The same customer or project alone is never enough; a different one speaks against it."""
-        duties = await self.store.fetchall(
-            "SELECT * FROM signals WHERE closed_at IS NULL AND done_when IN ('reply', 'their_reply', 'report') AND kind != 'conflict'")
-        for e in sorted(events, key=lambda e: e.at, reverse=True):
-            if await self.seen(f"event:{e.ref}"):
+    async def remember(self, events: list[Event]) -> None:
+        """Keep what happened, with its meaning, for duties that are open now and those learned later."""
+        await self._many(
+            "INSERT INTO signal_events(ref, source, project, private, at, text, stage, address, mine, first_seen) VALUES(?,?,?,?,?,?,?,?,?,?)"
+            " ON CONFLICT(ref) DO UPDATE SET project = excluded.project, private = excluded.private",
+            [(e.ref, e.source, e.project, int(e.private), e.at, clean(e.text, EVENT_CHARS), e.stage, e.address, int(e.mine), self.now.isoformat())
+             for e in events])
+        for table, key, text in (("signal_events", "ref", "text"), ("signals", "key", "text || char(10) || quote")):
+            where = "" if table == "signal_events" else f" AND closed_at IS NULL AND {CAN_BE_LINKED}"
+            rows = await self.store.fetchall(f"SELECT {key} AS id, {text} AS text FROM {table} WHERE vector IS NULL{where} LIMIT {VECTORS_AT_ONCE}")
+            vectors = await self._vectors([r["text"] for r in rows]) or []
+            await self._many(f"UPDATE {table} SET vector = ? WHERE {key} = ?",
+                                         [(pack(v), r["id"]) for v, r in zip(vectors, rows, strict=False)])
+
+    async def link(self) -> bool:
+        """Find which open duty an event is about, up to the first question: each new event against the duties open now,
+        then each duty learned since against the events known before it. Nothing is compared twice."""
+        duties = await self.store.fetchall(f"SELECT * FROM signals WHERE closed_at IS NULL AND {CAN_BE_LINKED}")
+        asked = self.asked
+        for row in await self.store.fetchall("SELECT * FROM signal_events WHERE checked_at IS NULL ORDER BY at"):
+            e = _event(row)
+            done = {r["key"] for r in await self.store.fetchall("SELECT key FROM signal_evidence WHERE ref = ?", (e.ref,))}
+            able = [d for d in duties if d["key"] not in done and self._possible(d, e)]
+            if able and self.by_meaning and row["vector"] is None:
+                continue  # its meaning isn't known yet: that is no answer
+            best = max((m for d in able if (m := self._likeness(d, e, row["vector"]))), key=lambda m: m[0], default=None)
+            if best:
+                await self._try(best[1], e, best[0], f"event:{e.ref}")
+            await self.store.execute("UPDATE signal_events SET checked_at = ? WHERE ref = ?", (self.now.isoformat(), e.ref))
+            if self.asked > asked:
+                return True
+        for d in [d for d in duties if d["matched_at"] is None]:
+            rows = await self.store.fetchall(
+                "SELECT * FROM signal_events WHERE checked_at IS NOT NULL AND at > ? AND ref NOT IN (SELECT ref FROM signal_evidence WHERE key = ?)",
+                (d["since"] or "", d["key"]))
+            if self.by_meaning and d["vector"] is None:
                 continue
-            # what a shared duty shows a model must not come from a private event
-            able = [d for d in duties if (d["since"] or "") < e.at and (d["private"] or not e.private) and not self._apart(d, e)
-                    and (e.mine or d["owner"] == "them") and d["key"].split(":")[1] not in e.ref.split(":")]
-            duty, sure = next((d for d in able if d["project"].lower() == e.project.lower()
-                               and references(f"{d['text']} {d['quote']}") & references(e.text)), None), True
-            if duty is None and able and (vector := await self._vector(e.text)):
-                sure = False
-                scored = sorted(((cosine(vector, unpack(d["vector"])), d) for d in able if d["vector"]), key=lambda s: s[0], reverse=True)
-                duty = next((d for score, d in scored if score >= (SAME_ADDRESS if e.address and e.address == d["address"] else ALIKE)), None)
-            stage = ""
-            if duty is not None:
-                stage = e.stage or "none"
-                if not sure:
-                    said = await self._ask(self.model.stage, duty["text"], e.text)
-                    stage = (e.stage or said) if said else ""
-                await self._count("linked" if stage else "not_linked")
-            if stage:
-                await self.store.execute("INSERT OR REPLACE INTO signal_evidence VALUES(?,?,?,?,?,?,?)",
-                                         (duty["key"], e.ref, e.source, e.at, stage, clean(e.text, 200), int(e.private)))
-                await self._maybe_over(duty, e, stage)
-            await self.note_seen(f"event:{e.ref}", said={"duty": duty["key"], "stage": stage} if duty else None)
+            found = [(m[0], e) for r in rows if self._possible(d, e := _event(r)) and (m := self._likeness(d, e, r["vector"]))]
+            for score, e in sorted(found, key=lambda f: (f[0], f[1].at), reverse=True)[:LATE_COMPARED]:
+                if await self._try(d, e, score, f"duty:{d['key']}:{e.ref}"):
+                    break
+            await self.store.execute("UPDATE signals SET matched_at = ? WHERE key = ?", (self.now.isoformat(), d["key"]))
+            if self.asked > asked:
+                return True
+        return False
+
+    def _possible(self, d: Any, e: Event) -> bool:
+        # what a shared duty shows a model must not come from a private event
+        return ((d["since"] or "") < e.at and (d["private"] or not e.private) and not self._apart(d, e)
+                and (e.mine or d["owner"] == "them") and d["key"].split(":")[1] not in e.ref.split(":"))
+
+    @staticmethod
+    def _likeness(d: Any, e: Event, vector: bytes | None) -> tuple[float, Any] | None:
+        """``(score, duty)`` when the two may be one matter: 2 for a shared number, else their likeness in meaning. The
+        same customer or project alone is never enough."""
+        if d["project"].lower() == e.project.lower() and references(f"{d['text']} {d['quote']}") & references(e.text):
+            return SAME_NUMBER, d
+        score = cosine(unpack(vector), unpack(d["vector"])) if vector and d["vector"] else 0.0
+        return (score, d) if score >= (SAME_ADDRESS if e.address and e.address == d["address"] else ALIKE) else None
+
+    async def _try(self, duty: Any, e: Event, score: float, name: str) -> bool:
+        """Decide on one pair and keep the decision. True when it ended the duty."""
+        try:
+            sure = score == SAME_NUMBER
+            said = "none" if sure else await self._ask(self.model.stage, duty["text"], e.text)
+            closed = bool(said) and await self._maybe_over(duty, e, e.stage or said)
+        except (OutOfTurns, ModelAway):
+            raise
+        except NotJudged:
+            self.failures[name] = self.failures.get(name, 0) + 1
+            if self.failures[name] < TRIES:
+                raise
+            await self._count("links_given_up")
+            return False
+        await self.store.execute(
+            "INSERT OR REPLACE INTO signal_evidence(key, ref, source, at, stage, line, private, linked, how, score, judged_at, closed)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (duty["key"], e.ref, e.source, e.at, (e.stage or said) if said else "none", clean(e.text, 200), int(e.private), int(bool(said)),
+             "number" if sure else "meaning", None if sure else round(score, 3), self.now.isoformat(), int(closed)))
+        await self._count("linked" if said else "not_linked")
+        return closed
 
     @staticmethod
     def _apart(duty: Any, event: Event) -> bool:
         return bool(duty["project"] and event.project and duty["project"].lower() != event.project.lower()
                     and duty["source"] in ("journal", "claude_code") and event.source in ("journal", "git", "claude_code"))
 
-    async def _maybe_over(self, duty: Any, event: Event, stage: str) -> None:
+    async def _maybe_over(self, duty: Any, event: Event, stage: str) -> bool:
         """Code that is written, tested or committed is a step. Something between two people is over once a message
         from the one who owes it to the other shows it, the user's own task once the user's own record does."""
         between = bool(event.address) and event.address == duty["address"] and event.mine is (duty["owner"] == "me")
         own_record = duty["done_when"] == "report" and stage in ("live", "told") and event.source in ("journal", "joplin", "mail")
         if not (between or own_record):
-            return
+            return False
         who = self.me if event.mine else duty["person"] or event.address
-        if proof := await self._ask(self.model.settled, duty["text"], [Message(who, event.mine, event.at, event.text)]):
-            await self.close(duty["key"], "done", clean(proof, 200))
+        proof = await self._ask(self.model.settled, duty["text"], [Message(who, event.mine, event.at, event.text)])
+        return bool(proof) and await self.close(duty["key"], "done", clean(proof, 200))
+
+
+def _event(row: Any) -> Event:
+    return Event(row["ref"], row["source"], row["project"], bool(row["private"]), row["at"], row["text"], row["stage"], row["address"], bool(row["mine"]))
+
+
+async def judge_link(app: Any, key: str, ref: str, related: bool, now: datetime) -> bool | None:
+    """The user's word on one pair. Two matters: the step no longer counts, a duty it ended is open again, and the event
+    is compared with the other duties. One matter after all: it counts from now on. True when a link was undone, None when
+    there is no such pair."""
+    pair = await app.store.fetchone("SELECT * FROM signal_evidence WHERE key = ? AND ref = ?", (key, ref))
+    if pair is None:
+        return None
+    await app.store.execute("UPDATE signal_evidence SET related = ?, related_at = ? WHERE key = ? AND ref = ?",
+                            (int(related), now.isoformat(), key, ref))
+    undone = not related and bool(pair["linked"] if pair["related"] is None else pair["related"])
+    if undone:
+        if pair["closed"]:
+            await app.signals.reopen_duty(key, now=now)
+        await app.store.execute("UPDATE signal_events SET checked_at = NULL WHERE ref = ?", (ref,))
+    await app.proactivity.settle(f"link:{key}|{ref}", now)
+    return undone
 
 
 def _day(fact: dict) -> str:

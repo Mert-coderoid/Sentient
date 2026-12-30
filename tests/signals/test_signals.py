@@ -95,7 +95,7 @@ class Box(Mailbox):
         super().__init__("", "")
         self.mails, self.bodies = mails, bodies
 
-    def threads(self, days):
+    def threads(self, days, waiting=frozenset()):
         threads = readers._threads({("INBOX", 1, i): readers._headers(m, ME) for i, m in enumerate(self.mails)})
         for t in threads:
             for m in t["messages"]:
@@ -235,7 +235,7 @@ async def test_an_unwanted_notice_leaves_the_duty_open(app, local):
     assert await look(app, NOW + timedelta(days=8)) is None  # but quiet
     assert await app.signals.close_duty(duty["key"], "dropped") and (await rows(app))[0]["closed_as"] == "dropped"
     assert await app.signals.reopen_duty(duty["key"])
-    assert (await app.signals.report(1))["duties"]["closed_by_mistake"] == 1
+    assert (await app.signals.report(1))["duties"]["closed_by_mistake"] == 0  # the user changed their mind
 
 
 async def test_an_answered_session_no_longer_waits(app, local):
@@ -383,6 +383,204 @@ async def test_a_contradiction_is_kept_and_named(app, local):
     assert (await rows(app, where="kind = 'conflict'"))[0]["closed_as"] == "done"
 
 
+# ---------------------------------------------------------------- a duty learned after what was done about it
+def letter(ref: str, text: str, days: int, address="ann@acme.test") -> Event:
+    return Event(ref, "mail", "", True, (NOW - timedelta(days=days)).isoformat(), text, "told", address)
+
+
+async def late_duty(app, local, *events: Event, **more) -> None:
+    """The events are seen first; only then a promise given five days ago is read."""
+    await look(app, events=list(events))
+    assert "same_matter" not in local.asked
+    local.open = [asks("I will send the garden plan", "promise", task="send the garden plan")]
+    await look(app, conversations=[talk(("Mia", "I will send the garden plan", 5))], **more)
+
+
+async def test_a_duty_learned_late_finds_what_was_done_before(app, local):
+    local.stage, local.settled = ("yes", "told"), "here is the garden plan"
+    await late_duty(app, local, letter("mail:z:1", "Hi, here is the garden plan", 1), letter("mail:w:1", "Hi, here is the garden plan", 9))
+    [row] = await rows(app)
+    assert (row["closed_as"], row["proof"]) == ("done", "here is the garden plan")
+    assert ["tamamlandı saydım" in text for text in await told(app)] == [True]  # not that it is still open
+    [pair] = await app.store.fetchall("SELECT ref, closed FROM signal_evidence")
+    assert (pair["ref"], pair["closed"]) == ("mail:z:1", 1)  # what is older than the promise can't keep it
+
+
+async def test_late_matching_asks_little_and_only_once(app, local):
+    events = [Event(f"commit:{i}", "git", "", True, (NOW - timedelta(hours=i + 1)).isoformat(), f"send the garden plan {i}", "committed") for i in range(9)]
+    events += [Event(f"commit:x{i}", "git", "", True, NOW.isoformat(), f"something else entirely {i}", "committed") for i in range(20)]
+    local.stage = ("no", "none")
+    await late_duty(app, local, *events)
+    asked = local.asked.count("same_matter")
+    for hour in range(1, 5):
+        await look(app, NOW + timedelta(minutes=hour), events=events)
+    assert asked == local.asked.count("same_matter") == 3  # the three most alike, never again
+    await look(app, NOW + timedelta(minutes=9), events=[Event("commit:new", "git", "", True, NOW.isoformat(), "send the garden plan", "committed")])
+    assert local.asked.count("same_matter") == 4
+
+
+async def test_a_shared_number_needs_no_question(app, local):
+    await look(app, events=[Event("commit:1", "git", "garden", True, (NOW - timedelta(days=1)).isoformat(), "fixes #4711", "committed")])
+    local.open = [asks("I will look at #4711 tomorrow", "promise", task="look at #4711")]
+    await look(app, conversations=[talk(("Mia", "I will look at #4711 tomorrow", 5), project="garden")])
+    [pair] = await app.store.fetchall("SELECT how, stage, score FROM signal_evidence")
+    assert (pair["how"], pair["stage"], pair["score"]) == ("number", "committed", None) and "same_matter" not in local.asked
+
+
+async def test_an_event_waits_while_its_meaning_or_the_model_is_missing(app, local):
+    local.open = [asks("I will send the garden plan", "promise", task="send the garden plan")]
+    await look(app, conversations=[talk(("Mia", "I will send the garden plan", 5))])
+    embed, app.llm.embed = app.llm.embed, None  # fails
+    e = letter("mail:z:1", "Hi, here is the garden plan", 0)
+    await look(app, NOW + timedelta(minutes=1), events=[e])
+    assert (await app.signals.report(1000))["waiting"]["links:mail"]["count"] == 1
+    app.llm.embed, local.status = embed, 500
+    for minute in range(2, 8):
+        await look(app, NOW + timedelta(minutes=minute))  # the event itself is out of the source's sight
+    local.status, local.stage, local.settled = 200, ("yes", "told"), "here is the garden plan"
+    await look(app, NOW + timedelta(minutes=9))
+    assert (await rows(app))[0]["closed_as"] == "done"
+
+
+# ---------------------------------------------------------------- nothing starves, nothing gets lost
+async def test_much_mail_does_not_keep_the_rest_waiting(app, local):
+    await write(app, local, "Never water the garden at noon in summer", "rule", said=NOW - timedelta(days=1))
+    await write(app, local, "Water the garden at noon in summer today", "decision")
+    await app.store.execute("DELETE FROM signal_counts")
+    local.asked.clear()
+    local.kinds = []
+    talks = [talk(("Ann", f"Letter {i}", 0), key=f"mail:{i}") for i in range(200)]
+    entry = note("Order new shelves for the kitchen today")
+    e = Event("commit:1", "git", "", True, NOW.isoformat(), "fix the plan export", "committed")
+    await app.signals._store([], NOW)
+    await app.store.execute("UPDATE signals SET done_when = 'none'")
+    await look(app, conversations=talks, notes=[entry], events=[e])
+    assert {"summary", "relation", "lines"} <= set(local.asked) and len(local.asked) == 4
+    for i in range(1, 40):
+        more = [note(f"Another line about the kitchen number {i}")]
+        await look(app, NOW + timedelta(minutes=i), conversations=talks, notes=more)
+    asked = (await app.signals.report(1000))["asked_for"]
+    assert sum(asked.values()) == 50  # the day's limit for reading holds
+    assert asked["notes"] >= 12 and asked["mail"] >= 30  # every new line was read on the way, one a look
+
+
+async def test_what_the_limit_left_out_is_read_later_whatever_its_age(app, local):
+    app.config.signals.judgements_per_day = 2
+    local.kinds = [{"line": 1, "kind": "todo"}]
+    await look(app, conversations=[talk(("Ann", "Letter", 0)), talk(("Bob", "Older letter", 1), key="mail:u")])
+    entry = note("Order new shelves for the kitchen today")
+    await look(app, notes=[entry], conversations=[talk(("Bob", "Older letter", 1), key="mail:u")])
+    waiting = (await app.signals.report(1000))["waiting"]
+    assert waiting["journal"]["count"] == 1 and len(local.asked) == 2
+    later = NOW + timedelta(days=9)  # the line is no longer among the new ones
+    await look(app, later, notes=[])
+    assert [line["text"] for line in (await app.signals.note_lines(later)).values()] == ["Order new shelves for the kitchen today"]
+    delay = (await app.signals.report(1000))["delays"]["journal"]
+    assert delay == {"done": 1, "mean_hours": 216.0, "longest_hours": 216.0}
+
+
+async def test_a_line_that_was_corrected_is_not_learned(app, local):
+    app.config.signals.judgements_per_day = 0
+    await look(app, notes=[note("Order new shelves for the kitchen today", "The old oven stays in the kitchen")])
+    await look(app, notes=[note("Order no shelves for the kitchen today", "The old oven stays in the kitchen")])
+    texts = {json.loads(r["item"])["text"] for r in await app.store.fetchall("SELECT item FROM signal_waiting")}
+    assert texts == {"Order no shelves for the kitchen today", "The old oven stays in the kitchen"}
+    await look(app, notes=[])  # the file was left out or can't be read
+    assert len(await app.store.fetchall("SELECT 1 FROM signal_waiting")) == 2
+
+
+async def test_mail_is_kept_while_its_source_is_silent_and_dropped_when_it_is_gone(app, local):
+    app.config.signals.judgements_per_day = 0
+    await look(app, conversations=[talk(("Ann", "Letter", 0))])
+    empty = Found()
+
+    async def unread(_now):
+        return empty, {"mail": "TimeoutError"}
+
+    app.signals._read = unread
+    await app.signals.look(NOW)
+    assert (await app.signals.report(1000))["waiting"]["mail"]["count"] == 1
+    await look(app)  # read, and the conversation isn't there: deleted
+    report = await app.signals.report(1000)
+    assert "mail" not in report["waiting"] and report["withdrawn"] == {"mail": 1}
+
+
+def test_an_old_conversation_is_fetched_while_it_waits():
+    box = Box([mail("Ann <ann@acme.test>", ME, "Offer", NOW - timedelta(days=25), "1")], {"1": "Can you send the plan?"})
+    [thread] = box.threads(30)[0]
+    assert not readers._to_read(thread, ME, NOW.isoformat(), set())
+    assert readers._to_read(thread, ME, NOW.isoformat(), {readers._mail_key(thread)})
+
+
+async def test_a_model_that_is_away_costs_nothing_and_loses_nothing(app, local):
+    local.status = 500
+    for minute in range(8):
+        await look(app, NOW + timedelta(minutes=minute), conversations=[talk(("Ann", "Letter", 0))])
+    report = await app.signals.report(1000)
+    assert report["judged_locally"]["judged"] == 0 and report["judged_locally"]["model_away"] == 8
+    assert report["waiting"]["mail"]["failing"] == 0
+    local.status = 200
+    await look(app, NOW + timedelta(minutes=9), conversations=[talk(("Ann", "Letter", 0))])
+    assert "mail" not in (await app.signals.report(1000))["waiting"]
+
+
+async def test_one_unreadable_letter_does_not_block_the_others(app, local):
+    bad, good = talk(("Ann", "Broken letter", 0), key="mail:bad"), talk(("Bob", "Fine letter", 1), key="mail:good")
+    local.broken = "Broken letter"
+    for minute in range(6):
+        await look(app, NOW + timedelta(minutes=minute), conversations=[bad, good])
+    waiting = (await app.signals.report(1000))["waiting"]["mail"]
+    assert (waiting["count"], waiting["failing"]) == (1, 1) and sum("Broken" in t for t in local.texts) == 3
+    await look(app, NOW + timedelta(days=2), conversations=[bad, good])
+    assert sum("Broken" in t for t in local.texts) == 4  # once a day from then on
+
+
+# ---------------------------------------------------------------- was the link right?
+async def test_a_wrong_link_is_undone_and_measured(app, local):
+    local.stage, local.settled = ("yes", "told"), "here is the garden plan"
+    await late_duty(app, local, letter("mail:z:1", "Hi, here is the garden plan", 1))
+    assert (await rows(app))[0]["closed_as"] == "done"
+    links = (await app.signals.report(1000))["links"]["meaning"]
+    assert (links["linked"], links["closed"], links["right_share"]) == (1, 1, None)  # no answer yet: no share
+    [pair] = await app.signals.links(1000)
+    assert pair["closed"] and pair["private"] and pair["related"] is None
+    assert await app.signals.judge_link(pair["key"], pair["ref"], False, now=NOW) is True
+    [row] = await rows(app)
+    assert row["closed_at"] is None and row["next_check"][:10] == "2026-09-16"
+    asked = len(local.asked)
+    await look(app, NOW + timedelta(minutes=5))
+    assert len(local.asked) == asked and (await rows(app))[0]["closed_at"] is None  # the same pair isn't tried again
+    report = await app.signals.report(1000)
+    assert report["links"]["meaning"]["wrong"] == 1 and report["links"]["meaning"]["right_share"] == 0.0
+    assert report["duties"]["closed_by_mistake"] == 1
+    assert await app.signals.judge_link("nothing", "here", True) is None
+
+
+async def test_a_step_the_user_calls_wrong_no_longer_counts(app, local):
+    await write(app, local, "Fix the plan export for the garden", "todo")
+    local.stage = ("yes", "tested")
+    await look(app, NOW + timedelta(days=1), events=[Event("commit:1", "git", "garden", False, (NOW + timedelta(hours=9)).isoformat(),
+                                                           "Fix the plan export for the garden", "committed")])
+    [duty] = await app.signals.shared()
+    assert duty["progress"] == ["2026-09-15 committed (git)"]
+    await app.signals.judge_link(duty["key"], "commit:1", False)
+    assert "progress" not in (await app.signals.shared())[0]
+    await app.signals.judge_link(duty["key"], "commit:1", True)
+    assert "progress" in (await app.signals.shared())[0]
+
+
+async def test_the_question_about_a_link_comes_last_once_a_day_and_quotes_no_mail(app, local):
+    local.stage, local.settled = ("yes", "told"), "here is the garden plan"
+    await late_duty(app, local, letter("mail:z:1", "Hi, here is the garden plan", 1), signals=[signal("a")])
+    await look(app, NOW + timedelta(minutes=5))
+    await look(app, NOW + timedelta(minutes=9))
+    texts = await told(app)
+    assert len(texts) == 2 and texts[0] == "Text a"
+    assert "Ann ile yazışmandaki 14 Eylül Pazartesi tarihli posta" in texts[1] and "here is" not in texts[1]
+    app.config.signals.link_checks_per_day = 0
+    assert await look(app, NOW + timedelta(days=1)) is None
+
+
 # ---------------------------------------------------------------- telling
 async def test_a_mail_is_told_in_the_users_language_and_never_as_written(app, local):
     local.open = [asks("Kannst du mir bitte den Plan bis 16.09. schicken", deadline="2026-09-16")]
@@ -494,7 +692,7 @@ async def test_the_tools_show_shared_duties_only(app):
 
 async def test_tables_of_an_earlier_version_are_brought_up_to_date(app):
     store = app.store
-    for table in ("signals", "signal_verdicts"):
+    for table in ("signals", "signal_verdicts", "signal_evidence"):
         await store.execute(f"DROP TABLE {table}")
     await store.execute("CREATE TABLE signals (key TEXT PRIMARY KEY, kind TEXT NOT NULL, source TEXT NOT NULL, project TEXT NOT NULL DEFAULT '',"
                         " text TEXT NOT NULL, private INTEGER NOT NULL, value REAL NOT NULL, mark TEXT NOT NULL, due_at TEXT, first_seen TEXT NOT NULL,"
@@ -502,8 +700,11 @@ async def test_tables_of_an_earlier_version_are_brought_up_to_date(app):
     await store.execute("CREATE TABLE signal_verdicts (key TEXT PRIMARY KEY, mark TEXT, needs_user INTEGER)")
     for key, kind in (("m", "waiting_on_them"), ("t", "due_task")):
         await store.execute("INSERT INTO signals(key, kind, source, text, private, value, mark, first_seen, last_seen) VALUES(?,?,'x','x',1,0.8,'1','2026','2026')", (key, kind))
+    await store.execute("CREATE TABLE signal_evidence (key TEXT, ref TEXT, source TEXT, at TEXT, stage TEXT, line TEXT, private INTEGER, PRIMARY KEY (key, ref))")
+    await store.execute("INSERT INTO signal_evidence VALUES('t', 'commit:1', 'git', '2026', 'tested', 'x', 1)")
     await app.signals._upgrade()
     await app.signals._upgrade()
+    assert (await store.fetchone("SELECT linked, how FROM signal_evidence"))["linked"] == 1
     assert {r["key"]: r["closed_as"] for r in await rows(app)} == {"m": "gone", "t": None}
     assert "said" in await store.columns("signal_verdicts")
 

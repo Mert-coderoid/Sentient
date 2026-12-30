@@ -167,8 +167,9 @@ class Mailbox:
             raise Unavailable(f"The mailbox couldn't be opened ({type(exc).__name__}).") from None
         return box, str(entry.get("email") or server["login"]).lower()
 
-    def threads(self, days: int) -> tuple[list[dict], str]:
-        """``(conversations, own address)`` with every mail of the last days that isn't in the bin, junk or drafts."""
+    def threads(self, days: int, waiting: set[str] = frozenset()) -> tuple[list[dict], str]:
+        """``(conversations, own address)`` with every mail of the last days that isn't in the bin, junk or drafts. The
+        texts of old conversations are fetched only for those still ``waiting`` to be read."""
         box, me = self._open()
         try:
             alive = set()
@@ -194,7 +195,7 @@ class Mailbox:
             threads = _threads(self.headers)
             fresh = (datetime.now(UTC) - timedelta(days=FRESH_DAYS)).isoformat()
             for t in threads:
-                if t["messages"][-1]["date"] >= fresh and _between_people(t, me):
+                if _to_read(t, me, fresh, waiting):
                     for m in t["messages"][-READ_MESSAGES:]:
                         self._text(box, m)
         except (OSError, imaplib.IMAP4.error, IndexError, ValueError) as exc:
@@ -212,6 +213,14 @@ class Mailbox:
         data = box.uid("fetch", str(uid), "(BODY.PEEK[]<0.200000>)")[1]
         raw = next((p[1] for p in data if isinstance(p, tuple)), b"")
         m["body"] = _body(raw)
+
+
+def _mail_key(thread: dict) -> str:
+    return f"mail:{_hash(thread['thread_id'])}"
+
+
+def _to_read(thread: dict, me: str, fresh: str, waiting: set[str]) -> bool:
+    return (thread["messages"][-1]["date"] >= fresh or _mail_key(thread) in waiting) and _between_people(thread, me)
 
 
 def _headers(raw: bytes, me: str) -> dict:
@@ -283,9 +292,9 @@ def _between_people(thread: dict, me: str) -> bool:
     return any(not m["from_me"] or set(followups.addresses(m["to"])) - {me} for m in messages)
 
 
-def mail(client: Callable[[str], str], box: Mailbox, days: int, name: str) -> Found:
-    """Recent conversations with people. What is open in them is for the local model."""
-    threads, me = box.threads(days)
+def mail(client: Callable[[str], str], box: Mailbox, days: int, name: str, waiting: set[str] = frozenset()) -> Found:
+    """Recent conversations with people, and older ones ``waiting`` to be read. What is open in them is for the local model."""
+    threads, me = box.threads(days, waiting)
     found = Found()
     for thread in threads:
         read = [m for m in thread["messages"][-READ_MESSAGES:] if (m.get("body") or "").strip()]
@@ -301,9 +310,9 @@ def mail(client: Callable[[str], str], box: Mailbox, days: int, name: str) -> Fo
                             f"{m['subject']}\n{m['body'].strip()}" if i == 0 else m["body"].strip(), _receivers(m, me, name))
                     for i, m in enumerate(read)]
         project = client(" ".join(f"{m['from']} {m['to']} {m['subject']}" for m in thread["messages"]))
-        found.conversations.append(Conversation(f"mail:{_hash(thread['thread_id'])}", "mail", project, True, messages, person, address.lower()))
+        found.conversations.append(Conversation(_mail_key(thread), "mail", project, True, messages, person, address.lower()))
         last = thread["messages"][-1]
-        found.events.append(Event(f"mail:{_hash(thread['thread_id'])}:{_hash(last['message_id'])}", "mail", project, True, last["date"],
+        found.events.append(Event(f"{_mail_key(thread)}:{_hash(last['message_id'])}", "mail", project, True, last["date"],
                                   f"{last['subject']}\n{last['body'].strip()[:1500]}", "told", address.lower(), last["from_me"]))
     return found
 
@@ -410,11 +419,11 @@ def odoo_due(projects: Projects, database: str, allowed: list[str], say: Any, no
     return found
 
 
-def coding(projects: Projects, folder: str, herdr: bool, now: datetime, name: str, known: set[str]) -> Found:
+def coding(projects: Projects, folder: str, herdr: bool, now: datetime, name: str, known: set[str], days: int = 5) -> Found:
     """What coding sessions ended with: a question of the assistant may wait for the user, and its report may be about
     an open duty. ``known``: the sessions that waited at the last look. One the user closed no longer asks."""
     everything = Everything([str(r) for r in projects.roots], [], [])
-    sessions, _ = work.sessions(everything, folder, now - timedelta(days=5), 200)
+    sessions, _ = work.sessions(everything, folder, now - timedelta(days=days), 200)
     try:
         states = {a["session"]: a["state"] for a in work.agents(everything)[0]} if herdr else {}
     except Unavailable:

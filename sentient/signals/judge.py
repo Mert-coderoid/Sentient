@@ -81,6 +81,10 @@ class NotJudged(Exception):
     """The local model gave no usable answer. Nothing follows from that: neither that something is open nor that it is over."""
 
 
+class ModelAway(NotJudged):
+    """The model server can't be reached: nothing was asked, so what waits keeps waiting."""
+
+
 @dataclass
 class Message:
     who: str
@@ -132,8 +136,11 @@ class LocalModel:
                 "model": self.model, "stream": False, "format": schema, "keep_alive": "1m",
                 "options": {"temperature": 0, "num_ctx": 4096, "num_predict": predict},
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]})
-            r.raise_for_status()
+            if r.is_error:
+                raise ModelAway(f"status {r.status_code}")
             said = json.loads(r.json()["message"]["content"])
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            raise ModelAway(type(exc).__name__) from None
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             raise NotJudged(type(exc).__name__) from None
         if not isinstance(said, dict) or any(k not in said for k in schema["required"]):

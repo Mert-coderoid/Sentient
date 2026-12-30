@@ -22,6 +22,7 @@ class LocalModels:
         self.open: list[dict] = []
         self.settled, self.kinds, self.relation, self.stage = "", [], "unrelated", ("no", "none")
         self.proven, self.languages, self.status = "yes", [], 200
+        self.broken = "\0"  # a text it answers with nonsense
         self.translation = "Ann'e planı gönder."
 
     def answer(self, request: httpx.Request) -> httpx.Response:
@@ -31,6 +32,8 @@ class LocalModels:
         self.texts.append(body["messages"][1]["content"])
         if self.status != 200:
             return httpx.Response(self.status)
+        if self.broken in self.texts[-1]:
+            return httpx.Response(200, json={"message": {"content": "nonsense"}})
         said = {
             "summary": {"summary": "s", "open": self.open}, "settled": {"settled": "yes" if self.settled else "no", "quote": self.settled},
             "lines": {"lines": self.kinds}, "relation": {"relation": self.relation}, "added": {"added": "", "proven": self.proven},

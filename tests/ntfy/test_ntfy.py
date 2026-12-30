@@ -9,6 +9,7 @@ import respx
 from sentient import secrets as keychain
 from sentient.app import SentientApp
 from sentient.proactivity.service import SuggestionError
+from sentient.signals.readers import Signal
 from tests.conftest import FakeProvider
 
 
@@ -123,3 +124,104 @@ async def test_answers_given_while_off_are_read_once(app):
     await app.ntfy._read_replies()
     assert get.calls[0].request.url.params["since"] == "old" and (await row(app, nid))["status"] == "dismissed"
     assert await app.store.get_meta("ntfy.last_reply") == "a1"
+
+
+# ---------------------------------------------------------------- how the duty stands is not how good the notice was
+async def notice(app, key="mail:t:1", private=True) -> str:
+    """A notice about an open duty, sent to the phone."""
+    now = datetime.now(UTC)
+    await app.signals._store([Signal("waiting_on_you", key, "mail", "", "Send Ann the plan", private, 0.9, "1")], now)
+    await app.proactivity.tell(key=key, kind="signal_waiting_on_you", text="Ann waits for the plan", value=0.9, why="Said today.", source="local", now=now)
+    await app.ntfy.send_waiting()
+    return (await app.store.fetchone("SELECT notification_id AS nid FROM proactive_suggestions WHERE item_id = ?", (key,)))["nid"]
+
+
+async def duty(app) -> dict:
+    return dict(await app.store.fetchone("SELECT closed_as, postponed_to, next_check FROM signals"))
+
+
+def buttons(post) -> list[str]:
+    return [a["body"].split()[1] for a in json.loads(post.calls[-1].request.content)["actions"]]
+
+
+@respx.mock
+async def test_a_duty_is_done_or_dropped_from_the_phone_and_can_be_taken_back(app):
+    post = respx.post("http://127.0.0.1:2586").respond(200)
+    nid = await notice(app)
+    assert buttons(post) == ["done", "postpone", "more"]
+    assert await app.ntfy.on_reply(f"s:{nid} done")
+    assert (await duty(app))["closed_as"] == "done" and buttons(post) == ["open", "rate"]
+    assert json.loads(post.calls[-1].request.content)["priority"] == 2  # an answer to a button makes no noise
+    assert await app.ntfy.on_reply(f"s:{nid} open") and (await duty(app))["closed_as"] is None
+    assert await app.ntfy.on_reply(f"s:{nid} more") and buttons(post) == ["dropped", "wrong", "rate"]
+    assert await app.ntfy.on_reply(f"s:{nid} dropped") and (await duty(app))["closed_as"] == "dropped"
+    assert not await app.ntfy.on_reply(f"s:{nid} done")  # already over
+    assert await app.store.fetchall("SELECT * FROM proactive_feedback") == [] and await app.proactivity.preference_scores() == {}
+    assert (await app.signals.report(1))["duties"]["closed_by_mistake"] == 0
+
+
+@respx.mock
+async def test_a_rating_leaves_the_duty_as_it_is(app):
+    post = respx.post("http://127.0.0.1:2586").respond(200)
+    nid = await notice(app)
+    assert await app.ntfy.on_reply(f"s:{nid} rate") and buttons(post) == ["useful", "useless", "known"]
+    assert await app.ntfy.on_reply(f"s:{nid} useless")
+    assert (await duty(app))["closed_as"] is None and await app.proactivity.preference_scores() == {"signal_waiting_on_you": -1}
+    assert await app.ntfy.on_reply(f"s:{nid} done")  # the notice is gone, its duty can still be answered
+    assert (await duty(app))["closed_as"] == "done" and await app.proactivity.preference_scores() == {"signal_waiting_on_you": -1}
+
+
+@respx.mock
+async def test_a_postponed_duty_comes_back_on_the_chosen_day(app):
+    post = respx.post("http://127.0.0.1:2586").respond(200)
+    app.config.signals.enabled, app.config.signals.gap_minutes, app.config.assistant.timezone = True, 0, "UTC"
+    nid = await notice(app)
+    assert await app.ntfy.on_reply(f"s:{nid} postpone") and buttons(post) == ["day", "days", "week"]
+    assert (await duty(app))["postponed_to"] is None  # nothing chosen yet
+    assert await app.ntfy.on_reply(f"s:{nid} days")
+    day = (datetime.now(UTC) + timedelta(days=3)).date()
+    state = await duty(app)
+    assert state["closed_as"] is None and state["postponed_to"][:10] == state["next_check"][:10] == day.isoformat()
+    assert (await row(app, nid))["status"] == "replaced"
+    now = datetime(day.year, day.month, day.day, 9, tzinfo=UTC)
+    app.signals._words = lambda r, now: told()
+
+    async def told():
+        return "Ann still waits", ""
+
+    await app.store.execute("UPDATE signals SET done_when = 'reply', told_at = '2026'")
+    assert await app.signals.tell_next(now - timedelta(days=1)) is None
+    assert await app.signals.tell_next(now) == "mail:t:1"
+    assert await app.signals.tell_next(now + timedelta(hours=2)) is None
+
+
+@respx.mock
+async def test_whether_two_things_belong_together_is_answered_from_the_phone(app):
+    post = respx.post("http://127.0.0.1:2586").respond(200)
+    now = datetime.now(UTC)
+    await app.signals._store([Signal("todo", "note:1", "journal", "garden", "Fix the export", False, 0.8, "1")], now)
+    await app.store.execute("INSERT INTO signal_evidence(key, ref, source, at, stage, line, private, how, judged_at) VALUES('note:1', 'commit:a|b', 'git', ?, 'tested', 'x', 0, 'meaning', ?)",
+                            (now.isoformat(), now.isoformat()))
+    await app.proactivity.tell(key="link:note:1|commit:a|b", kind="link_check", text="One matter?", value=0.8, why="", source="signals", now=now)
+    await app.ntfy.send_waiting()
+    assert buttons(post) == ["same", "apart"]
+    nid = (await app.store.fetchone("SELECT notification_id AS nid FROM proactive_suggestions"))["nid"]
+    assert not await app.ntfy.on_reply(f"s:{nid} done")
+    assert await app.ntfy.on_reply(f"s:{nid} apart")
+    assert (await app.store.fetchone("SELECT related FROM signal_evidence"))["related"] == 0
+    assert (await app.signals.report(1))["links"]["meaning"]["wrong"] == 1 and await app.proactivity.preference_scores() == {}
+
+
+@respx.mock
+async def test_a_suggestion_without_a_duty_has_no_duty_buttons(app):
+    respx.post("http://127.0.0.1:2586").respond(200)
+    nid = await suggest(app)
+    await app.ntfy.send_waiting()
+    for answer in ("done", "dropped", "open", "day", "same", "apart", "postpone", "rate", "approve"):
+        assert not await app.ntfy.on_reply(f"s:{nid} {answer}")
+    assert (await row(app, nid))["status"] == "pending"
+
+
+def test_a_label_left_out_keeps_its_word(app):
+    app.config.ntfy.labels = {"done": "Bitti"}
+    assert [a["label"] for a in app.ntfy._message("0" * 32, "x", ("done", "postpone"))["actions"]] == ["Bitti", "Postpone"]

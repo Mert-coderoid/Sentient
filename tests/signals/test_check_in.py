@@ -86,10 +86,24 @@ async def test_a_check_in_sorts_note_lines_without_a_request_of_its_own(app, loc
     await app.signals._store([signal("p", value=0.8, text="Plan is due on Friday")], now)
     line = {"state": "candidate", "text": "We keep the old oven.", "project": "garden", "source": "journal", "path": "/x/garden/journal.md",
             "day": "2026-09-15", "due": ""}
-    await app.store.execute("INSERT INTO signal_verdicts VALUES('line:7', '', ?, ?)", (json.dumps(line), now.isoformat()))
+    await app.store.execute("INSERT INTO signal_verdicts(key, mark, said, at) VALUES('line:7', '', ?, ?)", (json.dumps(line), now.isoformat()))
     app.llm.text_replies = [json.dumps({"actionable": False, "notes": [{"id": "7", "kind": "decision", "words": "We keep the old oven.", "by": ""}]})]
     assert await app.proactivity.heartbeat(now, only_new=True) is None
     assert len(app.llm.text_calls) == 1 and "We keep the old oven." in json.dumps(app.llm.text_calls, default=str)
     assert [f["content"] for f in await app.memory.list_facts()] == ["garden: We keep the old oven."]
     report = await app.signals.report(1)
     assert report["learned"] == {"decision": 1} and report["check_ins"] == {"asked": 1, "stayed_quiet": 1}
+
+
+async def test_lines_the_check_in_says_nothing_about_make_room(app, local):
+    line = {"state": "candidate", "text": "We keep the old oven.", "project": "garden", "source": "journal", "path": "/x", "day": "2026-09-15", "due": ""}
+    for i in range(8):
+        at = datetime(2026, 9, 1 + i, tzinfo=UTC).isoformat()  # days old: still waiting
+        await app.store.execute("INSERT INTO signal_verdicts(key, mark, said, at) VALUES(?, '', ?, ?)", (f"line:{i}", json.dumps(line), at))
+    now = datetime.now(UTC)
+    for _ in range(3):
+        shown = await app.signals.note_lines(now)
+        assert list(shown) == [f"line:{i}" for i in range(6)]
+        await app.signals.sort_notes(shown, None, now)
+    assert list(await app.signals.note_lines(now)) == ["line:6", "line:7"]
+    assert (await app.signals.report(1))["judged_locally"]["note_lines_not_sorted"] == 6

@@ -2,9 +2,10 @@
 and the numbers that show how well proactivity works. Only models on this computer are used here: to search by meaning,
 to read what a conversation or note leaves open, and to translate.
 
-A look has four steps: read the sources, let the local model read what is new (``ledger``), close what is proven to be
-over, and tell the user at most one thing whose time has come. Hearing about something and it being over are two
-things: an answer to a notice only quiets the notice.
+A look has four steps: read the sources, close what they show to be over, let the local model work on what waits
+(``ledger``), and tell the user at most one thing whose time has come. The model's few questions are shared out: next is
+the kind of work that had the least of the day, so much mail can't keep notes, links or contradictions waiting. Hearing
+about something and it being over are two things: an answer to a notice only quiets the notice.
 
 A signal is private when it comes from mail or the browser, or is about a project the user keeps from models. It is
 told on this computer and the phone, but never enters a prompt of a model elsewhere. The others also go to the timed
@@ -31,7 +32,7 @@ import httpx
 from sentient.llm.limits import CallLimits
 from sentient.services import Service
 from sentient.signals import ledger, readers
-from sentient.signals.judge import LocalModel, NotJudged, copies, translate
+from sentient.signals.judge import LocalModel, ModelAway, NotJudged, copies, translate
 from sentient.signals.ledger import Ledger, OutOfTurns
 from sentient.signals.readers import Event, Found, Mailbox, Signal
 from sentient.signals.texts import language_name, say
@@ -40,27 +41,35 @@ from sentient.worklog.readers import Projects, Unavailable, clean
 
 log = logging.getLogger(__name__)
 
+USER_SAID = "The user said so"
+COUNTS = "COALESCE(related, linked) = 1"  # evidence: the user's word over what was decided here
 PRIVATE_SOURCE = "local"    # suggestions of private signals: never listed to a model
 SHARED_SOURCE = "signals"
 LEARNED = 0.04              # for each answer the user gave to this kind, up or down
 CERTAIN = 0.85              # told at once; below this a shared one waits for the check-in
 SAMPLE_EVERY_S = 600
 KEEP_DAYS = 90
-JUDGED_PER_LOOK = 4         # 5 to 90 s each without a graphics card
+JUDGED_PER_LOOK = 4         # 5 to 90 s each without a graphics card; what was begun is finished
+SHARES = {"mail": 2, "claude_code": 1, "links": 1, "memory": 1, "notes": 1}  # of the day's questions, while all have work
+EVENT_DAYS = 30
 TELL_AGAIN_DAYS = 7
 TOLD_AT_MOST = 3
 WORDING_TRIES = 3
-READING_TRIES = 3
 SPOKEN_LATELY = timedelta(days=2)  # one notice about a conversation is enough for so long
 KEPT_FREE = 6               # one in so many of the day's questions is kept for checking words and evidence
 # what the local model found in people's words, as opposed to what a source states by itself
 FOUND_KINDS = ("waiting_on_you", "promised", "waiting_on_them", "promised_to_you", "agent_waiting", "todo", "research", "conflict")
+LINKED_KINDS = tuple(k for k in FOUND_KINDS if k not in ("agent_waiting", "conflict"))
 PAGE_MATCHES = 12           # one local search by meaning each
 
 
 def _matter(key: str) -> str:
     """What a key is about: the conversation, for each of the duties in it."""
     return ":".join(key.split(":")[:2])
+
+
+def _hours(value: timedelta) -> float:
+    return round(value.total_seconds() / 3600, 1)
 
 
 def _iso(value: datetime) -> str:
@@ -74,7 +83,7 @@ class SignalService(Service):
     def __init__(self, app: Any):
         super().__init__(app)
         self._unsaid: dict[tuple[str, str], int] = {}
-        self._unread: dict[tuple[str, str], int] = {}
+        self._failures: dict[str, int] = {}
         self._mailbox: Mailbox | None = None
         self._looking = asyncio.Lock()
 
@@ -97,7 +106,16 @@ class SignalService(Service):
         """Bring the tables of an earlier version up to date. What was only derived is read again."""
         store = self.app.store
         columns = await store.columns("signals")
-        if "owner" in columns:
+        if "postponed_to" in columns:
+            return
+        for table, column, kind in (
+                ("signals", "postponed_to", "TEXT"), ("signals", "matched_at", "TEXT"), ("signal_verdicts", "source", "TEXT NOT NULL DEFAULT ''"),
+                ("signal_verdicts", "waited_s", "INTEGER"), ("signal_evidence", "linked", "INTEGER NOT NULL DEFAULT 1"),
+                ("signal_evidence", "how", "TEXT NOT NULL DEFAULT ''"), ("signal_evidence", "score", "REAL"), ("signal_evidence", "judged_at", "TEXT"),
+                ("signal_evidence", "closed", "INTEGER NOT NULL DEFAULT 0"), ("signal_evidence", "related", "INTEGER"), ("signal_evidence", "related_at", "TEXT")):
+            await store.ensure_column(table, column, kind)
+        if "owner" in columns:  # events seen before they were kept are compared again
+            await store.execute("DELETE FROM signal_verdicts WHERE key LIKE 'event:%'")
             return
         for column, kind in (("owner", "TEXT NOT NULL DEFAULT 'me'"), ("person", "TEXT NOT NULL DEFAULT ''"), ("address", "TEXT NOT NULL DEFAULT ''"),
                              ("quote", "TEXT NOT NULL DEFAULT ''"), ("since", "TEXT"), ("next_check", "TEXT"), ("done_when", "TEXT NOT NULL DEFAULT ''"),
@@ -131,7 +149,7 @@ class SignalService(Service):
             await self._store(found.signals, now)
             for key, (how, proof) in found.over.items():
                 await ledger.close(self.app, key, how, proof, now)
-            await self._understand(found, now)
+            await self._understand(found, set(failed), now)
             await self._upkeep(now)
             told = await self.tell_next(now) if self.app.config.proactivity.enabled else None
             return {"found": len(found.signals) + len(found.conversations) + len(found.notes), "unavailable": failed, "told": told}
@@ -141,6 +159,14 @@ class SignalService(Service):
         projects = self.app.worklog.projects()
         assistant = self.app.config.assistant
         today, me = self._now_local(now).date(), assistant.user_name or "the user"
+
+        waiting: dict[str, dict[str, str]] = defaultdict(dict)
+        for r in await self.app.store.fetchall("SELECT key, source, written FROM signal_waiting WHERE item IS NULL"):
+            waiting[r["source"]][r["key"]] = r["written"]
+
+        def back(source: str, days: int) -> int:
+            """How far to look so that nothing that still waits falls out of sight."""
+            return max([days, *((now - datetime.fromisoformat(at)).days + 1 for at in waiting[source].values())])
 
         def tell(kind: str, **fields: Any) -> str:
             return say(assistant.language, kind, **fields)
@@ -152,9 +178,9 @@ class SignalService(Service):
         if cfg.mail_account:
             if self._mailbox is None or (self._mailbox.config, self._mailbox.account) != (cfg.mail_config, cfg.mail_account):
                 self._mailbox = Mailbox(cfg.mail_config, cfg.mail_account)
-            jobs["mail"] = (readers.mail, (self._client(), self._mailbox, self.app.config.proactivity.followups.max_age_days, me))
+            jobs["mail"] = (readers.mail, (self._client(), self._mailbox, back("mail", self.app.config.proactivity.followups.max_age_days), me, set(waiting["mail"])))
         if work.claude_code_dir:
-            jobs["claude_code"] = (readers.coding, (projects, work.claude_code_dir, work.herdr, now, me, await self._open_keys("claude_code")))
+            jobs["claude_code"] = (readers.coding, (projects, work.claude_code_dir, work.herdr, now, me, await self._open_keys("claude_code"), back("claude_code", 5)))
         if work.joplin_db:
             jobs["joplin"] = (readers.joplin, (projects, work.joplin_db, work.joplin_notebooks, today, cfg.due_days))
         if work.odoo_database:
@@ -202,59 +228,65 @@ class SignalService(Service):
         """Count one question to the local model, unless today's number is used up. ``reading`` leaves some of them for
         checking notices, or a day full of mail would silence the ones it leads to."""
         most = self.cfg.judgements_per_day
-        used = await self.app.store.fetchone(
-            "SELECT n FROM signal_counts WHERE day = ? AND name = 'judged'", (self._now_local(now).date().isoformat(),))
-        if (used["n"] if used else 0) >= (most - most // KEPT_FREE if reading else most):
+        if await self._used("judged", now) >= (most - most // KEPT_FREE if reading else most):
             return False
         await self.count("judged", 1, now)
         return True
 
-    async def _understand(self, found: Found, now: datetime) -> None:
-        """Let the local model read what is new: conversations first, then what belongs to open duties, then notes."""
+    async def _understand(self, found: Found, failed: set[str], now: datetime) -> None:
+        """Let the local model work on what waits. What it doesn't get to waits for the next look, whatever its age."""
         if not self.cfg.judge_model:
             return
-        left, start = JUDGED_PER_LOOK, time.monotonic()
+        left, start, lane = JUDGED_PER_LOOK, time.monotonic(), ""
 
         async def allow() -> bool:
             nonlocal left
-            if left <= 0 or not await self._allowed(now, reading=True):
+            if not await self._allowed(now, reading=True):
                 return False
             left -= 1
+            used[lane] += 1
+            await self.count(f"asked:{lane}", 1, now)
             return True
 
         async with httpx.AsyncClient(trust_env=False) as client:
             try:
-                book = Ledger(self.app, LocalModel(client, self._ollama(), self.cfg.judge_model), allow, now)
+                book = Ledger(self.app, LocalModel(client, self._ollama(), self.cfg.judge_model), allow, now, self._failures)
             except Unavailable as exc:
                 log.warning("nothing was read by the local model: %s", exc)
                 return
             await book.settle_conflicts()
-            fresh = [c for c in found.conversations if self._unread.get((c.key, c.mark), 0) < READING_TRIES and not await book.seen(c.key, c.mark)]
-
-            async def read(c: Any) -> None:
+            await book.queue(found.conversations, found.notes, failed)
+            await book.remember(found.events + [
+                Event(f"line:{line.key(n.project)}", n.source, n.project, n.private, _iso(min(now, book.end_of(line.said))), line.text)
+                for n in found.notes for line in n.lines if (book.today - line.said).days <= readers.NEW_DAYS])
+            here = {c.key: c for c in found.conversations}
+            lanes: dict[str, Callable] = {
+                "mail": lambda: book.read_next("mail", here), "claude_code": lambda: book.read_next("claude_code", here),
+                "links": book.link, "memory": book.compare, "notes": book.pick_lines}
+            used = {name: await self._used(f"asked:{name}", now) for name in lanes}
+            while left > 0 and lanes:
+                lane = min(lanes, key=lambda name: used[name] / SHARES[name])
                 try:
-                    await book.conversation(c)
-                except NotJudged:
-                    self._unread[c.key, c.mark] = self._unread.get((c.key, c.mark), 0) + 1
-                    raise
-
-            jobs: list[Callable] = [lambda c=c: read(c) for c in sorted(fresh, key=lambda c: c.messages[-1].at, reverse=True)]
-            written = [Event(f"line:{line.key(n.project)}", n.source, n.project, n.private, _iso(min(now, book.end_of(line.said))), line.text)
-                       for n in found.notes for line in n.lines if (book.today - line.said).days <= readers.NEW_DAYS]
-            jobs.append(lambda: book.link(found.events + written))
-            jobs.append(book.compare)
-            # today's entries before older lines that only name a close day
-            jobs += [lambda n=n: book.notes(n) for n in sorted(found.notes, key=lambda n: max(line.said for line in n.lines), reverse=True)]
-            for job in jobs:
-                try:
-                    await job()
-                except OutOfTurns:
+                    if not await lanes[lane]():
+                        del lanes[lane]
+                except OutOfTurns:  # the others may still have work without a question
+                    del lanes[lane]
+                except ModelAway as exc:
+                    log.warning("the local model can't be reached: %s", exc)
+                    await self.count("judged", -1, now)
+                    await self.count(f"asked:{lane}", -1, now)
+                    await self.count("model_away", 1, now)
                     break
-                except (NotJudged, httpx.HTTPError) as exc:
+                except NotJudged as exc:
                     log.warning("the local model gave no usable answer: %s", exc)
                     await self.count("not_judged", 1, now)
+                    del lanes[lane]  # the same question at once gets the same answer
         if left < JUDGED_PER_LOOK:
             await self.count("ms:local_model", round(1000 * (time.monotonic() - start)), now)
+
+    async def _used(self, name: str, now: datetime) -> int:
+        row = await self.app.store.fetchone("SELECT n FROM signal_counts WHERE day = ? AND name = ?", (self._now_local(now).date().isoformat(), name))
+        return row["n"] if row else 0
 
     async def _pages(self, projects: Projects, tell: Callable, now: datetime) -> list[Signal]:
         """The user is reading about something they have a note on."""
@@ -306,7 +338,8 @@ class SignalService(Service):
         await store.execute("DELETE FROM signals WHERE kind = 'seen_before' AND last_seen < ? AND told_at IS NULL", (_iso(now - timedelta(days=1)),))
         await store.execute("DELETE FROM signals WHERE closed_at < ? OR (done_when = 'source' AND last_seen < ?)", (old_day, old_day))
         await store.execute("DELETE FROM signal_evidence WHERE key NOT IN (SELECT key FROM signals)")
-        await store.execute("DELETE FROM signal_verdicts WHERE at < ?", (old_day,))
+        await store.execute(f"DELETE FROM signal_verdicts WHERE at < ? AND NOT ({ledger.WAITS_FOR_CHECK_IN}) AND NOT ({ledger.WAITS_TO_COMPARE})", (old_day,))
+        await store.execute("DELETE FROM signal_events WHERE at < ? AND checked_at IS NOT NULL", (_iso(now - timedelta(days=EVENT_DAYS)),))
         await store.execute("DELETE FROM resource_samples WHERE at < ?", (old_day,))
 
     # ------------------------------------------------------------------ telling
@@ -336,9 +369,13 @@ class SignalService(Service):
         today, ranked = self._now_local(now).date(), []
         for r in rows:
             stated = r["kind"] not in FOUND_KINDS
-            if r["key"] in unwanted or (stated and r["last_seen"] < _iso(now)):
+            put_off = bool(r["postponed_to"]) and r["postponed_to"] <= _iso(now)  # the user chose this moment
+            if (r["key"] in unwanted and not put_off) or (stated and r["last_seen"] < _iso(now)):
                 continue
-            if not stated and r["kind"] != "agent_waiting" and (times.get(r["key"], 0) >= TOLD_AT_MOST or _matter(r["key"]) in lately):
+            # what was done about it may be known already: look there first, unless its day is here
+            if self.cfg.judge_model and r["kind"] in LINKED_KINDS and r["matched_at"] is None and (r["due_at"] or "9") > (today + timedelta(days=1)).isoformat():
+                continue
+            if not stated and not put_off and r["kind"] != "agent_waiting" and (times.get(r["key"], 0) >= TOLD_AT_MOST or _matter(r["key"]) in lately):
                 continue
             value = self._worth(r, today) + LEARNED * max(-5, min(5, scores.get(f"signal_{r['kind']}", 0)))
             if value >= cfg.min_value and (r["private"] or not stated or r["value"] >= CERTAIN):
@@ -356,9 +393,41 @@ class SignalService(Service):
                 continue
             await pro.tell(key=r["key"], kind=f"signal_{r['kind']}", text=text, value=min(1.0, value), now=now, why=why,
                            source=PRIVATE_SOURCE if r["private"] else SHARED_SOURCE)
-            await store.execute("UPDATE signals SET told_mark = mark, told_at = ?, next_check = ? WHERE key = ?", (_iso(now), self._again(r, today), r["key"]))
+            await store.execute("UPDATE signals SET told_mark = mark, told_at = ?, next_check = ?, postponed_to = NULL WHERE key = ?", (_iso(now), self._again(r, today), r["key"]))
             return r["key"]
-        return None
+        return await self._ask_about_link(now)
+
+    async def _ask_about_link(self, now: datetime) -> str | None:
+        """When there is nothing else to say: were these two really one matter? The user's answers are the only measure of
+        that. First what ended a duty, then links and rejected pairs by turns."""
+        cfg, store, pro = self.cfg, self.app.store, self.app.proactivity
+        asked = await store.fetchone("SELECT COUNT(*) AS n FROM proactive_suggestions WHERE item_id LIKE 'link:%' AND created_at >= ?", (pro._local_midnight_iso(now),))
+        if not cfg.judge_model or asked["n"] >= cfg.link_checks_per_day:
+            return None
+        pair = await store.fetchone(
+            "SELECT e.*, s.text AS duty, s.quote, s.private AS duty_private, s.person, s.address AS theirs, v.address, v.mine FROM signal_evidence e JOIN signals s ON s.key = e.key"
+            " LEFT JOIN signal_events v ON v.ref = e.ref WHERE e.related IS NULL AND e.how != '' AND NOT EXISTS (SELECT 1 FROM"
+            " proactive_suggestions p WHERE p.item_id = 'link:' || e.key || '|' || e.ref) ORDER BY e.closed DESC, (SELECT COUNT(*) FROM"
+            " signal_evidence o WHERE o.related IS NOT NULL AND o.linked = e.linked), e.linked DESC, e.score DESC, e.judged_at DESC LIMIT 1")
+        key = f"link:{pair['key']}|{pair['ref']}" if pair else ""
+        if pair is None or self._unsaid.get((key, ""), 0) >= WORDING_TRIES:
+            return None
+        language, day = self.app.config.assistant.language, self._now_local(datetime.fromisoformat(pair["at"])).date()
+        letter = pair["source"] == "mail"
+        try:
+            # a mail is named by its day and person only: its words are somebody else's
+            task, *line = await self._in_words([pair["duty"]] if letter else [pair["duty"], pair["line"]], pair["quote"] if pair["duty_private"] else "", now)
+        except (NotJudged, Unavailable) as exc:
+            log.warning("a question about a link could not be put into words: %s", exc)
+            self._unsaid[key, ""] = self._unsaid.get((key, ""), 0) + 1
+            return None
+        event = say(language, "a_letter", person=pair["person"] if pair["person"] and pair["address"] == pair["theirs"] else pair["address"] or "?", day=day) if letter else say(
+            language, "a_record", source=pair["source"], day=day, line=line[0].rstrip(" ."))
+        text = say(language, "closed_by_link" if pair["closed"] else "linked" if pair["linked"] else "not_linked", task=task.rstrip(" ."), event=event)
+        await pro.tell(key=key, kind="link_check", text=text, value=cfg.min_value, now=now, why=say(language, "why_link"),
+                       source=PRIVATE_SOURCE if pair["private"] or pair["duty_private"] else SHARED_SOURCE)
+        await self.count("links_asked", 1, now)
+        return key
 
     @staticmethod
     def _worth(r: Any, today: date) -> float:
@@ -388,20 +457,20 @@ class SignalService(Service):
         if not self.cfg.judge_model and r["kind"] in ("due_task", "seen_before"):
             text = ""  # the user's own words: the rule's sentence is fine as it is
         if text:
-            said = await self._in_words(text, "" if own_note else r["quote"], now)
+            [said] = await self._in_words([text], "" if own_note else r["quote"], now)
             notice = say(language, f"{'note' if own_note else 'tell'}_{r['kind']}", task=said.rstrip(" ."), **about)
             if r["due_at"]:
                 notice += " " + say(language, "deadline", day=date.fromisoformat(r["due_at"]))
         else:
             notice = r["text"].split("\n")[0]
         step = await self.app.store.fetchone(
-            "SELECT stage, source FROM signal_evidence WHERE key = ? AND stage != 'none' ORDER BY at DESC LIMIT 1", (r["key"],))
+            f"SELECT stage, source FROM signal_evidence WHERE key = ? AND stage != 'none' AND {COUNTS} ORDER BY at DESC LIMIT 1", (r["key"],))
         if step:
             notice += " " + say(language, "step", stage=step["stage"], source=step["source"])
         return notice, say(language, "why", source=r["source"], day=self._now_local(datetime.fromisoformat(r["since"] or r["first_seen"])).date())
 
-    async def _in_words(self, text: str, source: str, now: datetime) -> str:
-        """``text`` in the user's language, checked: a local model must agree on the language, and it must not repeat
+    async def _in_words(self, texts: list[str], source: str, now: datetime) -> list[str]:
+        """``texts`` in the user's language, checked: a local model must agree on the language, and it must not repeat
         ``source``, the other person's own words."""
         url, language = self.cfg.translator_url, language_name(self.app.config.assistant.language)
         async with httpx.AsyncClient(trust_env=False) as client:
@@ -412,17 +481,17 @@ class SignalService(Service):
             async def fits() -> bool:
                 if not await self._allowed(now):
                     raise NotJudged("today's questions are used up")
-                return await model.in_language(text, language)
+                return await model.in_language("\n".join(texts), language)
 
             if not await fits():
                 if not url:
                     raise NotJudged(f"the wording isn't {language}")
-                text = await translate(client, self._here(url), text, language)
+                texts = [await translate(client, self._here(url), text, language) for text in texts]
                 if not await fits():
                     raise NotJudged(f"the translation isn't {language}")
-        if source and copies(text, source):
+        if source and any(copies(text, source) for text in texts):
             raise NotJudged("the wording repeats the source")
-        return text
+        return texts
 
     async def shared(self, limit: int = 8) -> list[dict]:
         """What is open and a model may see, most pressing first: whose duty it is, since when, until when, and how far
@@ -437,7 +506,7 @@ class SignalService(Service):
         out = []
         for r in sorted(rows, key=lambda r: (self._worth(r, today), r["since"] or r["first_seen"]), reverse=True)[:limit]:
             steps = await self.app.store.fetchall(
-                "SELECT stage, source, at FROM signal_evidence WHERE key = ? AND private = 0 ORDER BY at", (r["key"],))
+                f"SELECT stage, source, at FROM signal_evidence WHERE key = ? AND private = 0 AND {COUNTS} ORDER BY at", (r["key"],))
             out.append({k: v for k, v in {
                 "key": r["key"], "kind": r["kind"], "source": r["source"], "project": r["project"], "text": r["text"],
                 "who_acts": "the user" if r["owner"] == "me" else "somebody else", "since": (r["since"] or r["first_seen"])[:10],
@@ -449,7 +518,7 @@ class SignalService(Service):
     async def duties(self) -> list[dict]:
         """Everything open, private ones too: for the user's own window, never for a model."""
         rows = await self.app.store.fetchall(
-            "SELECT key, kind, source, project, person, text, private, owner, since, first_seen, last_seen, due_at, next_check, done_when, told_at"
+            "SELECT key, kind, source, project, person, text, private, owner, since, first_seen, last_seen, due_at, next_check, postponed_to, done_when, told_at"
             " FROM signals WHERE closed_at IS NULL ORDER BY COALESCE(due_at, next_check, '9999'), first_seen")
         return [dict(r) | {"private": bool(r["private"])} for r in rows]
 
@@ -460,24 +529,65 @@ class SignalService(Service):
         row = await self.app.store.fetchone("SELECT private FROM signals WHERE key = ?", (key,))
         if row is None or (only_shared and row["private"]):
             return False
-        return await ledger.close(self.app, key, how, "The user said so", datetime.now(UTC))
+        return await ledger.close(self.app, key, how, USER_SAID, datetime.now(UTC))
 
-    async def reopen_duty(self, key: str) -> bool:
-        """The user says it isn't over. Counted: something was closed by mistake."""
-        now = datetime.now(UTC)
-        done = await self.app.store.execute(
-            "UPDATE signals SET closed_at = NULL, closed_as = NULL, proof = NULL, next_check = ? WHERE key = ? AND closed_at IS NOT NULL",
-            (_iso(now + timedelta(days=1)), key))
-        if done.rowcount:
+    async def reopen_duty(self, key: str, *, now: datetime | None = None) -> bool:
+        """The user says it isn't over. Counted when it wasn't the user who closed it: that was a mistake."""
+        now, store = now or datetime.now(UTC), self.app.store
+        row = await store.fetchone("SELECT proof FROM signals WHERE key = ? AND closed_at IS NOT NULL", (key,))
+        if row is None:
+            return False
+        await store.execute("UPDATE signals SET closed_at = NULL, closed_as = NULL, proof = NULL, next_check = ? WHERE key = ?", (_iso(now + timedelta(days=1)), key))
+        await store.execute("UPDATE signal_evidence SET closed = 0 WHERE key = ?", (key,))
+        if row["proof"] != USER_SAID:
             await self.count("closed_by_mistake", 1, now)
-        return bool(done.rowcount)
+        return True
+
+    async def postpone_duty(self, key: str, days: int, *, now: datetime | None = None) -> date | None:
+        """The user wants to hear of it again in so many days. It stays open; its notice goes away."""
+        now = now or datetime.now(UTC)
+        if not 1 <= days <= 90:
+            raise ValueError("days must be between 1 and 90")
+        day = self._now_local(now).date() + timedelta(days=days)
+        at = _iso(datetime(day.year, day.month, day.day, tzinfo=resolve_tz(self.app.config.assistant.timezone)))
+        done = await self.app.store.execute("UPDATE signals SET postponed_to = ?, next_check = ? WHERE key = ? AND closed_at IS NULL", (at, at, key))
+        if not done.rowcount:
+            return None
+        await self.count("postponed", 1, now)
+        await self.app.proactivity.settle(key, now)
+        return day
+
+    async def about(self, notification_id: str) -> tuple[str, str]:
+        """What a notice is about: ``("duty", key)``, ``("link", "<duty>|<event>")`` or ``("", "")``."""
+        row = await self.app.store.fetchone(
+            "SELECT s.item_id, d.key FROM proactive_suggestions s LEFT JOIN signals d ON d.key = s.item_id"
+            " WHERE s.notification_id = ? AND s.source IN (?,?)", (notification_id, PRIVATE_SOURCE, SHARED_SOURCE))
+        if row is None:
+            return "", ""
+        if row["item_id"].startswith("link:"):
+            return "link", row["item_id"].removeprefix("link:")
+        return ("duty", row["key"]) if row["key"] else ("", "")
+
+    async def judge_link(self, key: str, ref: str, related: bool, *, now: datetime | None = None) -> bool | None:
+        """The user says whether a duty and an event are one matter. A wrong link is undone."""
+        return await ledger.judge_link(self.app, key, ref, related, now or datetime.now(UTC))
+
+    async def links(self, days: int = 30) -> list[dict]:
+        """Pairs that were decided on, newest first, private ones too: for the user's own window, never for a model."""
+        rows = await self.app.store.fetchall(
+            "SELECT e.key, e.ref, s.text AS duty, e.line AS event, e.source, e.at, e.stage, e.linked, e.how, e.score, e.closed, e.related,"
+            " e.judged_at, MAX(e.private, s.private) AS private FROM signal_evidence e JOIN signals s ON s.key = e.key"
+            " WHERE COALESCE(e.judged_at, e.at) >= ? ORDER BY COALESCE(e.judged_at, e.at) DESC", (_iso(datetime.now(UTC) - timedelta(days=days)),))
+        return [dict(r) | {k: bool(r[k]) for k in ("linked", "closed", "private")} | {"related": None if r["related"] is None else bool(r["related"])} for r in rows]
 
     async def note_lines(self, now: datetime) -> dict[str, dict]:
         """Lines of shareable notes that wait to be sorted by the check-in."""
         return await Ledger(self.app, None, None, now).candidates() if self.cfg.enabled else {}
 
     async def sort_notes(self, shown: dict[str, dict], answers: Any, now: datetime) -> None:
-        await Ledger(self.app, None, None, now).keep(shown, answers)
+        """``answers``: what the check-in's model said about the lines; anything but a list means it said nothing."""
+        book = Ledger(self.app, None, None, now)
+        await (book.keep(shown, answers) if isinstance(answers, list) else book.not_sorted(shown))
 
     async def unproven(self, claims: list[tuple[str, str]]) -> str:
         """The first claim its passage doesn't prove, by the local model's word; "" when all hold or none is set up."""
@@ -543,7 +653,11 @@ class SignalService(Service):
             "unread_sources": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("unread:")},
             "pages_compared": counts.get("pages", 0),
             "judged_locally": {k: counts.get(k, 0) for k in (
-                "judged", "needs_user", "waits_for_others", "needs_nobody", "notes_read", "note_lines_kept", "note_lines_dropped", "not_judged", "not_worded")},
+                "judged", "needs_user", "waits_for_others", "needs_nobody", "notes_read", "note_lines_kept", "note_lines_dropped", "note_lines_not_sorted", "not_judged", "model_away", "not_worded")},
+            "asked_for": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("asked:")},
+            "waiting": await self._waiting(now), "delays": await self._delays(since),
+            "withdrawn": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("withdrawn:")},
+            "links": await self._link_numbers(since),
             "duties": await self._duty_numbers(counts, now),
             "learned": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("learned:")},
             "relations": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("relation:")},
@@ -567,9 +681,49 @@ class SignalService(Service):
             "overdue": sum(bool(r["due_at"]) and r["due_at"] < today for r in rows),
             "not_seen_lately": sum(r["last_seen"] < stale for r in rows),  # still open: nothing proves they are over
             "closed": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("closed:")},
-            "closed_by_mistake": counts.get("closed_by_mistake", 0),
-            "events_linked": counts.get("linked", 0), "events_not_linked": counts.get("not_linked", 0),
+            "closed_by_mistake": counts.get("closed_by_mistake", 0), "postponed": counts.get("postponed", 0),
         }
+
+    async def _waiting(self, now: datetime) -> dict[str, dict]:
+        """What isn't done yet, by kind of work: how many, how long the oldest has waited, and how many keep failing."""
+        out = {}
+        for name, table, since, where, stuck in (
+                ("", "signal_waiting", "since", "1", f"tries >= {ledger.TRIES}"),
+                ("links:", "signal_events", "first_seen", "checked_at IS NULL", "0"),
+                ("late duties", "signals", "first_seen", f"closed_at IS NULL AND matched_at IS NULL AND {ledger.CAN_BE_LINKED}", "0"),
+                ("memory", "signal_verdicts", "at", ledger.WAITS_TO_COMPARE, "0"),
+                ("check-in", "signal_verdicts", "at", ledger.WAITS_FOR_CHECK_IN, "0")):
+            group = "source" if name.endswith(":") or not name else "''"
+            for r in await self.app.store.fetchall(
+                    f"SELECT {group} AS source, COUNT(*) AS n, MIN({since}) AS oldest, SUM({stuck}) AS stuck FROM {table} WHERE {where} GROUP BY 1"):
+                if r["n"]:
+                    out[name + r["source"]] = {"count": r["n"], "oldest_hours": _hours(now - datetime.fromisoformat(r["oldest"])), "failing": r["stuck"]}
+        return out
+
+    async def _delays(self, since: str) -> dict[str, dict]:
+        """How long things waited until they were done, by kind of work."""
+        out = {}
+        for sql in (
+                "SELECT source, waited_s AS s FROM signal_verdicts WHERE waited_s IS NOT NULL AND at >= ?",
+                "SELECT 'links:' || source AS source, (julianday(checked_at) - julianday(first_seen)) * 86400 AS s FROM signal_events WHERE checked_at >= ?",
+                "SELECT 'check-in' AS source, (julianday(at) - julianday(json_extract(said, '$.since'))) * 86400 AS s FROM signal_verdicts"
+                " WHERE key LIKE 'line:%' AND json_extract(said, '$.since') IS NOT NULL AND json_extract(said, '$.state') != 'candidate' AND at >= ?"):
+            for r in await self.app.store.fetchall(
+                    f"SELECT source, COUNT(*) AS n, AVG(s) AS mean, MAX(s) AS longest FROM ({sql}) GROUP BY source", (since,)):
+                out[r["source"]] = {"done": r["n"], "mean_hours": round(r["mean"] / 3600, 1), "longest_hours": round(r["longest"] / 3600, 1)}
+        return out
+
+    async def _link_numbers(self, since: str) -> dict[str, dict]:
+        """How often a link was right, by how it was found. Only the user's answers count; without any there is no share."""
+        out = {}
+        for r in await self.app.store.fetchall(
+                "SELECT how, SUM(linked) AS linked, SUM(linked AND closed) AS closed, SUM(linked AND related = 1) AS confirmed, SUM(linked AND related = 0) AS wrong,"
+                " SUM(NOT linked) AS rejected, SUM(NOT linked AND related = 0) AS rightly_rejected, SUM(NOT linked AND related = 1) AS missed"
+                " FROM signal_evidence WHERE judged_at >= ? GROUP BY how", (since,)):
+            n = {k: r[k] or 0 for k in ("linked", "closed", "confirmed", "wrong", "rejected", "rightly_rejected", "missed")}
+            answered = n["confirmed"] + n["wrong"]
+            out[r["how"]] = n | {"right_share": round(n["confirmed"] / answered, 2) if answered else None}
+        return out
 
 
 def _processes() -> tuple[tuple[float, float], tuple[float | None, float | None]]:
