@@ -5,54 +5,64 @@ from __future__ import annotations
 from datetime import date
 from typing import Any
 
-# Fields hold names, numbers and days. ``line`` and ``subject`` hold text and are allowed only after ``judge`` rewrote or
-# translated it, or in what only a model reads (see ``Signal.text``).
+# Fields hold names, numbers and days. ``line`` is text a source gives as it stands. ``task`` is other people's matter and
+# comes only rewritten and translated. ``tell_*`` is about a person, ``note_*`` about the user's own notes.
 _EN = {
-    "waiting_on_you": "{person} wrote {days} days ago",
-    "waiting_on_them": "{person} hasn't answered your question for {days} days",
-    "due_note": "{day}, {project}: {line}",
     "due_task": "Due {day}, {project}: {line}",
-    "agent_waiting": "Claude has been waiting {hours} hours for an answer in {project}: {line}",
     "unfinished": "{project} has {count} changed files that were never committed, untouched for {days} days. Commit them or throw them away",
     "review": "Your review is wanted in {project}: {line}",
     "assigned": "Assigned to you in {project}: {line}",
     "seen_before": "About the page you are reading: you have a note on it in {project} ({day}): {line}",
-    "tell_waiting_on_you": "{person}: {action}",
-    "tell_waiting_on_them": "{person} hasn't answered you for {days} days. Send a reminder if you still need it. Subject: {subject}",
-    "tell_due": "{project}: {action}",
-    "tell_agent_waiting": "{project}, Claude is waiting for you: {action}",
-    "tell_review": "{project}: your review is wanted. Subject: {subject}",
-    "tell_assigned": "{project}: this is assigned to you: {subject}",
-    "deadline": "By {day}.",
-    "also": "In the same project: {line}",
-    "why": "{summary} Source: {source}. A model on this computer judged it; nothing left the computer.",
+    "tell_waiting_on_you": "{person} is waiting for you: {task}.",
+    "tell_promised": "You promised {person} this and I see no sign that it is done: {task}.",
+    "tell_waiting_on_them": "{person} hasn't answered you for {days} days. Send a reminder if you still need it: {task}.",
+    "tell_promised_to_you": "{person} promised you this and it hasn't come yet: {task}. You may want to ask.",
+    "tell_agent_waiting": "{project}, Claude is waiting for your answer: {task}.",
+    "tell_due_task": "This task in {project} is due: {task}.",
+    "tell_seen_before": "You have a note in {project} on what you are reading: {task}.",
+    "tell_review": "{project}: your review is wanted. Subject: {task}.",
+    "tell_assigned": "{project}: this is assigned to you: {task}.",
+    "note_promised": "{project}: you noted a promise that is still open: {task}.",
+    "note_waiting_on_them": "{project}: you are still waiting for this. Ask if you still need it: {task}.",
+    "note_todo": "{project}: this is still to be done: {task}.",
+    "note_research": "{project}: you were still looking into this: {task}.",
+    "note_conflict": "Two of your notes contradict each other: {task}.",
+    "deadline": "The day is {day}.",
+    "step": "On record so far: {stage} ({source}). Nothing shows that it is finished.",
+    "why": "Said on {day}. Source: {source}. A model on this computer read it; nothing left the computer.",
     "title": "Suggestion",
 }
 _TR = {
-    "waiting_on_you": "{person} {days} gün önce yazdı",
-    "waiting_on_them": "{person} {days} gündür soruna cevap vermedi",
-    "due_note": "{day}, {project}: {line}",
     "due_task": "Son gün {day}, {project}: {line}",
-    "agent_waiting": "Claude {project} projesinde {hours} saattir cevap bekliyor: {line}",
     "unfinished": "{project} projesinde {count} dosyadaki değişiklik {days} gündür kaydedilmeden duruyor. Commit et ya da vazgeç",
     "review": "{project} deposunda senden inceleme bekleniyor: {line}",
     "assigned": "{project} deposunda sana atanmış: {line}",
     "seen_before": "Şu an okuduğun sayfanın konusunda {project} projesinde notun var ({day}): {line}",
-    "tell_waiting_on_you": "{person}: {action}",
-    "tell_waiting_on_them": "{person} {days} gündür sana cevap vermedi. Hâlâ gerekiyorsa hatırlat. Konu: {subject}",
-    "tell_due": "{project}: {action}",
-    "tell_agent_waiting": "{project} projesinde Claude seni bekliyor: {action}",
-    "tell_review": "{project}: senden inceleme bekleniyor. Konu: {subject}",
-    "tell_assigned": "{project}: bu iş sana atanmış: {subject}",
-    "deadline": "Son gün {day}.",
-    "also": "Aynı projede: {line}",
-    "why": "{summary} Kaynak: {source}. Bu bilgisayardaki model değerlendirdi, dışarıya bir şey gönderilmedi.",
+    "tell_waiting_on_you": "{person} senden bunu bekliyor: {task}.",
+    "tell_promised": "{person} ile yazışmanda bunun için söz verdin, yapıldığına dair bir kayıt görmüyorum: {task}.",
+    "tell_waiting_on_them": "{person} {days} gündür sana cevap vermedi. Hâlâ gerekiyorsa hatırlat. Beklediğin şey: {task}.",
+    "tell_promised_to_you": "{person} sana bunun için söz verdi ama henüz gelmedi: {task}. Sormak isteyebilirsin.",
+    "tell_agent_waiting": "{project} projesinde Claude senden cevap bekliyor: {task}.",
+    "tell_due_task": "{project} projesindeki bu görevin günü geldi: {task}.",
+    "tell_seen_before": "Şu an okuduğun konuda {project} projesinde bir notun var: {task}.",
+    "tell_review": "{project}: senden inceleme bekleniyor. Konu: {task}.",
+    "tell_assigned": "{project}: bu iş sana atanmış: {task}.",
+    "note_promised": "{project}: not ettiğin bir söz hâlâ açık: {task}.",
+    "note_waiting_on_them": "{project}: bunu hâlâ bekliyorsun, gerekiyorsa sor: {task}.",
+    "note_todo": "{project}: bu iş hâlâ yapılacaklarda: {task}.",
+    "note_research": "{project}: bunu hâlâ araştırıyordun: {task}.",
+    "note_conflict": "İki notun birbiriyle çelişiyor: {task}.",
+    "deadline": "Tarihi {day}.",
+    "step": "Şimdiye kadar görünen: {stage} ({source}). Bittiğini gösteren bir kayıt yok.",
+    "why": "{day} günü söylendi. Kaynak: {source}. Bu bilgisayardaki model okudu, dışarıya bir şey gönderilmedi.",
     "title": "Öneri",
 }
 _DAYS = ("Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar")
 _MONTHS = ("Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık")
 _SOURCES = {"mail": "posta", "journal": "proje günlüğü", "odoo": "Odoo görevleri", "claude_code": "Claude Code",
-            "git": "Git", "github": "GitHub", "browser": "tarayıcı"}
+            "git": "Git", "github": "GitHub", "browser": "tarayıcı", "joplin": "Joplin", "memory": "hafıza"}
+_STAGES = {"planned": "planlandı", "built": "yapıldı", "tested": "denendi", "committed": "commit edildi", "live": "canlıya alındı",
+           "told": "karşı tarafa yazıldı"}
 
 
 def say(language: str, kind: str, **fields: Any) -> str:
@@ -63,6 +73,8 @@ def say(language: str, kind: str, **fields: Any) -> str:
                             else f"{value:%A} {value.day} {value:%B}")
     if turkish and "source" in fields:
         fields["source"] = _SOURCES.get(fields["source"], fields["source"])
+    if turkish and "stage" in fields:
+        fields["stage"] = _STAGES.get(fields["stage"], fields["stage"])
     return (_TR if turkish else _EN)[kind].format(**fields)
 
 

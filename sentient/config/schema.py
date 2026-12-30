@@ -1467,7 +1467,7 @@ class WorkLogConfig(BaseModel):
     secret_files: list[str] = Field(
         default_factory=list,
         description="Your files with NAME=value lines of passwords and keys (* is allowed in the file name). Each value is "
-        "hidden wherever it turns up in your work.",
+        "hidden wherever it turns up in your work. If one can't be read, your work isn't shown at all.",
     )
     claude_code_dir: str = Field(
         "~/.claude/projects", description="Where Claude Code keeps its sessions. Empty: don't look at them.",
@@ -1514,13 +1514,14 @@ class SignalsConfig(BaseModel):
     mail_config: str = Field("~/.config/himalaya/config.toml", description="Himalaya's settings file, for the mail account.")
     mail_account: str = Field("", description="Name of the Himalaya account to watch (read only). Empty: don't look at mail.")
     judge_model: str = Field(
-        "", description="A small Ollama model on this computer that decides whether a mail, a dated note or an open question "
-        "really needs you, for example qwen3:4b-instruct. Empty: such things are not told, because a rule can't know.",
+        "", description="A small Ollama model on this computer that reads what is new in conversations and notes: what is "
+        "still open, for whom, and what is worth remembering, for example qwen3:4b-instruct. Empty: they are not read.",
     )
-    judgements_per_day: int = Field(60, ge=0, le=500, description="At most this many items are judged that way per day.")
+    judgements_per_day: int = Field(60, ge=0, le=500, description="At most this many questions to it per day, checks of its own wording included.")
     translator_url: str = Field(
         "", description="A translation model on this computer behind an OpenAI-style address, for example "
-        "http://127.0.0.1:8791. Small models judge well but write many languages badly. Empty: the judging model writes.",
+        "http://127.0.0.1:8791. Small models judge well but write many languages badly. Empty: only what already is in "
+        "your language is told.",
     )
     browser_histories: list[str] = Field(
         default_factory=list,

@@ -38,6 +38,23 @@ async def report(request: Request, days: int = 7):
     return await get_core(request).signals.report(max(1, min(90, days)))
 
 
+@router.get("/duties")
+async def duties(request: Request):
+    return await get_core(request).signals.duties()
+
+
+@router.post("/duties/{key}")
+async def answer_duty(request: Request, key: str, body: dict):
+    """The user's word: ``done``, ``dropped`` or ``open`` (it was closed by mistake)."""
+    signals, state = get_core(request).signals, str(body.get("state", ""))
+    if state not in ("done", "dropped", "open"):
+        raise HTTPException(400, "state must be done, dropped or open")
+    changed = await (signals.reopen_duty(key) if state == "open" else signals.close_duty(key, state))
+    if not changed:
+        raise HTTPException(404, "There is nothing to change under this key.")
+    return {"ok": True}
+
+
 @router.post("/poll-now")
 async def poll_now(request: Request):
     return await get_core(request).proactivity.poll_now()

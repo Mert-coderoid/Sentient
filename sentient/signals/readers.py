@@ -1,5 +1,8 @@
-"""Notice things that may need the user, with rules and without a model. Everything here runs on this computer and only
-reads. A reader raises :class:`Unavailable` when its source can't be read, so nothing is taken for solved by mistake."""
+"""Read what may matter to the user where it already lives. Everything here runs on this computer, only reads and decides
+nothing about meaning: what a conversation or a note says is for the local model (``judge``).
+
+A reader raises :class:`Unavailable` when its source can't be read. It names what is over only when the source itself
+says so: an entry that is merely missing is not finished work."""
 
 from __future__ import annotations
 
@@ -16,13 +19,15 @@ from collections.abc import Callable
 from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
-from email.utils import parseaddr, parsedate_to_datetime
+from email.utils import getaddresses, parseaddr, parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from sentient.folders.notes import heading_day
 from sentient.proactivity import followups
 from sentient.signals.dates import due_days
+from sentient.signals.judge import Message
 from sentient.worklog import readers as work
 from sentient.worklog.readers import Projects, Unavailable, _run, clean
 
@@ -31,6 +36,8 @@ HOUR, DAY = 3600, 86400
 
 @dataclass
 class Signal:
+    """Something a source states by itself, so no judgement is needed."""
+
     kind: str
     key: str
     source: str
@@ -40,11 +47,77 @@ class Signal:
     value: float
     mark: str = ""
     due_at: str | None = None
-    # What others wrote, and what it is. Only the local model reads it: it is never stored nor told as it stands.
-    item: str = ""
-    about: str = ""
-    fields: dict[str, Any] = field(default_factory=dict)  # names and numbers for the notice
-    dates: tuple[str, ...] = ()  # days the item names: a deadline must be one of them
+    fields: dict[str, Any] = field(default_factory=dict)  # names, numbers and other people's titles for the notice
+
+
+@dataclass
+class Conversation:
+    """Messages between the user and somebody, for the local model to read."""
+
+    key: str
+    source: str
+    project: str
+    private: bool
+    messages: list[Message]
+    person: str = ""
+    address: str = ""
+    turns: bool = False  # the other side is a program that only speaks when answered: a new message means it was
+
+    @property
+    def mark(self) -> str:
+        return _hash(*(f"{m.at}{m.who}" for m in self.messages[-1:]))
+
+
+@dataclass
+class Line:
+    text: str
+    said: date       # the day of the entry it stands in
+    due: date | None = None
+
+    def key(self, project: str) -> str:
+        return _hash(project, self.text)
+
+
+@dataclass
+class Note:
+    """Lines of the user's own notes."""
+
+    source: str
+    project: str
+    private: bool
+    path: str
+    lines: list[Line]
+
+
+@dataclass
+class Event:
+    """Something that was done: it may be about an open duty."""
+
+    ref: str
+    source: str
+    project: str
+    private: bool
+    at: str
+    text: str
+    stage: str = ""     # when the source itself proves it: a commit is committed, nothing more
+    address: str = ""   # the other side of a message
+    mine: bool = True   # done or written by the user
+
+
+@dataclass
+class Found:
+    signals: list[Signal] = field(default_factory=list)
+    conversations: list[Conversation] = field(default_factory=list)
+    notes: list[Note] = field(default_factory=list)
+    events: list[Event] = field(default_factory=list)
+    over: dict[str, tuple[str, str]] = field(default_factory=dict)  # key: (done | dropped | gone, what proves it)
+
+    def add(self, other: Found) -> None:
+        self.signals += other.signals
+        self.conversations += other.conversations
+        self.notes += other.notes
+        self.events += other.events
+        self.over |= other.over
 
 
 class Everything(Projects):
@@ -66,20 +139,19 @@ def nearness(day: date, today: date) -> float:
     return 0.9 if left <= 1 else 0.8 if left <= 3 else 0.7
 
 
-def _mark(day: date, today: date) -> str:
-    """Worth hearing twice: once ahead of time, and again on the day before."""
-    return f"{day}{' soon' if day <= today + timedelta(days=1) else ''}"
-
-
 # ---------------------------------------------------------------------------- mail
 _SKIP_FOLDERS = (b"\\Trash", b"\\Junk", b"\\Drafts")
 _HEADERS = ("FROM TO CC SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES LIST-UNSUBSCRIBE LIST-ID PRECEDENCE "
             "AUTO-SUBMITTED CONTENT-TYPE")
 
 
+READ_MESSAGES = 6    # newest messages of a conversation that are read
+FRESH_DAYS = 14      # a conversation that was silent for longer is not opened anew
+
+
 class Mailbox:
-    """The mail account Himalaya is set up with, opened read-only: looking never marks a mail as read. Headers stay in
-    memory; the text is fetched only for the few conversations that seem to wait."""
+    """The mail account Himalaya is set up with, opened read-only: looking never marks a mail as read. Headers and texts
+    stay in memory; texts are fetched only for people's recent conversations."""
 
     def __init__(self, config: str, account: str):
         self.config, self.account = config, account
@@ -120,8 +192,11 @@ class Mailbox:
                             self.headers[(name, validity, int(uid[1]))] = _headers(pair[1], me)
             self.headers = {k: v for k, v in self.headers.items() if k in alive}
             threads = _threads(self.headers)
+            fresh = (datetime.now(UTC) - timedelta(days=FRESH_DAYS)).isoformat()
             for t in threads:
-                self._text(box, t["messages"][-1])
+                if t["messages"][-1]["date"] >= fresh and _between_people(t, me):
+                    for m in t["messages"][-READ_MESSAGES:]:
+                        self._text(box, m)
         except (OSError, imaplib.IMAP4.error, IndexError, ValueError) as exc:
             raise Unavailable(f"The mailbox stopped answering ({type(exc).__name__}).") from None
         finally:
@@ -130,7 +205,7 @@ class Mailbox:
         return threads, me
 
     def _text(self, box: imaplib.IMAP4_SSL, m: dict) -> None:
-        if "body" in m or followups.is_bulk(m) or followups.is_noreply(m["sender_email"]):
+        if "body" in m:
             return
         folder, _, uid = m["place"]
         box.select(f'"{folder}"', readonly=True)
@@ -198,140 +273,220 @@ def _body(raw: bytes) -> str:
     return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(">"))[:8000]
 
 
-def mail(client: Callable[[str], str], box: Mailbox, cfg: Any, say: Any, now: datetime, today: date, due_within: int) -> list[Signal]:
-    """Conversations that may wait for the user: one signal each. Whether they really do is for the local model."""
-    threads, me = box.threads(cfg.max_age_days)
-    out = []
+def _between_people(thread: dict, me: str) -> bool:
+    """Nobody's newsletter, invitation or robot, and the user is one of those who write or are written to."""
+    messages = thread["messages"]
+    if any(followups.is_bulk(m) or followups.is_noreply(m["sender_email"]) or followups.is_calendar(m) for m in messages):
+        return False
+    if not any(m["from_me"] for m in messages) and me not in followups.addresses(messages[-1]["to"]):
+        return False
+    return any(not m["from_me"] or set(followups.addresses(m["to"])) - {me} for m in messages)
+
+
+def mail(client: Callable[[str], str], box: Mailbox, days: int, name: str) -> Found:
+    """Recent conversations with people. What is open in them is for the local model."""
+    threads, me = box.threads(days)
+    found = Found()
     for thread in threads:
-        last = thread["messages"][-1]
-        body = f"{last['subject']}\n{last.get('body') or ''}"
-        key = f"mail:{_hash(thread['thread_id'])}"
+        read = [m for m in thread["messages"][-READ_MESSAGES:] if (m.get("body") or "").strip()]
+        if not read or read[-1] is not thread["messages"][-1] or not _between_people(thread, me):
+            continue
+        other = next((m for m in reversed(thread["messages"]) if not m["from_me"]), None)
+        if other:
+            person, address = followups._name_of(other["from"], other["sender_email"])[1], other["sender_email"]
+        else:
+            address, person = next(((a, followups._name_of(f"{n} <{a}>", a)[1]) for n, a in getaddresses([read[-1]["to"]])
+                                    if a and a.lower() != me), ("", ""))
+        messages = [Message(name if m["from_me"] else followups._name_of(m["from"], m["sender_email"])[1], m["from_me"], m["date"],
+                            f"{m['subject']}\n{m['body'].strip()}" if i == 0 else m["body"].strip(), _receivers(m, me, name))
+                    for i, m in enumerate(read)]
         project = client(" ".join(f"{m['from']} {m['to']} {m['subject']}" for m in thread["messages"]))
-        candidate, _ = followups.classify("email_imap", thread, {me}, cfg, now)
-        if candidate is not None and candidate.kind == followups.WAITING_ON_THEM:
-            subject = clean(followups.clean_subject(last["subject"]) or "-", 90)
-            out.append(Signal(candidate.kind, key, "mail", project, say(candidate.kind, person=candidate.person_full, days=candidate.days),
-                              True, 0.72, mark=_hash(last["message_id"]), item=subject,
-                              fields={"person": candidate.person_full, "days": candidate.days}))
-            continue
-        personal = not (last["from_me"] or followups.is_bulk(last) or followups.is_noreply(last["sender_email"]))
-        days = [d for d, _ in due_days(body, today, due_within)] if personal and me in followups.addresses(last["to"]) else []
-        if candidate is None and not days:
-            continue
-        waited = max(0, (now - datetime.fromisoformat(last["date"])).days)
-        asked = bool(followups._ASK_RE.search(body))
-        value = 0.76 if not asked else 0.86 if waited >= 5 else 0.8
-        person = followups._name_of(last["from"], last["sender_email"])[1]
-        others = len(followups.addresses(last["to"])) + len(followups.addresses(last["cc"])) - 1
-        out.append(Signal(
-            followups.WAITING_ON_YOU, key, "mail", project, say(followups.WAITING_ON_YOU, person=person, days=waited), True,
-            max(value, nearness(min(days), today)) if days else value, mark=_hash(last["message_id"]),
-            item=f"Subject: {last['subject']}\n\n{(last.get('body') or '').strip()[:1800]}",
-            about=f"Email from {person} to {{me}}{f' and {others} others' if others > 0 else ''}, received {waited} days ago.",
-            fields={"person": person}, dates=tuple(d.isoformat() for d in days)))
-    return out
+        found.conversations.append(Conversation(f"mail:{_hash(thread['thread_id'])}", "mail", project, True, messages, person, address.lower()))
+        last = thread["messages"][-1]
+        found.events.append(Event(f"mail:{_hash(thread['thread_id'])}:{_hash(last['message_id'])}", "mail", project, True, last["date"],
+                                  f"{last['subject']}\n{last['body'].strip()[:1500]}", "told", address.lower(), last["from_me"]))
+    return found
+
+
+def _receivers(m: dict, me: str, name: str) -> str:
+    names = [name if a.lower() == me else followups._name_of(f"{n} <{a}>", a)[1] for n, a in getaddresses([m["to"]]) if a]
+    return ", ".join(names[:3]) + (f" and {len(names) - 3} others" if len(names) > 3 else "")
 
 
 # ---------------------------------------------------------------------------- journals, tasks, sessions, repositories
-def journals(projects: Projects, say: Any, today: date, within: int, max_age_days: int = 120) -> list[Signal]:
-    """Days that a project's ``journal.md`` says something is due."""
-    out = []
+_NEW_ITEM = re.compile(r"\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s*)?")
+NEW_DAYS = 2          # entries this recent are read for what they decide or promise
+MIN_LINE, MAX_LINE = 25, 500
+
+
+def note_lines(text: str, today: date, within: int, changed: date | None = None) -> list[Line]:
+    """The lines of a note that are new or name a close day: list items and paragraphs under a dated heading, without
+    code and tables. ``changed``: the day for lines without a dated heading."""
+    out: list[Line] = []
+    parts: list[str] = []
+    said, code = changed, False
+
+    def close() -> None:
+        line = clean(" ".join(parts), MAX_LINE)
+        parts.clear()
+        if len(line) < MIN_LINE:
+            return
+        due = next((d for d, _ in due_days(line, today, within)), None)
+        if due or (said and today - timedelta(days=NEW_DAYS) <= said <= today):
+            out.append(Line(line, min(said or today, today), due))
+
+    for raw in text.splitlines():
+        if raw.lstrip().startswith(("```", "~~~")):
+            close()
+            code = not code
+        elif code or raw.lstrip().startswith(("|", ">", "<")):
+            close()
+        elif raw.startswith("#"):
+            close()
+            day = heading_day(raw)
+            said = date.fromisoformat(day) if day else said if raw.startswith("###") else changed
+        elif not raw.strip():
+            close()
+        else:
+            if item := _NEW_ITEM.match(raw):
+                close()
+                raw = raw[item.end():]
+            parts.append(raw.strip())
+    close()
+    return out
+
+
+def journals(projects: Projects, today: date, within: int, max_age_days: int = 120) -> Found:
+    """New lines of every project's ``journal.md``, and older ones with a day that comes close."""
+    found = Found()
     for root in projects.roots:
-        for path in root.glob("*/journal.md"):
+        for path in sorted(root.glob("*/journal.md")):
             try:
-                if time.time() - path.stat().st_mtime > max_age_days * DAY:
+                age = time.time() - path.stat().st_mtime
+                if age > max_age_days * DAY or age < 300:  # someone may still be writing it
                     continue
                 text = path.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
             project = projects.of(path)
-            for day, line in due_days(text, today, within):
-                out.append(Signal("due", f"journal-due:{_hash(project, day, line)}", "journal", project,
-                                  say("due_note", project=project, day=day, line=clean(line, 220)),
-                                  not projects.is_shared(project) or projects.mentions_private(line), nearness(day, today),
-                                  mark=_mark(day, today), due_at=day.isoformat(), item=clean(line, 600), dates=(day.isoformat(),),
-                                  about=f"A line from {{me}}'s own notes on the project {project}."))
-    return out
+            lines = note_lines(text, today, within)
+            if lines:
+                private = not projects.is_shared(project) or projects.mentions_private(*(line.text for line in lines))
+                found.notes.append(Note("journal", project, private, str(path), lines))
+    return found
 
 
-def odoo_due(projects: Projects, database: str, allowed: list[str], say: Any, today: date, within: int) -> list[Signal]:
+def joplin(projects: Projects, db: str, notebooks: list[str], today: date, within: int) -> Found:
+    """Lines of the notes the user changed lately, in the notebooks a model may read."""
+    found = Found()
+    since = datetime.combine(today - timedelta(days=NEW_DAYS), datetime.min.time(), UTC)
+    for title, body, notebook, at in work.joplin_notes(db, since):
+        if notebook.lower() not in {n.lower() for n in notebooks}:
+            continue
+        lines = note_lines(body, today, within, datetime.fromtimestamp(at / 1000, UTC).date())
+        if lines:
+            found.notes.append(Note("joplin", notebook, projects.mentions_private(title, body), clean(title, 160), lines))
+    return found
+
+
+def odoo_due(projects: Projects, database: str, allowed: list[str], say: Any, now: datetime, today: date, within: int) -> Found:
+    found = Found()
     everything = Everything([], [], [])
-    tasks, _ = work.odoo_tasks(everything, database, None, datetime.now(UTC), within, 50)
-    out = []
+    tasks, _ = work.odoo_tasks(everything, database, None, now - timedelta(days=FRESH_DAYS), within, 500)
     for t in tasks:
-        if not t["due"] or t["state"].startswith("1_"):
+        key = f"task-due:{_hash(t['project'], t['task'])}"
+        if t["state"].startswith("1_"):
+            found.over[key] = ("dropped" if "cancel" in t["state"] else "done", f"Odoo: {t['stage'] or t['state']}, {t['changed'][:10]}")
+            continue
+        if not t["due"] or date.fromisoformat(t["due"]) > today + timedelta(days=within):
             continue
         day = date.fromisoformat(t["due"])
         private = t["project"].lower() not in {a.lower() for a in allowed} or projects.mentions_private(t["task"], t["text"])
-        out.append(Signal("due_task", f"task-due:{_hash(t['project'], t['task'])}", "odoo", t["project"],
-                          say("due_task", project=t["project"], day=day, line=t["task"]), private,
-                          # long overdue is a stale entry more often than a forgotten duty
-                          nearness(max(day, today), today) if day >= today - timedelta(days=14) else 0.5,
-                          mark=_mark(day, today), due_at=t["due"]))
-    return out
+        found.signals.append(Signal(
+            "due_task", key, "odoo", t["project"], say("due_task", project=t["project"], day=day, line=t["task"]), private,
+            # long overdue is a stale entry more often than a forgotten duty
+            nearness(max(day, today), today) if day >= today - timedelta(days=14) else 0.5, mark=t["due"], due_at=t["due"],
+            fields={"subject": clean(t["task"], 200)}))
+    return found
 
 
-def waiting_agents(projects: Projects, folder: str, herdr: bool, say: Any, now: datetime) -> list[Signal]:
-    """Coding sessions that end with a question the user hasn't answered, and agents that are blocked."""
+def coding(projects: Projects, folder: str, herdr: bool, now: datetime, name: str, known: set[str]) -> Found:
+    """What coding sessions ended with: a question of the assistant may wait for the user, and its report may be about
+    an open duty. ``known``: the sessions that waited at the last look. One the user closed no longer asks."""
     everything = Everything([str(r) for r in projects.roots], [], [])
     sessions, _ = work.sessions(everything, folder, now - timedelta(days=5), 200)
     try:
         states = {a["session"]: a["state"] for a in work.agents(everything)[0]} if herdr else {}
     except Unavailable:
         states = {}
-    out = []
+    found = Found()
+    if states:
+        found.over = dict.fromkeys(known - {f"session:{s}" for s in states}, ("gone", "Herdr"))
     for s in sessions:
-        hours = (now - datetime.fromisoformat(s["at"])).total_seconds() / HOUR
-        blocked = states.get(s["session"]) == "blocked"
-        asked = s["last_speaker"] == "claude" and "?" in s["claude_said"][-220:]
-        if not (asked or blocked) or hours < (0.5 if blocked else 3):
+        key = f"session:{s['session']}"
+        private = not projects.is_shared(s["project"]) or projects.mentions_private(s["user_said"], s["claude_said"])
+        if s["last_speaker"] != "claude":
+            found.over[key] = ("done", f"{name}, {s['at'][:10]}")
             continue
-        # a session that is still open in Herdr is work in hand; a closed one was often simply dropped
-        value = 0.85 if blocked else 0.75 if s["session"] in states else 0.55
-        out.append(Signal("agent_waiting", f"session:{s['session']}", "claude_code", s["project"],
-                          say("agent_waiting", project=s["project"], hours=int(hours), line=s["claude_said"][-200:]),
-                          not projects.is_shared(s["project"]) or projects.mentions_private(s["user_said"], s["claude_said"]),
-                          value, mark=s["at"], item=s["claude_said"],
-                          about=f"The last message of a coding assistant to {{me}} in the project {s['project']}."))
-    return out
+        hours = (now - datetime.fromisoformat(s["at"])).total_seconds() / HOUR
+        if hours < (0.5 if states.get(s["session"]) == "blocked" else 3):
+            continue
+        found.events.append(Event(f"{key}:{s['at']}", "claude_code", s["project"], private, s["at"], s["claude_said"]))
+        # a session that isn't open any more was often simply dropped
+        if s["session"] in states or not states:
+            found.conversations.append(Conversation(key, "claude_code", s["project"], private, [
+                Message(name, True, s["at"], s["user_said"]), Message("Claude", False, s["at"], s["claude_said"])], "Claude", turns=True))
+    return found
 
 
-def unfinished(projects: Projects, say: Any, now: datetime) -> list[Signal]:
-    """Repositories with changes that were left uncommitted for days."""
-    out = []
+def repositories(projects: Projects, say: Any, now: datetime) -> Found:
+    """The user's commits of the last days, and changes that were left uncommitted for days."""
+    found = Found()
+    everything = Everything([str(r) for r in projects.roots], [], [])
+    commits, _, _ = work.commits(everything, now - timedelta(days=NEW_DAYS), 100)
+    for c in commits:
+        private = not projects.is_shared(c["project"]) or projects.mentions_private(c["subject"])
+        found.events.append(Event(f"commit:{c['commit']}", "git", c["project"], private, c["at"], c["subject"], "committed"))
     for project, folder in projects.repositories():
         try:
             listed = _run(["git", "-C", str(folder), "status", "--porcelain", "-z", "--untracked-files=no"], 10)
         except Unavailable:
             continue
-        times = []
+        key, times = f"dirty:{_hash(folder)}", []
         for entry in listed.split("\0"):
             path = folder / entry[3:]
             if len(entry) > 3 and path.is_file():
                 times.append(path.stat().st_mtime)
         if not times:
+            if not listed.strip("\0"):
+                found.over[key] = ("done", f"Git: {folder.name}")
             continue
         days = int((now.timestamp() - max(times)) // DAY)
         if 2 <= days <= 21:
-            out.append(Signal("unfinished", f"dirty:{_hash(folder)}", "git", project,
-                              say("unfinished", project=folder.name, count=len(times), days=days),
-                              not projects.is_shared(project) or projects.mentions_private(folder.name),
-                              0.7 if len(times) >= 3 else 0.6, mark=str(int(max(times)))))
-    return out
+            found.signals.append(Signal(
+                "unfinished", key, "git", project, say("unfinished", project=folder.name, count=len(times), days=days),
+                not projects.is_shared(project) or projects.mentions_private(folder.name),
+                0.7 if len(times) >= 3 else 0.6, mark=str(int(max(times)))))
+    return found
 
 
-def github(projects: Projects, say: Any) -> list[Signal]:
-    """Reviews somebody asked the user for and issues given to them, through the ``gh`` program's own sign-in."""
-    out = []
+def github(projects: Projects, say: Any, known: set[str]) -> Found:
+    """Reviews somebody asked the user for and issues given to them, through the ``gh`` program's own sign-in. ``known``:
+    the open ones of the last look: over when a complete answer no longer has them."""
+    found, complete = Found(), True
     for kind, query in (("review", "review-requested:@me is:open is:pr"), ("assigned", "assignee:@me is:open")):
-        found = json.loads(_run(["gh", "api", "-X", "GET", "search/issues", "-f", f"q={query}", "-f", "per_page=20"], 20))
-        for i in found.get("items") or []:
+        answer = json.loads(_run(["gh", "api", "-X", "GET", "search/issues", "-f", f"q={query}", "-f", "per_page=50"], 20))
+        items = answer.get("items") or []
+        complete = complete and answer.get("incomplete_results") is False and answer.get("total_count") == len(items)
+        for i in items:
             repo = i["repository_url"].split("/repos/")[-1]
-            out.append(Signal(kind, f"github:{_hash(i['html_url'])}", "github", repo,
-                              say(kind, project=repo, line=clean(i["title"], 140)),
-                              projects.mentions_private(repo, i["title"]), 0.8 if kind == "review" else 0.7, mark=i["updated_at"],
-                              item=clean(i["title"], 200)))
-    return out
+            found.signals.append(Signal(
+                kind, f"github:{_hash(i['html_url'])}", "github", repo, say(kind, project=repo, line=clean(i["title"], 140)),
+                projects.mentions_private(repo, i["title"]), 0.8 if kind == "review" else 0.7, mark=i["updated_at"],
+                fields={"subject": clean(i["title"], 200)}))
+    if complete:
+        found.over = dict.fromkeys(known - {s.key for s in found.signals}, ("gone", "GitHub"))
+    return found
 
 
 # ---------------------------------------------------------------------------- what the user looks at right now
