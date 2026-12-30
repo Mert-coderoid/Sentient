@@ -1428,6 +1428,38 @@ class FoldersConfig(BaseModel):
     )
 
 
+class WorkLogConfig(BaseModel):
+    """Your recent work on this computer (owner: worklog): read when you ask or at a check-in, never copied."""
+
+    enabled: bool = Field(
+        False, description="Let the assistant see your recent Git commits, Claude Code sessions, coding agents in Herdr "
+        "and dated journal entries, for the projects listed below.",
+    )
+    roots: list[str] = Field(
+        default_factory=list, description="Folders that hold your projects, with one folder for each project.",
+    )
+    shared_projects: list[str] = Field(
+        default_factory=list,
+        description="Names of the project folders the assistant may read about (site-* covers every name that starts "
+        "that way). Of all others it only learns how many entries were kept back.",
+    )
+    private_words: list[str] = Field(
+        default_factory=list,
+        description="An entry with one of these words is kept back too, for example the names of your customers.",
+    )
+    claude_code_dir: str = Field(
+        "~/.claude/projects", description="Where Claude Code keeps its sessions. Empty: don't look at them.",
+    )
+    herdr: bool = Field(True, description="Ask Herdr which coding agents are open and whether one waits for you.")
+    max_items: int = Field(12, ge=1, le=50, description="Most entries of each kind at once.")
+    max_chars: int = Field(
+        15000, ge=2000, le=100000, description="Most characters of recent work at once. The oldest entries go first.",
+    )
+    max_hours: int = Field(
+        72, ge=1, le=336, description="How far back a check-in looks at most when the last one was long ago.",
+    )
+
+
 class SentientConfig(BaseModel):
     """Root configuration, persisted at ``~/.sentient/config.yaml``."""
 
@@ -1454,4 +1486,5 @@ class SentientConfig(BaseModel):
     dreaming: DreamingConfig = Field(default_factory=DreamingConfig)
     backups: BackupsConfig = Field(default_factory=BackupsConfig)
     folders: FoldersConfig = Field(default_factory=FoldersConfig)
+    worklog: WorkLogConfig = Field(default_factory=WorkLogConfig)
     ui: UIConfig = Field(default_factory=UIConfig)

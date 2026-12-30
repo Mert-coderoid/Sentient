@@ -1647,6 +1647,27 @@ class ProactiveEngine(Service):
                     upcoming.append(ev)
         return upcoming
 
+    async def _recent_work(self, now: datetime) -> tuple[dict | None, set[str]]:
+        """The user's work since the last check that reached the model, without what that check saw already, and the
+        marks of all of it. None when there is nothing new: a source that can't be read is no reason to call a model."""
+        cfg = self.app.config.worklog
+        if not cfg.enabled:
+            return None, set()
+        raw = await self.app.store.get_meta("proactivity.check_last_at")
+        since = datetime.fromisoformat(raw) if raw else now - timedelta(hours=24)
+        try:
+            work = await self.app.worklog.recent(max(since, now - timedelta(hours=cfg.max_hours)))
+        except Exception:
+            log.exception("the recent work could not be read")
+            return None, set()
+        kinds = ("commits", "sessions", "notes")
+        marks = {_mark(entry) for kind in kinds for entry in work[kind]}
+        before = await self._seen_marks()
+        for kind in kinds:
+            work[kind] = [entry for entry in work[kind] if _mark(entry) not in before]
+        # an open agent alone is no news: its last answer is among the sessions
+        return (work if any(work[kind] for kind in kinds) else None), marks
+
     async def heartbeat(
         self, now: datetime | None = None, *, role: str = "fast", only_new: bool = False
     ) -> dict | None:
@@ -1668,9 +1689,10 @@ class ProactiveEngine(Service):
                     {"fact": f["content"], "expires_at": f["expires_at"]}
                     for f in await self.app.memory.expiring_soon(timedelta(days=1))
                 ][:8]
-        if not (upcoming or attention or expiring):
+        work, work_marks = await self._recent_work(now)
+        if not (upcoming or attention or expiring or work):
             return None
-        seen = {_mark(entry) for entry in [*upcoming, *attention, *expiring]}
+        seen = {_mark(entry) for entry in [*upcoming, *attention, *expiring]} | work_marks
         if only_new and seen <= await self._seen_marks():
             return None
         recent_desc = await self._recent_descriptions(now)
@@ -1688,11 +1710,13 @@ class ProactiveEngine(Service):
         about = await self._user_model_context(f"What matters to the user this {part_of_day(now.astimezone(resolve_tz(self.app.config.assistant.timezone)))}: {focus}")
         if about:
             situation["about_the_user"] = about
+        if work:
+            situation["recent_work"] = work
         try:
             text = await self.app.llm.complete_text(
                 role,
                 [
-                    {"role": "system", "content": prompts.HEARTBEAT_SYSTEM},
+                    {"role": "system", "content": prompts.HEARTBEAT_SYSTEM + (prompts.RECENT_WORK_NOTE if work else "")},
                     {"role": "user", "content": json.dumps(situation, default=str, ensure_ascii=False)},
                 ],
             )
@@ -1700,6 +1724,7 @@ class ProactiveEngine(Service):
             log.warning("heartbeat failed: %s", exc)
             return None
         await self.app.store.set_meta("proactivity.check_seen", json.dumps(sorted(seen)))
+        await self.app.store.set_meta("proactivity.check_last_at", _iso(now))
         text = (text or "").strip()
         if not text or text.strip("`\"' .").upper().startswith("NO_REPLY") or (len(text) < 40 and "NO_REPLY" in text.upper()):
             return None

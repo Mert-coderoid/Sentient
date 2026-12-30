@@ -73,6 +73,7 @@ from sentient.tasks import TaskService
 from sentient.terminal import TerminalService
 from sentient.tools.registry import ToolRegistry
 from sentient.voice import VoiceService
+from sentient.worklog import WorkLogService
 
 log = logging.getLogger(__name__)
 
@@ -148,6 +149,7 @@ class SentientApp:
         self.dreaming = DreamingService(self)
         self.backups = BackupService(self)
         self.folders = FolderService(self)  # folders and Obsidian vaults as searchable notes (#176)
+        self.worklog = WorkLogService(self)  # commits, coding sessions and dated notes, read when asked
         self.memory_imports = MemoryImports(self)  # memory from ChatGPT, Claude and OpenClaw exports (#156)
         self.incognito = IncognitoSweeper(self)  # incognito chats are deleted when closed (#154)
         self.timeline = Timeline(self)  # what Sentient did and will do, read from the other packages' tables (#147)
@@ -165,7 +167,7 @@ class SentientApp:
         return [
             self.notifications, self.integrations, self.snapshots, self.subagents, self.sandbox, self.terminal, self.browser, self.nodes,
             self.tasks, self.reminders, self.proactivity, self.evolution, self.user_model, self.dreaming, self.voice, self.channels,
-            self.backups, self.folders,
+            self.backups, self.folders, self.worklog,
             self.incognito,
         ]
 
@@ -212,6 +214,7 @@ class SentientApp:
             self.memory.episodic.config = self.config
         self.approvals.config = self.config.tools.approvals
         self.registry.set_hidden("subagents", not self.config.subagents.enabled)
+        self.registry.set_hidden("worklog", not self.config.worklog.enabled)
         self.bus.publish("config.updated", {"sections": list(self.config.model_dump().keys())})
         if moved:
             self._note_claude_code(moved)
