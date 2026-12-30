@@ -5,10 +5,22 @@ memory, the task scheduler and every tool plugin. Every UI, channel adapter
 or device (including future wearables) is a client of that gateway.
 """
 
+import locale
 import os
+import sys
 
 __version__ = "3.0.0b2"
 
 # LiteLLM otherwise downloads its model price list from GitHub at runtime: use the copy it ships with, so Sentient
 # makes no network call the user didn't ask for (docs/PRIVACY.md). Set before anything imports litellm.
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+
+# Python before 3.13 compares SQL keywords with the C library's tolower(), and in a Turkish or Azeri locale "I" is not
+# the capital of "i": INSERT then reports no changed rows and opens no transaction, so new items looked already seen.
+if sys.version_info < (3, 13) and (locale.setlocale(locale.LC_CTYPE) or "").lower().startswith(("tr", "az")):
+    for _name in ("C.UTF-8", "en_US.UTF-8", "C"):
+        try:
+            locale.setlocale(locale.LC_CTYPE, _name)
+            break
+        except locale.Error:
+            continue
