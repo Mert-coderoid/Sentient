@@ -58,29 +58,32 @@ _MAIL = re.compile(
 _known: tuple[str, ...] = ()
 
 
+class Unavailable(Exception):
+    """The source could not be read. The message is a plain sentence."""
+
+
 def learn_secrets(patterns: list[str]) -> int:
     """Remember the values in the user's own secret files (NAME=value lines), so ``clean`` hides each one wherever it is
-    written. They stay in memory. Returns how many there are."""
+    written. They stay in memory. Returns how many there are. Raises :class:`Unavailable` when a file that was named
+    can't be read: without its values nothing may be shown, because nobody would notice what got through."""
     global _known
     found = set()
     for pattern in patterns:
         path = Path(pattern).expanduser()
-        for file in path.parent.glob(path.name):
-            try:
-                lines = file.read_text(encoding="utf-8", errors="replace").splitlines()
-            except OSError:
-                continue
-            for line in lines:
-                m = _SECRET_NAME.match(line.strip())
-                value = m[2].strip().strip("'\"") if m else ""
-                if len(value) >= 6:
-                    found.add(value)
+        try:
+            files = [f for f in path.parent.iterdir() if fnmatch.fnmatchcase(f.name, path.name)]
+            texts = [f.read_text(encoding="utf-8", errors="replace") for f in files]
+        except OSError as exc:
+            raise Unavailable(f"The files with your passwords couldn't be read ({type(exc).__name__}), so nothing is shown.") from None
+        if not files:
+            raise Unavailable("The files with your passwords aren't where the settings say, so nothing is shown.")
+        for line in "\n".join(texts).splitlines():
+            m = _SECRET_NAME.match(line.strip())
+            value = m[2].strip().strip("'\"") if m else ""
+            if len(value) >= 6:
+                found.add(value)
     _known = tuple(sorted(found, key=len, reverse=True))
     return len(_known)
-
-
-class Unavailable(Exception):
-    """The source could not be read. The message is a plain sentence."""
 
 
 def hide(text: str) -> str:
@@ -271,21 +274,25 @@ def agents(projects: Projects) -> tuple[list[dict], int]:
     return items, held
 
 
-def joplin(projects: Projects, db: str, notebooks: list[str], since: datetime, limit: int) -> tuple[list[dict], int]:
-    """Joplin notes the user changed since then, newest first: ``(items, held back)``."""
+def joplin_notes(db: str, since: datetime) -> list[tuple[str, str, str, int]]:
+    """``(title, text, notebook, changed in ms)`` of the notes changed since then, newest first."""
     path = Path(db).expanduser()
-    allowed = {n.lower() for n in notebooks}
     try:
         with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)) as con:
-            rows = con.execute(
-                "SELECT n.title, n.body, n.user_updated_time, COALESCE(f.title, '') FROM notes n LEFT JOIN folders f "
+            return con.execute(
+                "SELECT n.title, n.body, COALESCE(f.title, ''), n.user_updated_time FROM notes n LEFT JOIN folders f "
                 "ON f.id = n.parent_id WHERE n.user_updated_time >= ? AND n.deleted_time = 0 AND n.encryption_applied = 0 "
                 "ORDER BY n.user_updated_time DESC", (int(since.timestamp() * 1000),),
             ).fetchall()
     except sqlite3.Error as exc:
         raise Unavailable(f"Joplin's notes couldn't be read ({type(exc).__name__}).") from None
+
+
+def joplin(projects: Projects, db: str, notebooks: list[str], since: datetime, limit: int) -> tuple[list[dict], int]:
+    """Joplin notes the user changed since then, newest first: ``(items, held back)``."""
+    allowed = {n.lower() for n in notebooks}
     items, held = [], 0
-    for title, body, at, notebook in rows:
+    for title, body, notebook, at in joplin_notes(db, since):
         if notebook.lower() not in allowed or projects.mentions_private(title, body):
             held += 1
             continue

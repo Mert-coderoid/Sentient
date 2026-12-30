@@ -1,1 +1,1 @@
-Your recent work now hides more before a model sees it: sign-in and password pairs, values from your own secret files (`worklog.secret_files`) and mails copied into notes. The note tools hide the same things in the notes of your projects.
+Your recent work now hides more before a model sees it: sign-in and password pairs, values from your own secret files (`worklog.secret_files`) and mails copied into notes. The note tools hide the same things in the notes of your projects. When one of those files can't be read, nothing is shown at all.

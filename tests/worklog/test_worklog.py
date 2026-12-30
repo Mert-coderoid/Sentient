@@ -405,6 +405,15 @@ def test_secrets_are_hidden(text, tmp_path):
         readers.learn_secrets([])
 
 
+def test_a_secret_file_that_cannot_be_read_stops_everything(tmp_path):
+    (tmp_path / "shop.env").write_text("SHOP_PASSWORD=Zz9-stored-value\n")
+    folder = tmp_path / "folder.env"
+    folder.mkdir()  # reading it fails, whoever runs the test
+    for pattern in ("*.env", "gone.env", "gone/*.env"):
+        with pytest.raises(readers.Unavailable):
+            readers.learn_secrets([str(tmp_path / pattern)])
+
+
 def test_a_mail_inside_a_note_stays_out():
     draft = "Here is the draft:\nHallo Ann,\ndie Rechnung ist falsch.\nViele Grüße\nBob\nShall I change it?"
     out = readers.clean(draft, 500)
