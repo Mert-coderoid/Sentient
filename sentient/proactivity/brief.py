@@ -621,7 +621,7 @@ class DailyBrief:
         ]
         items = self._waiting_tasks(tasks, "waiting")
         rows = await self.app.store.fetchall(
-            "SELECT notification_id, payload FROM proactive_suggestions WHERE status = 'pending'"
+            "SELECT notification_id, payload FROM proactive_suggestions WHERE status = 'pending' AND source != 'local'"
             " ORDER BY created_at DESC LIMIT 10"
         )
         for r in rows:

@@ -1494,6 +1494,34 @@ class WorkLogConfig(BaseModel):
     )
 
 
+class SignalsConfig(BaseModel):
+    """Things rules on this computer notice, without a model (owner: signals)."""
+
+    enabled: bool = Field(
+        False, description="Watch your mail, project journals, tasks, coding sessions, repositories, GitHub and browser with "
+        "local rules. Mail, browser and private projects are never shown to a model: these rules tell you themselves.",
+    )
+    interval_minutes: int = Field(20, ge=5, le=240, description="How often the rules look.")
+    mail_config: str = Field("~/.config/himalaya/config.toml", description="Himalaya's settings file, for the mail account.")
+    mail_account: str = Field("", description="Name of the Himalaya account to watch (read only). Empty: don't look at mail.")
+    mail_model: str = Field(
+        "", description="A small Ollama model on this computer that checks whether a mail really needs your answer, for "
+        "example qwen3:4b-instruct. Mail is never sent anywhere else. Empty: the rules decide alone.",
+    )
+    mail_model_calls_per_day: int = Field(40, ge=0, le=500, description="At most this many mails are checked that way per day.")
+    browser_histories: list[str] = Field(
+        default_factory=list,
+        description="History files of Chromium browsers (a * covers every profile). Page titles are compared with your "
+        "notes on this computer. Empty: don't look.",
+    )
+    page_similarity: float = Field(0.65, ge=0.0, le=1.0, description="How closely a note must match a page you are reading.")
+    github: bool = Field(False, description="Ask GitHub for reviews and issues that wait for you, through the gh program.")
+    due_days: int = Field(7, ge=1, le=60, description="Notice dates this many days ahead.")
+    min_value: float = Field(0.75, ge=0.0, le=1.0, description="How useful a signal must be to be told, from 0 to 1.")
+    notices_per_day: int = Field(5, ge=0, le=50, description="At most this many signals are told per day.")
+    gap_minutes: int = Field(60, ge=0, le=720, description="At least this long between two of them.")
+
+
 class SentientConfig(BaseModel):
     """Root configuration, persisted at ``~/.sentient/config.yaml``."""
 
@@ -1522,4 +1550,5 @@ class SentientConfig(BaseModel):
     folders: FoldersConfig = Field(default_factory=FoldersConfig)
     worklog: WorkLogConfig = Field(default_factory=WorkLogConfig)
     ntfy: NtfyConfig = Field(default_factory=NtfyConfig)
+    signals: SignalsConfig = Field(default_factory=SignalsConfig)
     ui: UIConfig = Field(default_factory=UIConfig)

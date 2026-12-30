@@ -41,10 +41,13 @@ _NOREPLY_RE = re.compile(
     re.IGNORECASE,
 )
 _AUTO_SUBJECTS = ("automatic reply", "auto reply", "auto-reply", "autoreply", "out of office", "delivery status",
-                  "undeliverable", "read:", "accepted:", "declined:")
+                  "undeliverable", "read:", "accepted:", "declined:", "automatische antwort", "abwesen", "otomatik yanıt",
+                  "gelesen:", "zugesagt:", "abgelehnt:", "kabul edildi:", "reddedildi:")
 _ASK_RE = re.compile(
     r"\?|\b(could you|can you|would you|will you|please|let me know|lmk|any update|any news|get back to me|"
-    r"send me|waiting for|waiting to hear|hear back|looking forward to hearing)\b",
+    r"send me|waiting for|waiting to hear|hear back|looking forward to hearing"
+    r"|bitte|könn(?:en|ten|t) (?:sie|ihr|du)|kannst du|würden sie|rückmeldung|gib(?:t)? (?:mir )?bescheid|warte(?:n)? auf"
+    r"|lütfen|rica ed\w+|haber ver\w*|bekliyor\w*|gönderir misin\w*|yapar mısın\w*|cevap\w* bekl\w+)\b",
     re.IGNORECASE,
 )
 _PLACEHOLDER_RE = re.compile(

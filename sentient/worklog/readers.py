@@ -82,6 +82,11 @@ class Projects:
     def mentions_private(self, *texts: str) -> bool:
         return self._private is not None and any(self._private.search(t or "") for t in texts)
 
+    def private_word(self, text: str) -> str:
+        """The first private word in ``text``: which client a mail is about. For this computer only."""
+        found = self._private.search(text or "") if self._private is not None else None
+        return found[0].lower() if found else ""
+
     def repositories(self) -> Iterator[tuple[str, Path]]:
         for root in self.roots:
             if not root.is_dir():
@@ -258,9 +263,10 @@ ORDER BY t.write_date DESC"""
 
 
 def odoo_tasks(
-    projects: Projects, database: str, allowed: list[str], since: datetime, due_days: int, limit: int
+    projects: Projects, database: str, allowed: list[str] | None, since: datetime, due_days: int, limit: int
 ) -> tuple[list[dict], int]:
-    """Tasks of the user's own Odoo that changed since then or are due soon: ``(items, held back)``."""
+    """Tasks of the user's own Odoo that changed since then or are due soon: ``(items, held back)``.
+    ``allowed`` None: every project, for rules on this computer."""
 
     def name(value: object) -> str:  # translated fields are a dict of languages
         return str(next(iter(value.values()), "")) if isinstance(value, dict) else str(value or "")
@@ -269,11 +275,11 @@ def odoo_tasks(
     out = _run(["psql", "-X", "-d", database, "-v", "ON_ERROR_STOP=1", "-Atc",
                 _TASKS.format(since=int(since.timestamp()), due=int(due.timestamp()))],
                GIT_TIMEOUT_S, PGOPTIONS="-c default_transaction_read_only=on")
-    shared = {a.lower() for a in allowed}
+    shared = {a.lower() for a in allowed or []}
     items, held = [], 0
     for t in map(json.loads, out.splitlines()):
         project, text = name(t["project"]), re.sub(r"<[^>]+>", " ", t["text"])
-        if project.lower() not in shared or projects.mentions_private(name(t["name"]), text):
+        if (allowed is not None and project.lower() not in shared) or projects.mentions_private(name(t["name"]), text):
             held += 1
             continue
         items.append({"project": project, "changed": _iso(t["at"]), "task": clean(name(t["name"]), 160), "stage": name(t["stage"]),

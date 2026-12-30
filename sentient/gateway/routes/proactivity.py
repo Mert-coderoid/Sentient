@@ -33,6 +33,11 @@ async def status(request: Request):
     return await get_core(request).proactivity.status()
 
 
+@router.get("/report")
+async def report(request: Request, days: int = 7):
+    return await get_core(request).signals.report(max(1, min(90, days)))
+
+
 @router.post("/poll-now")
 async def poll_now(request: Request):
     return await get_core(request).proactivity.poll_now()

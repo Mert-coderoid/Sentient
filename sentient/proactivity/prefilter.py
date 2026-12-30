@@ -17,7 +17,8 @@ from typing import Any
 
 log = logging.getLogger(__name__)
 
-_FLUFF = ["thanks", "thank you", "got it", "ok", "okay", "received", "sounds good"]
+_FLUFF = ["thanks", "thank you", "got it", "ok", "okay", "received", "sounds good",
+          "danke", "alles klar", "passt", "teşekkür", "tamam", "tamamdır"]
 _GMAIL_KEYWORDS = [
     "unsubscribe", "promotional", "newsletter", "sale", "discount", "special offer",
     "limited time", "no-reply", "noreply", "order confirmation", "shipping update",

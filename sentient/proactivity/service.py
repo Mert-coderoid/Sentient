@@ -40,6 +40,7 @@ import hashlib
 import inspect
 import json
 import logging
+import math
 import re
 import sqlite3
 from datetime import UTC, datetime, time, timedelta
@@ -75,7 +76,7 @@ log = logging.getLogger(__name__)
 SOURCE_EVENTS = {"gmail": "new_email", "gcalendar": "new_event", "email_imap": "new_email"}
 EMAIL_SOURCES = {"gmail", "email_imap"}
 PUSH_ORIGINS = {"feed", "webhook"}
-SOURCE_LABELS = {"gmail": "Gmail", "gcalendar": "Calendar", "email_imap": "Email", "heartbeat": "Check-in", "webhook": "Webhook"}
+SOURCE_LABELS = {"gmail": "Gmail", "gcalendar": "Calendar", "email_imap": "Email", "heartbeat": "Check-in", "webhook": "Webhook", "signals": "Your work"}
 DEFAULT_TYPE = "custom_proactive_action"
 LIVE_SEARCH_MAX_CHARS = 4000  # longest look-up summary handed to the reasoner
 CONTEXT_EXCLUDED_PLUGINS = {"memory", "skills", "files", "core", BriefPlugin.id}
@@ -87,6 +88,11 @@ HELD_MAX_DAYS = 7                 # a suggestion no brief showed in this long is
 REPEAT_DAYS = 14                  # a suggestion passed on this recently makes the next one like it wait
 BRIEF_RUN_MAX = timedelta(hours=1)  # a brief still running after this long is stuck
 SOON = timedelta(hours=12)        # a change to something this near is told now, also when it is already tomorrow
+SAME_MEANING = 0.8                # cosine from which two suggestions say the same
+MIN_QUOTE = 12
+# parts of a check-in that are Sentient's own words, not something it knows
+_NOT_EVIDENCE = {"user", "suggestions_already_made_last_24h", "user_preferences"}
+URGENT_SIGNAL = 0.8               # a signal this useful may start a check between the set times
 DISMISSED_ENOUGH = 3              # versions of one thing dismissed until the next is treated like anything else
 CHANGE_TYPE = "calendar_change"
 COMEBACK_TYPE = "dismissed_item_changed"
@@ -120,6 +126,42 @@ RATINGS = {"useful": 1, "useless": -1, "wrong": -1, "known": 0, "later": 0}
 
 def _mark(entry: dict) -> str:
     return hashlib.sha256(json.dumps(entry, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def _cosine(a: list[float], b: list[float]) -> float:
+    size = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(x * x for x in b))
+    return sum(x * y for x, y in zip(a, b, strict=True)) / size if size else 0.0
+
+
+def judge(answer: dict, facts: str) -> tuple[float, str]:
+    """``(worth, objection)`` of a check-in's suggestion. The model says how useful, new and certain it is; the quotes
+    it rests on are looked up in what it was given, so it can't rest on something invented."""
+
+    def part(name: str) -> float:
+        try:
+            return max(0.0, min(1.0, float(answer.get(name))))
+        except (TypeError, ValueError):
+            return 0.0
+
+    def plain(text: Any) -> str:
+        return " ".join(re.findall(r"\w+", str(text).lower()))
+
+    benefit, novelty, certainty = part("benefit"), part("novelty"), part("certainty")
+    worth = round(0.5 * benefit + 0.25 * novelty + 0.25 * certainty, 3)
+    quotes = answer.get("evidence") if isinstance(answer.get("evidence"), list) else []
+    known = f" {plain(facts)} "
+    if not any(len(q) >= MIN_QUOTE and f" {q} " in known for q in map(plain, quotes)):
+        return worth, "Nothing Sentient knows supports it"
+    if benefit < 0.5:
+        return worth, "Hearing it would change little"
+    if novelty < 0.4:
+        return worth, "You most likely know this already"
+    return worth, ""
+
+
+def _signal_mark(signal: dict) -> str:
+    """The same until something new happens: its text also counts the hours."""
+    return _mark({k: signal.get(k) for k in ("kind", "source", "project", "mark")})
 
 
 def _iso(dt: datetime) -> str:
@@ -265,11 +307,13 @@ class ProactiveEngine(Service):
         return True
 
     async def _urgent_check_due(self, now: datetime) -> bool:
-        """A task failed that no check has seen yet, and today's urgent checks are not used up."""
+        """A task failed, or local rules found something pressing, that no check has seen yet, and today's urgent checks
+        are not used up."""
         if not (self.cfg.check_times and self.cfg.urgent_checks_per_day) or self._quiet(now):
             return False
-        failed = {_mark(t) for t in await self._tasks_needing_attention() if t["status"] == "error"}
-        if not failed - await self._seen_marks():
+        urgent = {_mark(t) for t in await self._tasks_needing_attention() if t["status"] == "error"}
+        urgent |= {_signal_mark(s) for s in await self.app.signals.shared() if s["value"] >= URGENT_SIGNAL}
+        if not urgent - await self._seen_marks():
             return False
         day = now.astimezone(resolve_tz(self.app.config.assistant.timezone)).date().isoformat()
         used = json.loads(await self.app.store.get_meta("proactivity.urgent_checks") or "{}")
@@ -654,7 +698,8 @@ class ProactiveEngine(Service):
         return str(out).strip()[:1500] if isinstance(out, str) and out.strip() else None
 
     async def _recent_descriptions(self, now: datetime, *, statuses: tuple[str, ...] | None = None, limit: int = 10) -> list[str]:
-        sql = f"SELECT description FROM proactive_suggestions WHERE created_at >= ? AND status NOT IN ({','.join('?' * len(UNSEEN_STATUSES))})"
+        # a "local" one was written from what no model may see
+        sql = f"SELECT description FROM proactive_suggestions WHERE source != 'local' AND created_at >= ? AND status NOT IN ({','.join('?' * len(UNSEEN_STATUSES))})"
         params: list[Any] = [_iso(now - timedelta(hours=24)), *UNSEEN_STATUSES]
         if statuses:
             sql += f" AND status IN ({','.join('?' * len(statuses))})"
@@ -858,8 +903,9 @@ class ProactiveEngine(Service):
 
     async def handle_reasoner_result(
         self, result: dict, *, source: str, event_type: str, item: dict, context: dict | None = None,
-        now: datetime | None = None, stype: str | None = None, came_back: bool = False,
+        now: datetime | None = None, stype: str | None = None, came_back: bool = False, objection: str = "",
     ) -> dict | None:
+        """``objection``: why code turns the suggestion down. It is stored with that reason and not told."""
         now = now or datetime.now(UTC)
         if not isinstance(result, dict) or not result.get("actionable"):
             return None
@@ -869,13 +915,15 @@ class ProactiveEngine(Service):
         repeats = await self._repeats_open(description, source, item, now)
         # one kept for the brief hasn't been seen yet, and a newer message may not be able to wait: it takes over
         same = timing.fingerprint(item, source_kind(source))
-        if any(r["status"] != "held" or r["fingerprint"] == same or source == "heartbeat" for r in repeats):
+        if not objection and any(r["status"] != "held" or r["fingerprint"] == same or source == "heartbeat" for r in repeats):
             log.info("suggestion %r duplicates one still open", description)
             return None
         try:
             confidence = max(0.0, min(1.0, float(result.get("confidence_score") or 0.0)))
         except (TypeError, ValueError):
             confidence = 0.0
+        if objection and stype is None:
+            stype = DEFAULT_TYPE  # naming its kind would cost a model call
         stype = stype or await self.standardize_type(str(result.get("suggestion_type_description") or description))
         score = (await self.preference_scores()).get(stype, 0)
         threshold = self.threshold_for(score)
@@ -907,7 +955,30 @@ class ProactiveEngine(Service):
             "universal_search_results": (context or {}).get("universal_search_results"),
             "trigger_event": {"event_type": source, "event": event_type, "summary": source_event["summary"], "url": item.get("url")},
         }
-        return await self._deliver(payload, pruned, threshold=threshold, now=now, item=item, takes_over=repeats)
+        return await self._deliver(
+            payload, pruned, threshold=threshold, now=now, item=item, takes_over=repeats,
+            decided=timing.Decision(timing.QUIET, objection) if objection else None,
+        )
+
+    async def tell(
+        self, *, key: str, kind: str, text: str, value: float, why: str, source: str, now: datetime,
+    ) -> dict | None:
+        """Tell the user something local rules noticed, as written. No model is asked, not even about the timing."""
+        suggestion = {
+            "suggestion_type": kind, "description": text, "action_details": {"action_type": kind}, "reasoning": why,
+            "confidence": round(value, 3),
+            "source_event": {"source": source, "event_type": kind, "summary": "", "item_id": key},
+        }
+        return await self._deliver(
+            {"suggestion": suggestion, "status": "pending", "task_id": None}, {}, threshold=0.0, now=now,
+            decided=timing.Decision(timing.NOW, "A rule on this computer found it worth telling"),
+        )
+
+    async def settle(self, key: str, now: datetime) -> None:
+        """What a signal was about is over: its open suggestions go away."""
+        await self._replace(await self.app.store.fetchall(
+            "SELECT id, notification_id FROM proactive_suggestions WHERE item_id = ? AND source IN ('local', 'signals')"
+            " AND status IN ('pending', 'deferred', 'snoozed')", (key,)), now)
 
     def _quiet(self, now: datetime) -> bool:
         spec = self.cfg.quiet_hours
@@ -1069,17 +1140,19 @@ class ProactiveEngine(Service):
 
     async def _deliver(
         self, payload: dict, context: dict, *, threshold: float, now: datetime, item: dict | None = None,
-        takes_over: list[Any] | None = None,
+        takes_over: list[Any] | None = None, decided: timing.Decision | None = None,
     ) -> dict | None:
         """Decide when the suggestion is told and store that before anything is sent. None when it stays quiet.
-        ``takes_over``: kept ones that say the same and that this one replaces."""
+        ``takes_over``: kept ones that say the same and that this one replaces. ``decided``: the caller already knows."""
         s = payload["suggestion"]
         source, item = s["source_event"]["source"], item or {}
         # every check-in looks the same from outside: what it suggests is what makes it the same one
         about = {"summary": s["description"]} if source == "heartbeat" or not item else item
         fingerprint = timing.fingerprint(about, source_kind(source))
         facts = await self._facts(s, item, fingerprint, now)
-        if s["confidence"] < threshold:
+        if decided is not None:
+            decision = decided
+        elif s["confidence"] < threshold:
             decision = timing.Decision(timing.QUIET, "Sentient wasn't sure enough that it would help "
                                                      f"({s['confidence']:.0%} sure, it needs {threshold:.0%})")
         else:
@@ -1619,6 +1692,9 @@ class ProactiveEngine(Service):
         suggestion = payload["suggestion"]
         stype = suggestion.get("suggestion_type") or DEFAULT_TYPE
         task_id = None
+        if action == "approve" and (suggestion.get("source_event") or {}).get("source") == "local":
+            # a task would hand a model what the user keeps from it
+            raise SuggestionError(409, "This one only tells you something: Sentient can't work on it.")
         if action == "approve":
             tasks = self.app.tasks
             context = {
@@ -1783,9 +1859,14 @@ class ProactiveEngine(Service):
         (nudges are about now, so they are not held) and after ``heartbeat_daily_cap`` check-in suggestions.
         ``only_new``: also skipped when nothing in it changed since the last check that reached the model."""
         now = now or datetime.now(UTC)
+
+        async def count(result: str) -> None:
+            await self.app.signals.count(f"check:{result}", 1, now)
+
         if self._quiet(now):
             return None
         if await self.heartbeats_today(now) >= self.cfg.heartbeat_daily_cap:
+            await count("daily_number_reached")
             return None
         upcoming = await self._upcoming_events(now)
         attention = await self._tasks_needing_attention()
@@ -1797,10 +1878,13 @@ class ProactiveEngine(Service):
                     for f in await self.app.memory.expiring_soon(timedelta(days=1))
                 ][:8]
         work, work_marks = await self._recent_work(now)
-        if not (upcoming or attention or expiring or work):
+        signals = await self.app.signals.shared()
+        if not (upcoming or attention or expiring or work or signals):
+            await count("nothing_new")
             return None
-        seen = {_mark(entry) for entry in [*upcoming, *attention, *expiring]} | work_marks
+        seen = {_mark(entry) for entry in [*upcoming, *attention, *expiring]} | work_marks | {_signal_mark(s) for s in signals}
         if only_new and seen <= await self._seen_marks():
+            await count("nothing_new")
             return None
         recent_desc = await self._recent_descriptions(now)
         situation: dict[str, Any] = {
@@ -1819,11 +1903,19 @@ class ProactiveEngine(Service):
             situation["about_the_user"] = about
         if work:
             situation["recent_work"] = work
+        if signals:
+            situation["signals"] = [{k: v for k, v in s.items() if k not in ("mark", "value")} for s in signals]
         related = await self._related_memory(upcoming, work)
         if related:
             situation["related_memory"] = related
         system = prompts.HEARTBEAT_SYSTEM + (prompts.RECENT_WORK_NOTE if work or related else "")
-        system += prompts.HEARTBEAT_CONFIDENCE_NOTE.format(threshold=self.threshold_for(0))
+        if only_new:
+            facts = json.dumps({k: v for k, v in situation.items() if k not in _NOT_EVIDENCE}, default=str, ensure_ascii=False)
+            situation["earlier_answers"] = await self._answers(now)
+            system += prompts.CHECK_NOTE
+        else:
+            system += prompts.HEARTBEAT_CONFIDENCE_NOTE.format(threshold=self.threshold_for(0))
+        await count("asked")
         try:
             text = await self.app.llm.complete_text(
                 role,
@@ -1834,24 +1926,58 @@ class ProactiveEngine(Service):
             )
         except Exception as exc:
             log.warning("heartbeat failed: %s", exc)
+            await count("failed")
             return None
         await self.app.store.set_meta("proactivity.check_seen", json.dumps(sorted(seen)))
         await self.app.store.set_meta("proactivity.check_last_at", _iso(now))
         text = (text or "").strip()
         if not text or text.strip("`\"' .").upper().startswith("NO_REPLY") or (len(text) < 40 and "NO_REPLY" in text.upper()):
+            await count("stayed_quiet")
             return None
         try:
             parsed = parse_json_loose(text)
         except ValueError:
+            await count("unreadable_answer")
             return None
         if not isinstance(parsed, dict) or parsed.get("actionable") is False:
             return None
         parsed.setdefault("actionable", True)
         desc = " ".join(str(parsed.get("suggestion_description") or "").split())
-        if not desc or any(similar(desc, d) for d in recent_desc):
+        if not desc or (not only_new and any(similar(desc, d) for d in recent_desc)):
             return None
+        objection = ""
+        if only_new:
+            parsed["confidence_score"], objection = judge(parsed, facts)
+            objection = objection or await self._said_before(desc, now)
         return await self.handle_reasoner_result(
             parsed, source="heartbeat", event_type="heartbeat",
             item={"id": f"heartbeat:{now.strftime('%Y%m%d%H%M')}", "summary": "Periodic check-in"},
-            context={"universal_search_results": situation}, now=now,
+            context={"universal_search_results": situation}, now=now, objection=objection,
         )
+
+    async def _answers(self, now: datetime, days: int = 30, limit: int = 12) -> list[dict]:
+        """What the user thought of earlier suggestions, newest first. The local rules' private ones stay out."""
+        rows = await self.app.store.fetchall(
+            "SELECT s.description, f.value, f.created_at FROM proactive_feedback f JOIN proactive_suggestions s ON s.id = f.suggestion_id"
+            " WHERE s.source != 'local' AND f.value != 'later' AND f.created_at >= ? AND f.id = (SELECT MAX(id) FROM proactive_feedback"
+            " WHERE suggestion_id = s.id AND value != 'later') ORDER BY f.id DESC LIMIT ?", (_iso(now - timedelta(days=days)), limit),
+        )
+        return [{"suggestion": r["description"][:200], "answer": r["value"], "day": r["created_at"][:10]} for r in rows]
+
+    async def _said_before(self, description: str, now: datetime) -> str:
+        """The reason when the user heard the same lately in other words. Compared by meaning on this computer."""
+        rows = await self.app.store.fetchall(
+            "SELECT description, created_at FROM proactive_suggestions WHERE source != 'local' AND status NOT IN ('dropped', 'replaced')"
+            " AND created_at >= ? ORDER BY created_at DESC LIMIT 60", (_iso(now - timedelta(days=self.cfg.dismissed_quiet_days)),),
+        )
+        if not rows:
+            return ""
+        same = next((r for r in rows if similar(description, r["description"])), None)
+        if same is None:
+            try:
+                new, *old = await self.app.llm.embed([description, *(r["description"] for r in rows)])
+            except Exception as exc:
+                log.warning("earlier suggestions could not be compared by meaning: %s", exc)
+                return ""
+            same = next((r for r, vector in zip(rows, old, strict=True) if _cosine(new, vector) >= SAME_MEANING), None)
+        return f"You already heard this on {same['created_at'][:10]}" if same else ""

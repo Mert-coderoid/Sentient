@@ -64,6 +64,8 @@ export function SuggestionCard({ n, onNavigate }: { n: Notification; onNavigate?
   const taskId = n.payload.task_id ?? null
   const source = s.source_event?.source ?? 'sentient'
   const busy = respondToSuggestion.isPending
+  // written by local rules from what no model may see: there is nothing to hand to the assistant
+  const onlyTells = source === 'local'
   const followUp = s.follow_up?.draft ? s.follow_up : null
   const isReply = followUp?.kind === 'waiting_on_you'
 
@@ -179,9 +181,11 @@ export function SuggestionCard({ n, onNavigate }: { n: Notification; onNavigate?
                 </Button>
               </Tooltip>
             ) : (
-              <Button size="sm" variant="primary" leftIcon={<IconCheck size={14} />} disabled={busy} onClick={() => act('approve')}>
-                Do it
-              </Button>
+              !onlyTells && (
+                <Button size="sm" variant="primary" leftIcon={<IconCheck size={14} />} disabled={busy} onClick={() => act('approve')}>
+                  Do it
+                </Button>
+              )
             )}
             <Button size="sm" variant="ghost" leftIcon={<IconX size={14} />} disabled={busy} onClick={() => act('dismiss')}>
               Dismiss

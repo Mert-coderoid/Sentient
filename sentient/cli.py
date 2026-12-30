@@ -245,6 +245,23 @@ def limits_report():
     console.print_json(data=CallLimits(load_config().models.limits).report())
 
 
+@app.command("report")
+def proactivity_report(days: int = typer.Option(7, "--days", min=1, max=90, help="How many days, today included.")):
+    """What Sentient noticed, suggested and left out, your answers, model use and resources."""
+
+    async def read() -> dict:
+        from sentient.app import SentientApp
+
+        core = SentientApp(load_config(), enable_background=False)
+        await core.store.open()
+        try:
+            return await core.signals.report(days)
+        finally:
+            await core.store.close()
+
+    console.print_json(data=asyncio.run(read()))
+
+
 @app.command()
 def doctor(
     models: bool = typer.Option(

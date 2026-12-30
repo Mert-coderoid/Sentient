@@ -191,3 +191,4 @@ ignore = [
     "TRY300",  # return-in-try is readable here
     "TRY400",  # log.warning in fallback paths is deliberate (not always an error)
 ]
+allowed-confusables = ["ı"]  # a letter of the Turkish alphabet

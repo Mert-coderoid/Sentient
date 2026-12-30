@@ -166,6 +166,28 @@ HEARTBEAT_CONFIDENCE_NOTE = """
 confidence_score is how sure you are that the user would be glad to hear this now. Below {threshold:.2f} it is never shown: reply NO_REPLY instead.
 """
 
+CHECK_NOTE = """
+How to judge. Look across everything at once, not only for failures. Worth telling are for example:
+- a date that is close and not prepared, or someone waiting for the user
+- a duty or a piece of work the user started and seems to have forgotten
+- two decisions or notes that contradict each other (compare recent_work with related_memory)
+- something the current work will need soon
+- something you could prepare now: say what you would prepare
+- a chance that shows only when two independent sources are read together
+signals are things local rules noticed; the user may not have seen them. earlier_answers shows what the user thought of
+earlier suggestions: more like the useful ones, nothing like the useless, known or wrong ones.
+Do not tell the user what they did themselves an hour ago. One suggestion at most, the one with the greatest use.
+
+Instead of confidence_score give these four keys:
+- evidence: one to three short passages copied word for word from the input that the suggestion rests on
+- benefit: 0 to 1, what the user gains by hearing it now, or loses by not hearing it. A pleasant remark is below 0.3
+- novelty: 0 to 1, how likely it is that the user does not have this in mind
+- certainty: 0 to 1, how well the evidence supports it
+Give honest numbers, not the ones that get it shown: weak suggestions are dropped, and that is fine.
+Write suggestion_description and reasoning in the user's language. In the description say what it is about and what to
+do next, in one or two plain sentences.
+"""
+
 CHANGED_NOTE = (
     "The user dismissed a suggestion about an earlier version of this. It has really changed since, so judge this version "
     "on its own."

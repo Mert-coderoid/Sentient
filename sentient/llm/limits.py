@@ -214,6 +214,17 @@ class CallLimits:
         except (BudgetReached, sqlite3.Error):  # the reservation stays, so nothing is undercounted
             log.exception("could not settle model call %d", ticket.id)
 
+    def usage(self, first_day: str) -> list[dict[str, Any]]:
+        """Calls, tokens and cost for each model since that day."""
+        keys = ("model", "environment", "automatic", "calls", "input", "output", "cache_read", "cache_write", "unfinished", "usd")
+        with closing(_open(ledger_path(self.cfg))) as db:
+            rows = db.execute(
+                "SELECT model, environment, automatic, COUNT(*), COALESCE(SUM(input), 0), COALESCE(SUM(output), 0),"
+                " COALESCE(SUM(cache_read), 0), COALESCE(SUM(cache_write), 0), SUM(status != 'ok'),"
+                " ROUND(SUM(COALESCE(cost_usd, reserved_usd)), 5) FROM calls WHERE day >= ? GROUP BY 1, 2, 3", (first_day,)
+            ).fetchall()
+        return [dict(zip(keys, r, strict=True)) for r in rows]
+
     def report(self) -> dict[str, Any]:
         now = datetime.now().astimezone()
         with closing(_open(ledger_path(self.cfg))) as db:
