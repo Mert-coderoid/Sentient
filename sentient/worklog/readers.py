@@ -8,9 +8,11 @@ import fnmatch
 import json
 import os
 import re
+import sqlite3
 import subprocess
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from sentient.integrations.redact import hide_secrets
@@ -89,9 +91,9 @@ class Projects:
                     yield git.relative_to(root).parts[0], git.parent
 
 
-def _run(args: list[str], timeout: float) -> str:
+def _run(args: list[str], timeout: float, **env: str) -> str:
     try:
-        done = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout)
+        done = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout, env={**os.environ, **env})
     except FileNotFoundError:
         raise Unavailable(f"{args[0]} isn't installed.") from None
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -222,3 +224,58 @@ def agents(projects: Projects) -> tuple[list[dict], int]:
         items.append({"project": project, "agent": a.get("agent") or "", "state": a.get("agent_status") or "unknown",
                       "title": clean(title, 120), "session": (a.get("agent_session") or {}).get("value") or ""})
     return items, held
+
+
+def joplin(projects: Projects, db: str, notebooks: list[str], since: datetime, limit: int) -> tuple[list[dict], int]:
+    """Joplin notes the user changed since then, newest first: ``(items, held back)``."""
+    path = Path(db).expanduser()
+    allowed = {n.lower() for n in notebooks}
+    try:
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)) as con:
+            rows = con.execute(
+                "SELECT n.title, n.body, n.user_updated_time, COALESCE(f.title, '') FROM notes n LEFT JOIN folders f "
+                "ON f.id = n.parent_id WHERE n.user_updated_time >= ? AND n.deleted_time = 0 AND n.encryption_applied = 0 "
+                "ORDER BY n.user_updated_time DESC", (int(since.timestamp() * 1000),),
+            ).fetchall()
+    except sqlite3.Error as exc:
+        raise Unavailable(f"Joplin's notes couldn't be read ({type(exc).__name__}).") from None
+    items, held = [], 0
+    for title, body, at, notebook in rows:
+        if notebook.lower() not in allowed or projects.mentions_private(title, body):
+            held += 1
+            continue
+        items.append({"notebook": notebook, "at": _iso(at / 1000), "title": clean(title, 160), "text": clean(body, 240)})
+    return items[:limit], held
+
+
+_TASKS = """SELECT json_build_object('name', t.name, 'text', left(coalesce(t.description, ''), 4000), 'project', p.name,
+ 'stage', s.name, 'state', t.state, 'due', to_char(t.date_deadline, 'YYYY-MM-DD'),
+ 'at', extract(epoch from t.write_date at time zone 'utc'))
+FROM project_task t LEFT JOIN project_project p ON p.id = t.project_id LEFT JOIN project_task_type s ON s.id = t.stage_id
+WHERE t.active AND (t.write_date >= to_timestamp({since}) at time zone 'utc'
+ OR (t.state NOT LIKE '1\\_%' AND t.date_deadline <= to_timestamp({due}) at time zone 'utc'))
+ORDER BY t.write_date DESC"""
+
+
+def odoo_tasks(
+    projects: Projects, database: str, allowed: list[str], since: datetime, due_days: int, limit: int
+) -> tuple[list[dict], int]:
+    """Tasks of the user's own Odoo that changed since then or are due soon: ``(items, held back)``."""
+
+    def name(value: object) -> str:  # translated fields are a dict of languages
+        return str(next(iter(value.values()), "")) if isinstance(value, dict) else str(value or "")
+
+    due = datetime.now(UTC) + timedelta(days=due_days)
+    out = _run(["psql", "-X", "-d", database, "-v", "ON_ERROR_STOP=1", "-Atc",
+                _TASKS.format(since=int(since.timestamp()), due=int(due.timestamp()))],
+               GIT_TIMEOUT_S, PGOPTIONS="-c default_transaction_read_only=on")
+    shared = {a.lower() for a in allowed}
+    items, held = [], 0
+    for t in map(json.loads, out.splitlines()):
+        project, text = name(t["project"]), re.sub(r"<[^>]+>", " ", t["text"])
+        if project.lower() not in shared or projects.mentions_private(name(t["name"]), text):
+            held += 1
+            continue
+        items.append({"project": project, "changed": _iso(t["at"]), "task": clean(name(t["name"]), 160), "stage": name(t["stage"]),
+                      "state": t["state"] or "", "due": t["due"] or "", "text": clean(text, 240)})
+    return items[:limit], held

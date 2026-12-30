@@ -1660,7 +1660,7 @@ class ProactiveEngine(Service):
         except Exception:
             log.exception("the recent work could not be read")
             return None, set()
-        kinds = ("commits", "sessions", "notes")
+        kinds = ("commits", "sessions", "notes", "joplin", "tasks")
         marks = {_mark(entry) for kind in kinds for entry in work[kind]}
         before = await self._seen_marks()
         for kind in kinds:
@@ -1676,6 +1676,8 @@ class ProactiveEngine(Service):
         queries = [
             *(str(e.get("summary") or "") for e in upcoming[:2]),
             *(n["heading"] for n in work.get("notes", [])[:2]),
+            *(t["task"] for t in work.get("tasks", [])[:2]),
+            *(n["title"] for n in work.get("joplin", [])[:2]),
             *(s["user_said"] or s["claude_said"] for s in work.get("sessions", [])[:4]),
             *(c["subject"] for c in work.get("commits", [])),
         ]

@@ -1451,6 +1451,19 @@ class WorkLogConfig(BaseModel):
         "~/.claude/projects", description="Where Claude Code keeps its sessions. Empty: don't look at them.",
     )
     herdr: bool = Field(True, description="Ask Herdr which coding agents are open and whether one waits for you.")
+    joplin_db: str = Field(
+        "", description="Joplin's database file, usually ~/.config/joplin-desktop/database.sqlite. Empty: don't look at it.",
+    )
+    joplin_notebooks: list[str] = Field(
+        default_factory=list, description="Joplin notebooks the assistant may read about. Notes in others are only counted.",
+    )
+    odoo_database: str = Field(
+        "", description="Local PostgreSQL database of your own Odoo, for its tasks (read only). Empty: don't look at it.",
+    )
+    odoo_projects: list[str] = Field(
+        default_factory=list, description="Odoo projects whose tasks the assistant may read about. Others are only counted.",
+    )
+    due_days: int = Field(3, ge=0, le=30, description="Also bring open tasks due within this many days.")
     max_items: int = Field(12, ge=1, le=50, description="Most entries of each kind at once.")
     max_chars: int = Field(
         15000, ge=2000, le=100000, description="Most characters of recent work at once. The oldest entries go first.",

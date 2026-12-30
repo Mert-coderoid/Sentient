@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -146,6 +147,45 @@ def test_herdr_agents(root, projects, monkeypatch):
         readers.agents(projects)
 
 
+def joplin_db(path: Path, *notes: tuple) -> str:
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE folders (id TEXT, title TEXT)")
+    con.execute("CREATE TABLE notes (title TEXT, body TEXT, user_updated_time INT, parent_id TEXT, deleted_time INT, encryption_applied INT)")
+    con.executemany("INSERT INTO folders VALUES (?, ?)", [("h", "Home"), ("c", "Acme")])
+    con.executemany("INSERT INTO notes VALUES (?, ?, ?, ?, ?, 0)", notes)
+    con.commit()
+    con.close()
+    return str(path)
+
+
+def test_joplin_names_only_open_notebooks(tmp_path, projects):
+    now, old = int(NOW.timestamp() * 1000), int((NOW - timedelta(days=9)).timestamp() * 1000)
+    db = joplin_db(tmp_path / "j.sqlite", ("Paint", "blue, password: x1y2", now, "h", 0), ("Offer", "for Globex", now, "h", 0),
+                   ("Launch", "x", now, "c", 0), ("Old", "x", old, "h", 0), ("Gone", "x", now, "h", now))
+    items, held = readers.joplin(projects, db, ["home"], NOW - timedelta(hours=1), 5)
+    assert [(n["notebook"], n["title"]) for n in items] == [("Home", "Paint")] and "x1y2" not in items[0]["text"] and held == 2
+    with pytest.raises(readers.Unavailable):
+        readers.joplin(projects, str(tmp_path / "none.sqlite"), ["home"], NOW, 5)
+    assert not (tmp_path / "none.sqlite").exists()
+
+
+def test_odoo_tasks(projects, monkeypatch):
+    seen = {}
+    rows = [{"name": "Buy lime", "text": "<p>for the beds</p>", "project": {"en_US": "House"}, "stage": {"en_US": "Now"},
+             "state": "01_in_progress", "due": "2026-12-31", "at": NOW.timestamp()},
+            {"name": "Tax", "text": "", "project": {"en_US": "Money"}, "stage": None, "state": None, "due": None, "at": 0},
+            {"name": "Call", "text": "Globex", "project": {"en_US": "House"}, "stage": None, "state": None, "due": None, "at": 0}]
+
+    def run(args, timeout, **env):
+        seen.update(env, sql=args[-1])
+        return "\n".join(map(json.dumps, rows))
+
+    monkeypatch.setattr(readers, "_run", run)
+    items, held = readers.odoo_tasks(projects, "mine", ["house"], NOW, 3, 5)
+    assert [(t["task"], t["text"], t["due"]) for t in items] == [("Buy lime", "for the beds", "2026-12-31")] and held == 2
+    assert "read_only=on" in seen["PGOPTIONS"] and "{" not in seen["sql"]
+
+
 def test_a_missing_program_or_folder_is_unavailable(tmp_path, projects):
     with pytest.raises(readers.Unavailable):
         readers._run(["no-such-program-here"], 1)
@@ -239,7 +279,7 @@ async def test_off_by_default_and_hidden(config):
 
 
 # ---------------------------------------------------------------- the timed check-in
-async def test_check_in_sees_new_work_once(app, root):
+async def test_check_in_sees_new_work_once(app, root, monkeypatch):
     pro, llm = app.proactivity, app.llm
     app.config.proactivity.quiet_hours = ""
     llm.replies = ["NO_REPLY"] * 5
@@ -253,15 +293,13 @@ async def test_check_in_sees_new_work_once(app, root):
     assert "plan the beds" in sent and "Dug." in sent and "recent_work is a log" in sent
     await pro.heartbeat(NOW + timedelta(minutes=2), only_new=True)  # the note is still from today, but was seen
     assert len(llm.text_calls) == 1
+    # a commit older than the last check stays out; one after it comes in, without the note seen before
+    monkeypatch.setenv("GIT_COMMITTER_DATE", NOW.isoformat())
     git(garden, "commit", "-q", "--allow-empty", "-m", "water them")
     await pro.heartbeat(NOW + timedelta(minutes=2), only_new=True)
-    # a commit older than the last check stays out; one after it comes in, without the note seen before
-    later = NOW + timedelta(minutes=3)
-    os.environ["GIT_COMMITTER_DATE"] = later.isoformat()
-    try:
-        git(garden, "commit", "-q", "--allow-empty", "-m", "harvest")
-    finally:
-        del os.environ["GIT_COMMITTER_DATE"]
+    assert len(llm.text_calls) == 1
+    monkeypatch.setenv("GIT_COMMITTER_DATE", (NOW + timedelta(minutes=3)).isoformat())
+    git(garden, "commit", "-q", "--allow-empty", "-m", "harvest")
     await pro.heartbeat(NOW + timedelta(minutes=4), only_new=True)
     assert len(llm.text_calls) == 2
     sent = json.dumps(llm.text_calls[1], default=str)

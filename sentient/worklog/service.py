@@ -17,6 +17,7 @@ from sentient.tools.builtin.time_tool import resolve_tz
 from sentient.worklog import readers
 
 PLUGIN_ID = "worklog"
+KINDS = ("commits", "sessions", "open_agents", "notes", "joplin", "tasks")
 NOTE_CHARS = 240
 RELATED_QUERIES = 10  # one search by meaning each, about 60 ms with a local model
 QUERY_CHARS = 300  # a longer text is a little like everything
@@ -43,13 +44,13 @@ class WorkLogService(Service):
         self.app.registry.set_hidden(PLUGIN_ID, not self.cfg.enabled)
 
     async def recent(self, since: datetime, project: str = "") -> dict:
-        """``{since, commits, sessions, open_agents, notes, held_back, unavailable}``. ``held_back`` counts what a
+        """``{since, commits, sessions, open_agents, notes, joplin, tasks, held_back, unavailable}``. ``held_back`` counts what a
         model may not see; ``unavailable`` names each source that couldn't be read, with the reason; ``left_out``
         counts older entries dropped for size."""
         cfg = self.cfg
         projects = readers.Projects(cfg.roots, cfg.shared_projects, cfg.private_words)
         out: dict[str, Any] = {"since": since.astimezone(UTC).isoformat(timespec="seconds"), "commits": [], "sessions": [],
-                               "open_agents": [], "notes": [], "held_back": {}, "unavailable": {}}
+                               "open_agents": [], "notes": [], "joplin": [], "tasks": [], "held_back": {}, "unavailable": {}}
 
         async def read(key: str, source: str, reader: Callable, *args: Any) -> None:
             try:
@@ -68,11 +69,16 @@ class WorkLogService(Service):
             reads.append(read("sessions", "claude_code", readers.sessions, cfg.claude_code_dir, since, cfg.max_items))
         if cfg.herdr:
             reads.append(read("open_agents", "herdr", readers.agents))
+        if cfg.joplin_db:
+            reads.append(read("joplin", "joplin", readers.joplin, cfg.joplin_db, cfg.joplin_notebooks, since, cfg.max_items))
+        if cfg.odoo_database:
+            reads.append(read("tasks", "odoo", readers.odoo_tasks, cfg.odoo_database, cfg.odoo_projects, since, cfg.due_days,
+                              cfg.max_items))
         await asyncio.gather(*reads, self._notes(out, projects, since))
         if project:
             wanted = project.strip().lower()
-            for key in ("commits", "sessions", "open_agents", "notes"):
-                out[key] = [i for i in out[key] if i["project"].lower() == wanted]
+            for key in KINDS:
+                out[key] = [i for i in out[key] if (i.get("project") or i.get("notebook", "")).lower() == wanted]
         self._fit(out)
         return out
 
@@ -108,10 +114,9 @@ class WorkLogService(Service):
 
     def _fit(self, out: dict) -> None:
         """A busy day must not make the request too big: a refused check-in would only find more the next time."""
-        kinds = ("commits", "sessions", "open_agents", "notes")
-        sizes = {k: [len(json.dumps(i, ensure_ascii=False)) for i in out[k]] for k in kinds}
+        sizes = {k: [len(json.dumps(i, ensure_ascii=False)) for i in out[k]] for k in KINDS}
         while sum(map(sum, sizes.values())) > self.cfg.max_chars:
-            biggest = max(kinds, key=lambda k: sum(sizes[k]))
+            biggest = max(KINDS, key=lambda k: sum(sizes[k]))
             sizes[biggest].pop()
             out[biggest].pop()  # newest first, so this is the oldest
             out["left_out"] = out.get("left_out", 0) + 1
