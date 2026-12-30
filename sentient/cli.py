@@ -106,7 +106,7 @@ def serve(
     if h not in {"127.0.0.1", "localhost", "::1"}:
         console.print("[yellow]WARNING: binding a non-loopback address exposes your assistant to the network.[/yellow]")
     token = load_or_create_token()
-    if not os.environ.get(ENV_TOKEN):
+    if not os.environ.get(ENV_TOKEN) and sys.stdout.isatty():  # a service's output is kept in the system log
         # started by hand: show how to open the UI in a browser
         console.print(f"Sentient backend on http://{h}:{p}/  (dev UI: http://{h}:{p}/?api=http://{h}:{p}&token={token})")
     if p:
