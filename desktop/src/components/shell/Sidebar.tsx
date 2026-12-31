@@ -2,6 +2,7 @@ import {
   IconActivity,
   IconBell,
   IconBrain,
+  IconCalendarEvent,
   IconDevices,
   IconDots,
   IconEdit,
@@ -40,6 +41,7 @@ import {
   Tooltip
 } from '@/components/ui'
 import { ChannelBadge } from '@/features/channels/meta'
+import { useMeetings } from '@/features/meetings/MeetingsPage'
 import { TasksNavBadge } from '@/features/tasks/TasksNavBadge'
 import { SkillsNavBadge } from '@/features/skills/SkillsNavBadge'
 import { MemoryNavBadge } from '@/features/memory/MemoryNavBadge'
@@ -54,6 +56,7 @@ import { useUI } from '@/stores/ui'
 
 export const NAV: Array<{ to: string; label: string; icon: Icon; match: string }> = [
   { to: '/chat', label: 'Chat', icon: IconMessageCircle, match: '/chat' },
+  { to: '/meetings', label: 'Meetings', icon: IconCalendarEvent, match: '/meetings' },
   { to: '/tasks', label: 'Tasks', icon: IconListCheck, match: '/tasks' },
   { to: '/activity', label: 'Activity', icon: IconActivity, match: '/activity' },
   { to: '/memory', label: 'Memory', icon: IconBrain, match: '/memory' },
@@ -70,6 +73,7 @@ export function Sidebar({ drawer = false }: { drawer?: boolean }) {
   const collapsed = useUI((s) => s.sidebarCollapsed) && !drawer
   const navigate = useNavigate()
   const location = useLocation()
+  const meetings = useMeetings().data?.enabled
 
   return (
     <motion.aside
@@ -115,7 +119,7 @@ export function Sidebar({ drawer = false }: { drawer?: boolean }) {
             />
           </div>
         )}
-        {NAV.map((item) => (
+        {NAV.filter((item) => item.to !== '/meetings' || meetings).map((item) => (
           <NavItem key={item.to} {...item} collapsed={collapsed} active={location.pathname.startsWith(item.match)} />
         ))}
       </div>

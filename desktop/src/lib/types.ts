@@ -2264,6 +2264,30 @@ export interface Notification {
   created_at: ISODate
 }
 
+export interface Meeting {
+  file: string
+  name: string
+  day: string | null
+  spoken: boolean
+  projects: string[]
+  client: string | null
+  saved: string
+  copies: string[]
+}
+
+export interface FoundMeeting extends Meeting {
+  passages: { text: string; heading: string | null }[]
+}
+
+export interface MeetingList {
+  enabled: boolean
+  meetings: Meeting[]
+  projects: string[]
+  pieces: number
+  ready: number
+  problem: string | null
+}
+
 export interface PrivateChat {
   notice: { id: string; message: string; created_at: ISODate }
   messages: { id: number; role: 'user' | 'assistant'; text: string; at: ISODate }[]

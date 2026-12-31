@@ -73,6 +73,19 @@ Yerel modelin günde 60 sorusunun 10'u bildirim denetimine, kalan 50'nin en az y
 
 Mail metni, mail ekleri, mailden çıkan işler, tarayıcı geçmişi ve özel projeler yerelde kalır. Oturuma yapıştırılmış mail metni de mail kayıtlarıyla karşılaştırılıp ayıklanır. Şifre, anahtar, doğrulama kodu ve banka bilgisi her çıkışta süzülür. Şifre listesi okunamazsa hiçbir şey okunmaz ve gönderilmez.
 
+### Toplantı metinleri
+
+Toplantı metinleri proje klasörlerinde adından bulunur (`meetings.folder_names`, `meetings.file_words`), kopyaları ayıklanır ve „Toplantılar“ sayfasında doğal dille aranır. Sonuçta tarih, müşteri, proje ve özgün dosya görünür. Hiçbir ses kaydı işlenmez, hiçbir ücretli model çağrılmaz.
+
+Metinlerin yerelde kalması dört ayrı şeye dayanır:
+
+1. Dizin ayrı bir dosyadadır (`~/.sentient/private/meetings.db`). `folder_search`, `folder_read`, `worklog.related()`, iş günlüğü, saatli kontrol ve MCP yalnız ana veritabanını okur.
+2. `meetings.enabled` açıkken olağan klasör dizini toplantı metinlerini almaz; proje sonradan klasör olarak eklense de.
+3. Embedding modeli bu bilgisayarda değilse metin gönderilmez, arama yalnız kelimeyle sürer.
+4. Dizini yalnız sayfanın üç adresi okur. Başka bir kod okumaya başlarsa `tests/meetings` kırmızı yanar.
+
+Sınır: `execute_code` aracı bu bilgisayarda kullanıcının yetkisiyle çalışır ve her çalıştırma ayrıca onay ister. Onaylanan bir betik her dosyayı okuyabilir. Toplantıdan bir parçayı sohbete elle yapıştırmak da onu Claude'a gönderir. Dizin yedeğe girmez; gerekirse dosyalardan yeniden kurulur.
+
 ## Komutlar
 
 | Komut | Ne gösterir |
@@ -147,4 +160,4 @@ Her mesajdan sonra hafıza çıkarma, mail başına model çağrısı, otomatik 
 
 ### Sonraki aşama
 
-ChatGPT, WhatsApp, Gmail ve toplantı kayıtları ilk sürümün dışındadır.
+ChatGPT, WhatsApp, Gmail ve toplantı ses kayıtları henüz bağlı değildir.

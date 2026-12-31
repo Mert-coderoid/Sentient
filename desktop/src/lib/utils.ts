@@ -70,6 +70,12 @@ export function formatDateTime(iso: string | null | undefined): string {
   return d ? d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : ''
 }
 
+/** A calendar day ("2026-12-31") in full, with no time zone moving it. */
+export function formatDay(day: string): string {
+  const [y, m, d] = day.split('-').map(Number)
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, { dateStyle: 'long' })
+}
+
 /** "Today" / "Yesterday" / "Previous 7 days" / "Older" buckets for chat lists. */
 export function dateBucket(iso: string | null | undefined, now = new Date()): string {
   const d = parseDate(iso)

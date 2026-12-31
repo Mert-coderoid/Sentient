@@ -1533,6 +1533,29 @@ class WorkLogConfig(BaseModel):
     )
 
 
+class MeetingsConfig(BaseModel):
+    """Texts of your meetings (owner: meetings), searched on this computer only. No model elsewhere ever reads them."""
+
+    enabled: bool = Field(
+        False, description="Find the texts of your meetings in your project folders and make them searchable for you alone. "
+        "Ordinary folders then leave them out. Takes effect when Sentient starts.",
+    )
+    more_folders: list[str] = Field(
+        default_factory=list, description="Folders with meeting texts outside your project folders.",
+    )
+    folder_names: list[str] = Field(
+        default_factory=lambda: ["meeting*", "toplant*", "besprechung*"],
+        description="Every text in a folder with such a name counts as a meeting text.",
+    )
+    file_words: list[str] = Field(
+        default_factory=lambda: ["meeting", "toplant", "besprechung", "gorusme", "görüşme"],
+        description="A text whose file name holds one of these counts too, wherever it is.",
+    )
+    leave_out: list[str] = Field(
+        default_factory=lambda: ["mail", "mails"], description="Folders and files with these names never count.",
+    )
+
+
 class SignalsConfig(BaseModel):
     """Things rules on this computer notice, without a model (owner: signals)."""
 
@@ -1628,4 +1651,5 @@ class SentientConfig(BaseModel):
     worklog: WorkLogConfig = Field(default_factory=WorkLogConfig)
     ntfy: NtfyConfig = Field(default_factory=NtfyConfig)
     signals: SignalsConfig = Field(default_factory=SignalsConfig)
+    meetings: MeetingsConfig = Field(default_factory=MeetingsConfig)
     ui: UIConfig = Field(default_factory=UIConfig)

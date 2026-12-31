@@ -4387,3 +4387,13 @@ microphone or camera they turn on or off to `app.sensors` (`sentient/sensors.py`
   stop=None)`, `app.sensors.update(id, purpose=)`, `app.sensors.end(id)`, `await app.sensors.stop(id=None)`,
   `app.sensors.on_change(listener)`.
 - Where voice goes: `GET /api/voice/status` → `privacy` (section 9).
+
+## 25. Meeting texts (owner: meetings)
+
+For the user's own screen. The MCP token does not open these, and no tool calls them.
+
+- `GET /api/meetings` → `{enabled, meetings: [{file, name, day, spoken, projects, client, saved, copies}], projects, pieces, ready, problem}`.
+  `day` is null when neither the file's name, a folder above it nor its first line says it; `saved` is when the file last changed.
+- `POST /api/meetings/search` `{query, project?, everywhere?}` → `{results: [meeting + {passages: [{text, heading}]}], within}`.
+  `within`: the projects the question named, which it was narrowed to; `everywhere` turns that off.
+- `POST /api/meetings/text` `{file}` → `{text}`, or 404 when it isn't one of the meeting texts.

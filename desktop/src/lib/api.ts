@@ -109,6 +109,8 @@ import type {
   NotificationList,
   PrivateChat,
   PrivateMail,
+  FoundMeeting,
+  MeetingList,
   OkResponse,
   PresetApplyResult,
   OllamaPullProgress,
@@ -752,6 +754,13 @@ export const api = {
         if (done) return
       }
     }
+  },
+
+  /** Texts of the user's meetings: read on this computer, for this screen only. */
+  meetings: {
+    list: () => http.get<MeetingList>('/api/meetings'),
+    find: (query: string, project: string, everywhere: boolean) => http.post<{ results: FoundMeeting[]; within: string[] }>('/api/meetings/search', { query, project, everywhere }),
+    text: (file: string) => http.post<{ text: string }>('/api/meetings/text', { file })
   },
 
   proactivity: {
