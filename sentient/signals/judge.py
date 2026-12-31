@@ -173,7 +173,10 @@ class LocalModel:
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]})
             if r.is_error:
                 raise ModelAway(f"status {r.status_code}")
-            said = json.loads(r.json()["message"]["content"])
+            answer = r.json()
+            if answer.get("done_reason") == "length":
+                raise NotJudged(f"the answer was cut off after {predict} tokens")
+            said = json.loads(answer["message"]["content"])
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
             raise ModelAway(type(exc).__name__) from None
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
@@ -192,7 +195,7 @@ class LocalModel:
         listed = "; ".join(f'{day} ("{words}")' for day, words in days.items()) or "none"
         entry = _object(quote=_TEXT, kind=_one_of("request", "promise"), task=_TEXT, deadline=_one_of("", *days))
         said = await self.ask(READ, f"Today is {today}. Days named in the text: {listed}.\n\n{text}",
-                              _object(summary=_TEXT, open={"type": "array", "maxItems": 2, "items": entry}), 320)
+                              _object(summary=_TEXT, open={"type": "array", "maxItems": 2, "items": entry}), 480)
         out = []
         for e in said["open"] if isinstance(said["open"], list) else []:
             if not isinstance(e, dict) or not str(e.get("task") or "").strip():
@@ -234,12 +237,12 @@ class LocalModel:
         announced isn't over."""
         shown = fit(later)
         text = "\n\n".join(f"[{m.who}, {m.at[:10]}]\n{m.text}" for m in shown)
-        said = await self.ask(SETTLED, f"Open was: {duty}\n\nLater messages:\n{text}", _object(quote=_TEXT, says=_one_of(*SAYS)), 100)
+        said = await self.ask(SETTLED, f"Open was: {duty}\n\nLater messages:\n{text}", _object(quote=_TEXT, says=_one_of(*SAYS)), 300)
         quote = " ".join(str(said["quote"]).split())
         return quote if said["says"] in ("done", "cancelled") and any(contains(m.text, quote) for m in shown) else ""
 
     async def proven(self, passage: str, claim: str) -> bool:
-        said = await self.ask(PROVEN, f"Passage: {passage}\nClaim: {claim}", _object(added=_TEXT, proven=_one_of("yes", "no")), 80)
+        said = await self.ask(PROVEN, f"Passage: {passage}\nClaim: {claim}", _object(added=_TEXT, proven=_one_of("yes", "no")), 160)
         return said["proven"] == "yes"
 
     async def in_language(self, text: str, language: str) -> bool:

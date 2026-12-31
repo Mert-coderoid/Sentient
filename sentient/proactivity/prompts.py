@@ -185,8 +185,9 @@ Do not tell the user what they did themselves an hour ago. One suggestion at mos
 Instead of confidence_score give these four keys:
 - claims: one to three objects {{"claim": ..., "quote": ...}}, one for everything the suggestion says is so. claim is one
   plain sentence with a single statement; quote is the passage that proves it, copied word for word from one text of the
-  input, at least three words long. Say nothing in suggestion_description that no claim covers. If one claim has no proof
-  in the input, leave it out or answer NO_REPLY
+  input, at least three words long. Write the claim in the language of its quote and put in only what the quote itself
+  says: "today" in it becomes "that day". The day a text is from may stand in suggestion_description. Say nothing else
+  there that no claim covers. If one claim has no proof in the input, leave it out or answer NO_REPLY
 - benefit: 0 to 1, what the user gains by hearing it now, or loses by not hearing it. A pleasant remark is below 0.3
 - novelty: 0 to 1, how likely it is that the user does not have this in mind
 - certainty: 0 to 1, how well the evidence supports it

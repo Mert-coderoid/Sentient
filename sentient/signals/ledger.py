@@ -600,7 +600,8 @@ class Ledger:
                 "says": kind, **({"by": "user"} if line.get("message") else {}), **({"answers": line["before"]} if line.get("before") else {})}
 
     async def compare(self) -> bool:
-        """Settle how a new memory relates to an older one. The later day wins, not the one learned later."""
+        """Find what a new memory goes against. The model on this computer only points at it: it takes two wishes about
+        one topic for a changed mind too often to put a memory out of use. The nightly pass and the user settle it."""
         if await self.unite():
             return True
         rows = await self.store.fetchall(f"SELECT key FROM signal_verdicts WHERE {WAITS_TO_COMPARE} ORDER BY at, rowid LIMIT 1")
@@ -610,9 +611,7 @@ class Ledger:
             if a and b and a.get("state", "current") == b.get("state", "current") == "current":
                 older, newer = sorted((a, b), key=_day)
                 relation = await self._ask(self.model.relate, f"({_day(older)}) {older['content']}", f"({_day(newer)}) {newer['content']}")
-                if relation == "replaces":
-                    await self.app.memory.supersede(newer["id"], older["id"])
-                elif relation == "conflicts":
+                if relation in ("replaces", "conflicts"):
                     await self._conflict(older, newer)
                 await self._count(f"relation:{relation}")
             await self.note_seen(row["key"], said=relation)

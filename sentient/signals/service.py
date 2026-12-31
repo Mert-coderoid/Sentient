@@ -58,6 +58,7 @@ SORT_ALONE = 6              # lines that wait: half of what one check-in is show
 JUDGED_PER_LOOK = 4         # 5 to 90 s each without a graphics card; what was begun is finished
 SHARES = {"mail": 2, "claude_code": 1, "links": 1, "memory": 1, "notes": 1, "talks": 1}  # of the day's questions, while all have work
 EVENT_DAYS = 30
+IN_TIME = "due_at >= substr(first_seen, 1, 10)"  # what was learned after its day could not be told in time
 FILE_DAYS = 180             # a conversation this old isn't read any more
 CATCH_UP_DAYS = 30          # after a break, look back at most so far
 TELL_AGAIN_DAYS = 7
@@ -427,6 +428,14 @@ class SignalService(Service):
                 (s.key, s.kind, s.source, s.project, s.text, int(s.private), s.value, s.mark, s.due_at, stamp, stamp, stamp,
                  json.dumps(s.fields, ensure_ascii=False), s.since))
 
+    async def _rename_projects(self) -> None:
+        """The settings may have learned since that two names are one project: what is kept under the old one moves."""
+        store, projects = self.app.store, self.app.worklog.projects()
+        for table in ("signals", "signal_events"):
+            for r in await store.fetchall(f"SELECT DISTINCT project FROM {table} WHERE project != ''"):
+                if (name := projects.named(r["project"])) != r["project"]:
+                    await store.execute(f"UPDATE {table} SET project = ? WHERE project = ?", (name, r["project"]))
+
     async def _keep_meetings(self, meetings: list[calendar.Meeting], now: datetime) -> None:
         """What the calendars say replaces what they said before. How long a change took to arrive is measured."""
         store = self.app.store
@@ -453,9 +462,12 @@ class SignalService(Service):
         rows = await self.app.store.fetchall(
             "SELECT * FROM signal_meetings WHERE start > ? AND start <= ? ORDER BY start LIMIT 8", (_iso(now), _iso(now + timedelta(hours=hours))))
         projects, out = self.app.worklog.projects(), []
+        client = self._client(projects)
         for r in rows:
             about = await prepare(self.app, r["title"], json.loads(r["people"]), now=now)
-            hidden = r["private"] or projects.mentions_private(r["title"]) or (about.project and not projects.is_shared(about.project))
+            # a client's name may be seen; a project of the user's own that isn't shared may not
+            kept = about.project and not projects.is_shared(about.project) and not client(about.project)
+            hidden = r["private"] or projects.mentions_private(r["title"]) or kept
             out.append({"summary": say(self.app.config.assistant.language, "busy") if hidden else clean(r["title"], 120),
                         "start": self._now_local(datetime.fromisoformat(r["start"])).isoformat(), "end": self._now_local(datetime.fromisoformat(r["end"])).isoformat()}
                        | ({"all_day": True} if r["all_day"] else {}))
@@ -565,8 +577,9 @@ class SignalService(Service):
 
     async def _upkeep(self, now: datetime) -> None:
         store, today, old_day = self.app.store, self._now_local(now).date().isoformat(), _iso(now - timedelta(days=KEEP_DAYS))
+        await self._rename_projects()
         await store.execute("UPDATE signals SET missed = 'The day passed and nothing was said' WHERE due_at < ? AND told_at IS NULL"
-                            " AND missed IS NULL AND closed_at IS NULL AND owner = 'me'", (today,))
+                            f" AND missed IS NULL AND closed_at IS NULL AND owner = 'me' AND {IN_TIME}", (today,))
         # a page the user read yesterday is no news; everything else waits for proof
         await store.execute("DELETE FROM signals WHERE kind = 'seen_before' AND last_seen < ? AND told_at IS NULL", (_iso(now - timedelta(days=1)),))
         await store.execute("DELETE FROM signals WHERE closed_at < ? OR (done_when = 'source' AND last_seen < ?)", (old_day, old_day))
@@ -924,7 +937,7 @@ class SignalService(Service):
         unanswered = await store.fetchone(
             "SELECT COUNT(*) AS n FROM proactive_suggestions s WHERE created_at >= ? AND status NOT IN ('dropped', 'replaced')"
             " AND NOT EXISTS (SELECT 1 FROM proactive_feedback f WHERE f.suggestion_id = s.id)", (since,))
-        missed = await store.fetchall("SELECT kind, source, due_at, missed FROM signals WHERE missed IS NOT NULL AND due_at >= ?", (first.isoformat(),))
+        missed = await store.fetchall(f"SELECT kind, source, due_at, missed FROM signals WHERE missed IS NOT NULL AND due_at >= ? AND {IN_TIME}", (first.isoformat(),))
         samples = await store.fetchall("SELECT * FROM resource_samples WHERE at >= ? ORDER BY at", (since,))
         limits = self.app.config.models.limits
         return {

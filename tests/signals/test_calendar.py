@@ -223,3 +223,21 @@ async def test_work_that_begins_is_not_always_worth_a_word(app, local, monkeypat
 async def test_before_an_address_is_added_nothing_is_missing(app, local, chain):
     app.config.signals.calendar = True
     assert (await app.signals.look(NOW))["unavailable"] == {}
+
+
+async def test_a_clients_name_may_be_seen_and_a_project_kept_back_may_not(app, local, cal):
+    app.config.signals.calendar_titles, app.config.signals.clients = True, ["Acme"]
+    await duty(app, "a", NOW, project="acme")
+    await duty(app, "b", NOW, project="Money", source="odoo", kind="open_task")
+    cal += [event("1", "DTSTART:20260915T100000Z", "DTEND:20260915T110000Z", "Call with Acme"),
+            event("2", "DTSTART:20260915T120000Z", "DTEND:20260915T130000Z", "Money talk")]
+    await app.signals.look(NOW)
+    shown = json.dumps(await app.signals.upcoming(NOW))
+    assert "Call with Acme" in shown and "Money" not in shown
+
+
+async def test_what_is_kept_under_an_older_name_moves_to_the_project(app, local):
+    await duty(app, "a", NOW, project="gardn")
+    app.config.worklog.same_project = {"garden": ["gardn"]}
+    await app.signals.look(NOW)
+    assert (await app.store.fetchone("SELECT project FROM signals WHERE key = 'a'"))["project"] == "garden"

@@ -22,6 +22,7 @@ from sentient.signals.ledger import references
 from sentient.signals.readers import Conversation, Event, Found, Line, Mailbox, Note
 from sentient.worklog.readers import Projects, Unavailable
 from tests.signals.conftest import signal
+from tests.signals.test_calendar import duty
 
 NOW = datetime(2026, 9, 15, 12, tzinfo=UTC)  # a Tuesday
 ME = "me@example.com"
@@ -366,13 +367,14 @@ async def test_private_notes_and_mail_teach_the_memory_nothing(app, local):
     assert await app.memory.list_facts() == [] and await app.signals.note_lines(NOW) == {} and "lines" not in local.asked
 
 
-async def test_the_later_day_replaces_the_earlier_whatever_was_learned_first(app, local):
+async def test_the_local_model_puts_no_memory_out_of_use_and_names_the_later_day_last(app, local):
     local.relation = "replaces"
     await write(app, local, "The garden shop opens at nine in the morning", "decision")
     await write(app, local, "The garden shop opens at eight in the morning", "decision", said=NOW - timedelta(days=1))
     await look(app)
-    state = {f["content"].split("at ")[1][:5]: f["state"] for f in await app.memory.list_facts(state="all")}
-    assert state["nine "] == "current" and state["eight"] == "superseded"
+    assert [f["state"] for f in await app.memory.list_facts(state="all")] == ["current", "current"]
+    [conflict] = await rows(app, where="kind = 'conflict'")
+    assert conflict["text"].index("at eight") < conflict["text"].index("at nine")
 
 
 async def test_a_contradiction_is_kept_and_named(app, local):
@@ -984,3 +986,11 @@ async def test_a_translation_that_was_cut_off_is_refused():
         async with httpx.AsyncClient() as client:
             with pytest.raises(NotJudged):
                 await translate(client, "http://127.0.0.1:1", "Half a sentence", "Turkish")
+
+
+async def test_what_was_learned_after_its_day_was_not_missed(app, local):
+    for key, seen in (("late", NOW), ("known", NOW - timedelta(days=3))):
+        await duty(app, key, NOW, due_at=(NOW - timedelta(days=1)).date().isoformat())
+        await app.store.execute("UPDATE signals SET first_seen = ?, next_check = '9999' WHERE key = ?", (seen.isoformat(), key))
+    await look(app)
+    assert {r["key"] for r in await rows(app, where="missed IS NOT NULL")} == {"known"}
