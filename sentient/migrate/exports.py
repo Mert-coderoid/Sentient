@@ -42,6 +42,7 @@ from __future__ import annotations
 import json
 import re
 import zipfile
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -329,7 +330,7 @@ def saved_lines(text: str) -> list[tuple[str, str | None]]:
     return out
 
 
-def _read_chatgpt(files: _Files, export: Export) -> None:
+def _chatgpt_conversations(files: _Files) -> list:
     names = ["conversations.json"] if files.exists("conversations.json") else [n for n in files.top() if _NUMBERED_RE.match(n)]
     if not names:
         raise ExportError("This doesn't look like a ChatGPT export: there's no conversations.json in it.")
@@ -343,6 +344,30 @@ def _read_chatgpt(files: _Files, export: Export) -> None:
         convs += part
     if not isinstance(convs, list) or (convs and not any(isinstance(c, dict) and "mapping" in c for c in convs)):
         raise ExportError("This conversations.json isn't from ChatGPT. Pick the ChatGPT export zip.")
+    return convs
+
+
+def chatgpt_chats(path: Path) -> Iterator[tuple[str, list[tuple[str, float, str]]]]:
+    """Every conversation of a ChatGPT export as ``(id, [(user or assistant, when, text)])``, the open branch only."""
+    files = _Files(path)
+    try:
+        if files.zip is None and files.root is None:
+            raise ExportError("Pick the ChatGPT export zip (or the folder you unzipped it into).")
+        convs = _chatgpt_conversations(files)
+    finally:
+        files.close()
+    for n, conv in enumerate(c for c in convs if isinstance(c, dict)):
+        said = []
+        for msg in _branch(conv):
+            role = (msg.get("author") or {}).get("role")
+            shown = role in ("user", "assistant") and msg.get("recipient") in (None, "all")  # not what it told its tools
+            if shown and msg["content"].get("content_type") in ("text", "multimodal_text") and (text := _chatgpt_text(msg["content"])):
+                said.append((role, float(msg.get("create_time") or conv.get("create_time") or 0), text))
+        yield str(conv.get("conversation_id") or conv.get("id") or f"n{n}"), said
+
+
+def _read_chatgpt(files: _Files, export: Export) -> None:
+    convs = _chatgpt_conversations(files)
     memory_ctx: tuple[float, str] | None = None
     profile: tuple[float, str, str] | None = None
     bio: list[tuple[str, str | None]] = []

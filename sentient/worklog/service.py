@@ -186,7 +186,8 @@ class WorkLogService(Service):
 
         since = datetime.now(UTC) - timedelta(days=days) if days else None
         folders = {"claude_code": self.cfg.claude_code_dir, "codex": self.cfg.codex_dir}
-        return await asyncio.to_thread(talks.search, self.projects(), folders, words, since=since, project=project, private=private, limit=limit)
+        return await asyncio.to_thread(talks.search, self.projects(), folders, words, since=since, project=project, private=private, limit=limit,
+                                       chatgpt=self.cfg.chatgpt_export, chatgpt_shared=self.cfg.chatgpt_shared)
 
     async def related(self, queries: list[str], work: dict | None = None) -> list[dict]:
         """What the user noted or told Sentient earlier that matches ``queries``, found by meaning on this computer.

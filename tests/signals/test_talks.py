@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import zipfile
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -520,6 +521,41 @@ def test_a_search_shows_no_private_project_and_no_secret(projects, work):
     assert "lime" in found["found"][0]["text"] and key[:20] not in json.dumps(found) and len(found["found"][0]["text"]) <= talks.EXCERPT_CHARS + 2
     assert len(lookup(projects, work, "lime", private=True)["found"]) == 3
     assert len(lookup(projects, work, "lime", project="secret", private=True)["found"]) == 1
+
+
+def chatgpt_export(work, *chats: tuple[str, ...]) -> str:
+    """An export as ChatGPT makes it: every message knows the one before it, and an edited question leaves a dead branch."""
+    out = []
+    for c, said in enumerate(chats):
+        mapping, before = {"dead": {"parent": None, "message": {"author": {"role": "user"}, "create_time": 1.0, "content": {"content_type": "text", "parts": ["lime, asked before"]}}}}, None
+        for n, text in enumerate(said):
+            mapping[f"m{n}"] = {"parent": before, "message": {
+                "author": {"role": "assistant" if n % 2 else "user"}, "create_time": DAY.timestamp() + 60 * n, "recipient": "all", "content": {"content_type": "text", "parts": [text]}}}
+            before = f"m{n}"
+        out.append({"conversation_id": f"chat{c}", "title": "t", "create_time": DAY.timestamp(), "mapping": mapping, "current_node": before})
+    with zipfile.ZipFile(work / "export.zip", "w") as z:
+        z.writestr("conversations.json", json.dumps(out))
+    return str(work / "export.zip")
+
+
+def test_chats_of_a_chatgpt_export_are_held_back_until_the_user_shares_them(projects, work):
+    key = "sk-ant-api03-" + "a1B2" * 12
+    path = chatgpt_export(work, ("Which lime fits the garden?", "A dwarf lime."), ("Globex wants lime",), (f"lime and the key {key}",))
+    kept = lookup(projects, work, "lime", chatgpt=path)
+    assert kept["found"] == [] and kept["held_back"] == 4 and kept["sessions"] == 3
+    mine = lookup(projects, work, "lime", chatgpt=path, private=True)
+    assert len(mine["found"]) == 4 and key[:20] not in json.dumps(mine) and "asked before" not in json.dumps(mine)
+    shared = lookup(projects, work, "lime", chatgpt=path, chatgpt_shared=True)
+    assert shared["held_back"] == 1 and "Globex" not in json.dumps(shared) and key[:20] not in json.dumps(shared)
+    assert {(h["who"], h["source"], h["day"]) for h in shared["found"]} == {("user", "chatgpt", str(DAY.date())), ("assistant", "chatgpt", str(DAY.date()))}
+
+
+def test_a_broken_export_is_counted_and_the_sessions_are_searched_all_the_same(projects, work):
+    Claude(work).user("lime for the garden")
+    (work / "export.zip").write_text("no zip")
+    for path in (work / "export.zip", work / "gone.zip"):
+        found = lookup(projects, work, "lime", chatgpt=str(path))
+        assert found["unreadable"] == 1 and len(found["found"]) == 1
 
 
 # ---------------------------------------------------------------- which project it is about

@@ -1528,6 +1528,14 @@ class WorkLogConfig(BaseModel):
         "~/.claude/projects", description="Where Claude Code keeps its sessions. Empty: don't look at them.",
     )
     codex_dir: str = Field("", description="Where Codex keeps its sessions, usually ~/.codex/sessions. Empty: don't look at them.")
+    chatgpt_export: str = Field(
+        "", description="The zip ChatGPT made of your chats (Settings, Data controls, Export data), or its folder. It is searched "
+        "where it is, by words, together with your coding sessions. Empty: don't look at it.",
+    )
+    chatgpt_shared: bool = Field(
+        False, description="Let a chat find passages of the ChatGPT export too, with the same filters as your sessions. Off, only "
+        "`sentient sessions --private` shows them, and a chat learns no more than how many there are.",
+    )
     herdr: bool = Field(True, description="Ask Herdr which coding agents are open and whether one waits for you.")
     joplin_db: str = Field(
         "", description="Joplin's database file, usually ~/.config/joplin-desktop/database.sqlite. Empty: don't look at it.",
