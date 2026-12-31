@@ -113,9 +113,9 @@ Mail metni, mail ekleri, mailden çıkan işler, tarayıcı geçmişi ve özel p
 | Çalışma başlangıcı bildirimi | Prova |
 | Hafıza kayıtlarını karşılaştırma, kararın uygulandığını izleme | Prova |
 | Saatli kontrolün önerisi | Canlıda bir öneri üretildi, değeri %62 bulunduğu için (sınır %70) gönderilmedi; gönderilen bir öneri henüz yok |
-| Gece bakımı | Canlıda hatasız bitti (4 kayıt baktı); birleştirecek ya da çözecek bir şey yoktu, o kısmı yalnız testte |
-| Haftalık profil | Test |
-| Kullanıcı cevabından öğrenme | Test |
+| Gece bakımı | Canlıda hatasız bitti (4 kayıt baktı); birleştirme ve çelişki çözme prova: uydurma kayıtlarla, yerel modelle (31.12.2026) |
+| Haftalık profil | Prova, saat 8 gün ileri alınarak ve yerel modelle; zamanlama ve yazma çalıştı, metin güvenilir çıkmadı. Canlıdaki model (Haiku) denenmedi |
+| Kullanıcı cevabından öğrenme | Prova, uydurma puanla 12 gün ileri: „Gereksiz“ ve „Zaten biliyorum“ denen iş yeniden söylenmedi, puansız olan 8. gün yeniden söylendi |
 | Türkçe, İngilizce ve Almanca görüntü okuma | Paketler 31.12.2026'da kuruldu, örnek görüntüler okundu (Almancada bir harf yanlış); gerçek bir ekte henüz görülmedi |
 
 ### Bilinen zayıflıklar
@@ -123,6 +123,7 @@ Mail metni, mail ekleri, mailden çıkan işler, tarayıcı geçmişi ve özel p
 - Yerel kanıt denetimi küçük bir modeldir. Doğru bir iddiayı eleyebilir, „gönder“ ile „gönderildi“ ayrımını her zaman yapamaz.
 - Bir cevap yarıda kesilirse sayılmaz, daha sonra yeniden sorulur.
 - Sonnet, bir kez yapılacak işi ya da başkasının isteğini „kural“ sanabilir. 31.12.2026'da 10 kaydın 2'si böyleydi; talimat düzeltildi, sonucu sonraki kontrolde görülecek.
+- Haftalık profil bir kuralı özetlerken tersine çevirebilir. Provada küçük yerel model bir yasağı izin gibi yazdı; Haiku'nun aynı hatayı yapıp yapmadığı ölçülmedi.
 - Hafıza kaydının projesi, konuşmanın yapıldığı klasörden gelir. Başka bir projenin klasöründe konuşulan konu o projenin adıyla yazılır.
 
 ### Bilerek kapalı olanlar
