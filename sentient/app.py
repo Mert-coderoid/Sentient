@@ -181,11 +181,11 @@ class SentientApp:
 
     async def notify(
         self, kind: str, message: str, *, title: str | None = None, payload: dict | None = None,
-        notification_id: str | None = None,
+        notification_id: str | None = None, silent: bool = False,
     ) -> dict:
-        """Publish a notification, optionally with an ID reserved by its owner for cleanup."""
+        """Publish a notification, optionally with an ID reserved by its owner for cleanup. ``silent``: only listed."""
         return await self.notifications.create(
-            kind, message, title=title, payload=payload, notification_id=notification_id,
+            kind, message, title=title, payload=payload, notification_id=notification_id, silent=silent,
         )
 
     async def user_seen(self, surface: str) -> None:

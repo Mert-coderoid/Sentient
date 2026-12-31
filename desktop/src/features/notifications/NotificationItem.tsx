@@ -240,6 +240,8 @@ function ApprovalActions({ n }: { n: Notification }) {
   const state = (p.status as ApprovalState | undefined) ?? null
   const risk = RISK_LABEL[riskOf(p.risk as string)]
   const args = (p.arguments ?? {}) as Record<string, unknown>
+  // whoever says yes to a command has to see all of it, also on a small screen
+  const whole = riskOf(p.risk as string) === 'exec' ? String(args.command ?? args.code ?? '') : ''
   const argLine = Object.entries(args)
     .slice(0, 3)
     .map(([k, v]) => `${k}: ${typeof v === 'string' ? truncate(v, 48) : JSON.stringify(v)}`)
@@ -285,8 +287,13 @@ function ApprovalActions({ n }: { n: Notification }) {
           <Badge size="xs" tone={risk.tone}>
             {risk.label}
           </Badge>
-          {argLine && <span className="min-w-0 truncate font-mono text-2xs text-fg-subtle">{argLine}</span>}
+          {!whole && argLine && <span className="min-w-0 truncate font-mono text-2xs text-fg-subtle">{argLine}</span>}
         </div>
+      )}
+      {whole && (
+        <pre className="max-h-72 overflow-auto rounded-lg border border-border bg-sunken/50 px-2.5 py-2 font-mono text-xs break-words whitespace-pre-wrap text-fg" translate="no">
+          {whole}
+        </pre>
       )}
       {state ? (
         <div className="flex items-center gap-1.5 text-xs text-fg-subtle">

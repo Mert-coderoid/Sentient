@@ -124,6 +124,10 @@ Kodu almak için bilgisayarın başında olmak gerekmez:
 | Hiç tanıtılmamış yeni telefon | Güvenilecek kanal yoktur. Kod, daha önce tanıtılmış telefona gider ya da bilgisayarda okunur |
 | Oturum | Süresi dolmaz; `--forget` ile ya da tarayıcı verisi silinince biter |
 
+Uzaktan verilen iş telefon kopunca durmaz. Onay gerekirse „Onay gerekiyor“ kaydı oluşur ve ntfy haber verir; dokununca bildirim sayfası açılır, neyin onaylandığı orada tam görünür ve cevap yalnız orada verilir. Pencereye bakan kullanıcıya bildirim ancak 20 saniye cevapsız kalırsa gider. Görevin planı, sorusu, sonucu ve hatası, hatırlatmalar ve kapalı pencerede biten cevap da haber verilir. Bildirimde yalnız sabit cümle, görevin adı ya da hatırlatmanın metni bulunur (`ntfy/service.py`, `send_notices`).
+
+Komutlar ve betikler `terminal.hidden_folders` içindeki klasörleri, Sentient'in kendi verisini ve toplantı metinlerini boş görür; onay verilmiş olması bunu değiştirmez (`sandbox/fence.py`, bubblewrap gerekir). Koruma dalgınlığa ve kandırılmaya karşıdır: kaçmak için yazılmış bir komut kullanıcının başka programlarından veri isteyebilir, bu yüzden asıl sınır onaydır.
+
 Kodu yalnız `gateway.phone_login` hesabı isteyebilir, 10 dakikada en çok 3 kez. Kod isteğin cevabında ve günlükte yer almaz. Her yeni bağlantı ntfy ile haber verilir (`gateway/trusted.py`).
 
 Bildirime dokununca:
@@ -162,8 +166,11 @@ Bildirime dokununca:
 | Saatli kontrolün önerisi | Canlıda bir öneri üretildi, değeri %62 bulunduğu için (sınır %70) gönderilmedi; gönderilen bir öneri henüz yok |
 | Gece bakımı | Canlıda hatasız bitti (4 kayıt baktı); birleştirme ve çelişki çözme prova: uydurma kayıtlarla, yerel modelle (31.12.2026) |
 | Haftalık profil | `evolution.profile_own_words` açıkken kayıtlar kelimesi kelimesine yazılır, model çağrılmaz. Testle doğrulandı; canlıdaki ilk çalışması 06.01.2027 akşamı |
-| Tailscale üzerinden erişim ve kodla giriş | Canlı serviste telefon boyutundaki bir tarayıcıyla denendi; gerçek telefonda henüz denenmedi |
+| Tailscale üzerinden erişim ve kodla giriş | Canlı; gerçek telefon 31.12.2026 16.54'te, sayfadan istenen kodla mobil veri üzerinden bağlandı |
 | Özel posta sohbeti | Canlı serviste gerçek bir yazışmayla denendi: cevap Türkçe, sohbet tablosuna kayıt yok, ilk söz sayfa açıkken 1–2 saniye, soğukken 41 saniye |
+| Onay, görev, hatırlatma ve „cevabın hazır“ bildirimi | Test: telefon kopunca iş sürüyor, onay bildirim olarak bekliyor, sonuç haber veriliyor. Hatırlatma canlıda ntfy'a ulaştı (31.12.2026); gerçek bir onay ve görev henüz görülmedi |
+| Komut ve betiklerden gizlenen klasörler | Canlı hesapta ölçüldü (31.12.2026): 22 klasör boş, 4 dosya ve 133 toplantı metni 0 bayt göründü; Git, servisler ve Herdr çalıştı |
+| Toplantı metinlerinde arama | Canlı; 127 metin, 2.536 bölüm. Özetlerden alınan 40 başlığın 39'unda doğru toplantı ilk sırada. Aynı başlıkla konuşma metninin kendisi 40'ta 9 kez ilk sırada, 19 kez ilk 12'de |
 | Telefon ekranı | Uydurma verili kopyada, 393 piksel genişlikte ve dokunarak denendi: menü, sohbet, dosya ekleme, geçmiş, görev, hafıza, bildirim, ayarlar. Gerçek telefonda denenmedi |
 | Kullanıcı cevabından öğrenme | Prova, uydurma puanla 12 gün ileri: „Gereksiz“ ve „Zaten biliyorum“ denen iş yeniden söylenmedi, puansız olan 8. gün yeniden söylendi |
 | Türkçe, İngilizce ve Almanca görüntü okuma | Paketler 31.12.2026'da kuruldu, örnek görüntüler okundu (Almancada bir harf yanlış); gerçek bir ekte henüz görülmedi |

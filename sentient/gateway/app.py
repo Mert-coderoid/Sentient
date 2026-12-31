@@ -140,6 +140,12 @@ def create_app(sentient: SentientApp | None = None) -> FastAPI:
                 # every turn ends with one done, also when it broke (docs/API.md section 1, #334)
                 await send({"type": "done", "content": "", "session_id": session_id, "message_id": None,
                             "error": str(exc), "checks": []})
+            else:
+                if closed and ended:  # nobody saw it end: the phone's screen went dark, or the window was closed
+                    with contextlib.suppress(Exception):
+                        if not (await s.store.get_session(session_id) or {}).get("incognito"):
+                            await s.notify("info", "Your answer is ready.", title="Answer ready",
+                                           payload={"event": "reply_ready", "session_id": session_id})
             finally:
                 chain = turns.get(session_id) or []
                 if me in chain:

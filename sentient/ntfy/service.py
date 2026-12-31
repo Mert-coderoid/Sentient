@@ -1,4 +1,5 @@
-"""Suggestions on the phone through the user's own ntfy server, with buttons for the user's answer.
+"""Suggestions on the phone through the user's own ntfy server, with buttons for the user's answer, and plain notices of
+what waits for the user or was done for them: an approval, a task, a reminder, an answer. Those only open the page.
 
 Three answers are kept apart: how good a notice was (a rating), how the duty it is about stands (done, dropped, put
 off), and whether two connected things belong together. None of them says anything about the others. Nothing on the phone
@@ -15,6 +16,7 @@ import logging
 import re
 import time
 from datetime import UTC, datetime, timedelta
+from urllib.parse import quote
 
 import httpx
 
@@ -43,6 +45,9 @@ QUIET = 2  # priority of what only confirms an answer
 MAX_AGE = timedelta(hours=12)
 LOOK_EVERY_S = 60
 RETRY_S = 15
+APPROVAL_WAIT = timedelta(seconds=20)  # whoever looks at the window answers there
+TASK_EVENTS = {"approval_needed": "task_plan", "question": "task_question", "run_completed": "task_done", "run_failed": "task_failed",
+               "planning_failed": "task_failed"}
 _REPLY = re.compile(r"^s:([0-9a-f]{32}) ([a-z]{3,9})$")
 
 
@@ -69,6 +74,7 @@ class NtfyService(Service):
                 try:
                     if self.cfg.enabled:
                         await self.send_waiting()
+                        await self.send_notices()
                 except Exception as exc:
                     log.warning("the phone could not be reached: %s", type(exc).__name__)
                 try:
@@ -96,6 +102,52 @@ class NtfyService(Service):
                 "INSERT OR REPLACE INTO ntfy_sent(notification_id, sent_at) VALUES(?,?)", (r["nid"], now_iso())
             )
         return len(rows)
+
+    async def send_notices(self) -> int:
+        """What waits for the user, or is done, and hasn't gone out. The words are fixed here: what a tool, a page or a mail
+        says stays in the app."""
+        now, sent = datetime.now(UTC), 0
+        rows = await self.app.store.fetchall(
+            "SELECT n.id, n.kind, n.payload, n.read, n.created_at FROM notifications n LEFT JOIN ntfy_sent s ON s.notification_id = n.id"
+            " WHERE s.notification_id IS NULL AND n.kind IN ('approval', 'task', 'reminder', 'info') AND n.payload IS NOT NULL"
+            " AND n.created_at >= ? ORDER BY n.created_at", ((now - MAX_AGE).isoformat(),))
+        for r in rows:
+            payload = json.loads(r["payload"])
+            if r["kind"] == "approval":
+                if payload.get("status"):
+                    continue  # answered, or too late
+                if self.app.presence.in_app() and now - datetime.fromisoformat(r["created_at"]) < APPROVAL_WAIT:
+                    continue
+            elif r["read"]:
+                continue
+            if (said := await self._notice(r["kind"], payload)) is None:
+                continue
+            text, page, urgent = said
+            body = {"topic": self.cfg.topic, "title": self.app.config.assistant.name, "message": mask(text)[:500], "sequence_id": r["id"],
+                    "priority": 4 if urgent else QUIET if self.app.proactivity._quiet(now) else self.cfg.priority}
+            if at := self.app.config.gateway.phone_url:
+                body["click"] = f"{at.rstrip('/')}/#{page}"
+            await self._publish(body)
+            await self.app.store.execute("INSERT OR REPLACE INTO ntfy_sent(notification_id, sent_at) VALUES(?,?)", (r["id"], now_iso()))
+            sent += 1
+        return sent
+
+    async def _notice(self, kind: str, payload: dict) -> tuple[str, str, bool] | None:
+        """``(words, page, whether it can't wait)``, or None: not for the phone."""
+        language, event = self.app.config.assistant.language, payload.get("event")
+        if kind == "approval":
+            return say(language, "wants_yes", minutes=max(1, round(self.app.config.tools.approvals.timeout_s / 60))), "/notifications", True
+        if kind == "reminder":
+            row = await self.app.store.fetchone("SELECT message, label FROM reminders WHERE id = ?", (payload.get("reminder_id"),))
+            what = (row["message"] or row["label"]) if row else ""
+            return say(language, "reminds_of" if what else "time_is_up", what=what), "/notifications", True
+        if kind == "task" and event in TASK_EVENTS and payload.get("task_id"):
+            row = await self.app.store.fetchone("SELECT name FROM tasks WHERE id = ?", (payload["task_id"],))
+            return (say(language, TASK_EVENTS[event], task=(row["name"] if row else "") or "?"), f"/tasks/{quote(str(payload['task_id']), safe='')}",
+                    event in ("approval_needed", "question"))
+        if event == "reply_ready" and payload.get("session_id"):
+            return say(language, "reply_ready"), f"/chat/{quote(str(payload['session_id']), safe='')}", False
+        return None
 
     def _message(self, nid: str, text: str, answers: tuple[str, ...], priority: int | None = None) -> dict:
         cfg = self.cfg

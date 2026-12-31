@@ -1668,12 +1668,17 @@ class Agent:
         note: dict | None = None
         note_id: str | None = None
         note_payload: dict = {}
-        if ctx.channel in APP_CHANNELS and self.app is not None:
+        if self.app is not None and (ctx.channel in APP_CHANNELS or (ctx.channel == "desktop" and not ctx.incognito)):
             # another app cannot show this question (an MCP client drops the event and waits, #443; an API client
             # only gets text, #211), so the approval also lands as one notification the user can answer in the
             # app or on their phone; the answer reaches this same approval_id through the broker, whichever
             # surface sends it. One path for both: the channel service delivers and settles it (kind "approval").
-            if ctx.channel == "api":
+            # A chat in the user's own window gets one too: the card goes only to the window that asked, and a phone
+            # whose screen went dark would never see it again. While they look at the window it is only listed.
+            if ctx.channel == "desktop":
+                label, target = wording.get("risk_label") or "Changes something", wording.get("target")
+                message = f"{label}: {target}" if target else str(label)
+            elif ctx.channel == "api":
                 tool_name = tool_title(p.tool)
                 message = f'Another app asked Sentient to use "{tool_name}". Allow it?'
             else:
@@ -1705,9 +1710,10 @@ class Agent:
                 try:
                     note = await self.app.notify(
                         "approval", message, title="Approval needed", payload=note_payload, notification_id=note_id,
+                        silent=ctx.channel == "desktop" and self.app.presence.in_app(),
                     )
                 except Exception:
-                    if ctx.channel == "mcp":
+                    if ctx.channel != "api":
                         log.exception("could not post the approval notification")
                     else:  # an API turn has no other surface that could answer it: the turn fails instead (#211)
                         raise
