@@ -146,6 +146,9 @@ class ModelLimit(BaseModel):
     cache_write_usd: float = Field(gt=0, description="Price of input written to the 5-minute cache.")
     cache_read_usd: float = Field(gt=0, description="Price of input read from the cache.")
     daily_automatic_calls: int = Field(0, ge=0, description="Most calls a day that no chat message asked for.")
+    daily_test_automatic_calls: int = Field(
+        0, ge=0, description="How many of the daily automatic calls dev and test setups may use. The others are kept for live use."
+    )
     max_input_tokens: int = Field(15_000, ge=1, description="Longest request.")
     max_output_tokens: int = Field(4_000, ge=1, description="Longest reply, thinking included.")
 
@@ -162,6 +165,9 @@ class LimitsConfig(BaseModel):
     monthly_usd: float = Field(0.0, ge=0, description="Most all paid calls together may cost in a calendar month.")
     environment: Literal["live", "dev", "test"] = Field("live", description="How calls from this setup are marked.")
     daily_test_calls: int = Field(20, ge=0, description="Most calls a day from setups marked dev or test.")
+    monthly_test_usd: float = Field(
+        0.0, ge=0, description="The part of monthly_usd that setups marked dev or test may use. 0: they make no paid call."
+    )
     bytes_per_token: float = Field(
         2.0, ge=1, le=4, description="Used to judge a request's length before it is sent. Lower is more careful."
     )

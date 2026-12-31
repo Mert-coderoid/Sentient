@@ -263,7 +263,7 @@ async def test_a_stopped_stream_keeps_its_reservation(app, api):
 
 async def test_tests_and_live_use_share_the_month_but_tests_have_their_own_number(app, api):
     limits = app.config.models.limits
-    limits.environment, limits.daily_test_calls = "test", 2
+    limits.environment, limits.daily_test_calls, limits.monthly_test_usd = "test", 2, 1.0
     with jobs.as_kind("chat"):
         await app.llm.complete_text("fast", ASK)
         await app.llm.complete_text("fast", ASK)
@@ -271,6 +271,25 @@ async def test_tests_and_live_use_share_the_month_but_tests_have_their_own_numbe
         limits.environment = "live"
         await app.llm.complete_text("fast", ASK)
     assert [r["environment"] for r in rows(app)] == ["test", "test", "live"]
+
+
+async def test_tests_leave_the_automatic_calls_and_the_month_to_live_use(app, api):
+    limits = app.config.models.limits
+    limits.environment = "test"
+    await refused(app, api, "test setups", role="primary")  # nothing is set aside for tests by itself
+    limits.monthly_test_usd = 1.0
+    await refused(app, api, "kept for live use", role="primary")
+    limits.models[BIG].daily_test_automatic_calls = 1
+    await app.llm.complete_text("primary", ASK)
+    await refused(app, api, "kept for live use", role="primary")
+    limits.environment = "live"
+    for _ in range(3):
+        await app.llm.complete_text("primary", ASK)
+    await refused(app, api, "automatic calls for today", role="primary")  # both together still stay within the day's number
+    limits.environment, limits.monthly_test_usd = "test", 0.05
+    with jobs.as_kind("chat"):
+        await refused(app, api, "test setups", role="primary")
+    assert [r["environment"] for r in rows(app)] == ["test", "live", "live", "live"]
 
 
 async def test_an_existing_ledger_is_never_replaced(app, api):

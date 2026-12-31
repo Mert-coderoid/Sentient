@@ -164,9 +164,7 @@ class CallLimits:
                     if n >= limit.daily_automatic_calls:
                         raise BudgetReached(f"{model} has made its {n} automatic calls for today.")
                 if env != "live":
-                    n = db.execute("SELECT COUNT(*) FROM calls WHERE day = ? AND environment != 'live'", (day,)).fetchone()[0]
-                    if n >= self.cfg.daily_test_calls:
-                        raise BudgetReached(f"The {n} test calls for today are used up.")
+                    self._check_test_share(db, limit, model, month, day, reserved, automatic)
                 number = db.execute(
                     "INSERT INTO calls(month, day, started_at, environment, model, role, purpose, component, automatic,"
                     " estimated, reserved_usd) VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
@@ -177,6 +175,24 @@ class CallLimits:
             except sqlite3.Error as exc:
                 raise BudgetReached(f"The spending ledger can't be written ({exc}), so paid models are paused.") from exc
         return Ticket(int(number), model, limit, reserved, time.monotonic())
+
+    def _check_test_share(self, db: sqlite3.Connection, limit: ModelLimit, model: str, month: str, day: str, reserved: float, automatic: bool) -> None:
+        """Tests count toward the same totals as live use, but only up to a share of their own, so they never take a
+        planned live call away."""
+        tests = "FROM calls WHERE environment != 'live' AND"
+        spent = db.execute(f"SELECT COALESCE(SUM(COALESCE(cost_usd, reserved_usd)), 0) {tests} month = ?", (month,)).fetchone()[0]
+        if spent + reserved > self.cfg.monthly_test_usd:
+            raise BudgetReached(
+                f"test setups may spend ${self.cfg.monthly_test_usd:.2f} a month (models.limits.monthly_test_usd); ${spent:.2f} is used "
+                f"and this call could cost up to ${reserved:.2f}, so it wasn't sent."
+            )
+        n = db.execute(f"SELECT COUNT(*) {tests} day = ?", (day,)).fetchone()[0]
+        if n >= self.cfg.daily_test_calls:
+            raise BudgetReached(f"The {n} test calls for today are used up.")
+        if automatic:
+            n = db.execute(f"SELECT COUNT(*) {tests} day = ? AND model = ? AND automatic = 1", (day, model)).fetchone()[0]
+            if n >= limit.daily_test_automatic_calls:
+                raise BudgetReached(f"The other automatic calls of {model} are kept for live use today.")
 
     def settle(self, ticket: Ticket, usage: dict | None) -> float:
         """Replace the reservation with the real cost. Without token counts the reservation stays."""
