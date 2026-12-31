@@ -53,6 +53,7 @@ test('a time needs a digit, and repeat times read whole', () => {
   setDictionary(JSON.parse(readFileSync(new URL('../src/i18n/tr.json', import.meta.url), 'utf8')))
   assert.equal(translate('Every day at 21:00'), 'Her gün 21:00')
   assert.equal(translate('Every Monday ve Thursday at 9:00'), 'Her pazartesi ve perşembe 9:00')
+  assert.equal(translate('Every Monday, Wednesday ve Friday at 9:00'), 'Her pazartesi, çarşamba ve cuma 9:00')
   assert.equal(translate('Sunday at 18:30'), 'pazar 18:30')
   assert.equal(translate('Sunday at the lake with Anika'), 'Sunday at the lake with Anika')
   assert.equal(translate('Every client gets a call'), 'Every client gets a call')
