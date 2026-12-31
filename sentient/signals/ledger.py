@@ -446,7 +446,9 @@ class Ledger:
             raise
         for i, (row, item) in enumerate(chosen):
             await self._picked(row["key"], item, i in picked)
-        await self._became("judged", *(item["message"] for _, item in chosen))
+        parts = {r["id"] for r in await self.store.fetchall(  # of a long message that wait for the next question
+            f"SELECT json_extract(item, '$.message') AS id FROM signal_waiting WHERE item IS NOT NULL AND {FROM_TALKS}")}
+        await self._became("judged", *({item["message"] for _, item in chosen} - parts))
         await self._became("picked", *(chosen[i][1]["message"] for i in picked))
         await self._count("talks_read")
         return True

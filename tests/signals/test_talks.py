@@ -467,3 +467,15 @@ async def test_a_long_message_needs_less_of_what_was_said_before(app, local, pro
     await look(app, talks=[follow(projects, work)[0]])
     short, long = [len(w["before"]) for w in await waiting(app)]
     assert long == 150 < short <= talks.BEFORE_CHARS + 5
+
+
+async def test_a_long_message_counts_as_judged_when_all_of_it_was_read(app, local, projects, work):
+    c = Claude(work)
+    c.user("\n\n".join(f"{i}. {'bed ' * 90}" for i in range(15)))
+    local.pick = "nothing"
+    app.config.signals.judgements_per_day = 1
+    await look(app, NOW + timedelta(hours=1), talks=[follow(projects, work)[0]])
+    assert await waiting(app) and (await messages(app))[0]["judged_at"] is None
+    app.config.signals.judgements_per_day = 60
+    await look(app, NOW + timedelta(hours=2))
+    assert await waiting(app) == [] and (await messages(app))[0]["judged_at"]
