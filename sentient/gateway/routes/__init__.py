@@ -20,6 +20,7 @@ timeline                    : core (the activity timeline)
 folders                     : folders package (folders and Obsidian vaults as notes)
 meeting_texts               : meeting_texts package
 handset                     : handset package
+meetings                    : meetings package (meeting notes; also defines the /ws/capture WebSocket)
 reminders                   : reminders package (timers and one-off reminders)
 openai_api                  : core (the OpenAI-compatible chat API, #211)
 """
@@ -35,6 +36,7 @@ from sentient.gateway.routes import (
     integrations,
     mcp,
     meeting_texts,
+    meetings,
     memory,
     migrate,
     models,
@@ -84,6 +86,8 @@ ROUTERS = [
     folders.router,
     meeting_texts.router,
     handset.router,
+    meetings.router,
+    meetings.device_router,
     reminders.router,
     openai_api.router,
 ]

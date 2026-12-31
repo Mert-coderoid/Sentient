@@ -8,6 +8,7 @@ import { ActivityPage } from '@/features/activity/ActivityPage'
 import { EngineError, Splash } from '@/components/shell/EngineScreens'
 import { PhoneLogin } from '@/components/shell/PhoneLogin'
 import { TooltipProvider } from '@/components/ui'
+import { FilePreviewHost } from '@/features/files/FilePreview'
 import { ChannelsPage } from '@/features/channels/ChannelsPage'
 import { ChatPage } from '@/features/chat/ChatPage'
 import { HandsetPage } from '@/features/handset/HandsetPage'
@@ -17,6 +18,7 @@ import { holdScreenShare } from '@/features/chat/screenShare'
 import { DevicesPage } from '@/features/devices/DevicesPage'
 import { IntegrationsPage } from '@/features/integrations/IntegrationsPage'
 import { ChatGPTWelcome } from '@/features/models/ChatGPTWelcome'
+import { MeetingsPage } from '@/features/meetings/MeetingsPage'
 import { MemoryPage } from '@/features/memory/MemoryPage'
 import { NotificationsPage } from '@/features/notifications/NotificationsPage'
 import { OnboardingPage } from '@/features/onboarding/OnboardingPage'
@@ -36,7 +38,7 @@ import { installDemoData } from '@/lib/demo'
 import { installDomainEvents } from '@/lib/events'
 import { queryClient } from '@/lib/queryClient'
 import { resolveTheme } from '@/lib/theme'
-import { installChatEvents, isIncognito, useChat } from '@/stores/chat'
+import { installChatEvents, isIncognito, openingIncognito, useChat } from '@/stores/chat'
 import { useConnection } from '@/stores/connection'
 import { useNotificationStore } from '@/stores/notifications'
 import { useUI } from '@/stores/ui'
@@ -62,6 +64,7 @@ export function App() {
           <HashRouter>
             <GlobalCommands />
             <IncognitoCleanup />
+            <FilePreviewHost />
             <Routes>
               <Route element={<EngineGate />}>
                 <Route element={<BootstrapGate />}>
@@ -77,6 +80,7 @@ export function App() {
                     <Route path="/tasks" element={<TasksPage />} />
                     <Route path="/tasks/:taskId" element={<TasksPage />} />
                     <Route path="/activity" element={<ActivityPage />} />
+                    <Route path="/meetings/:meetingId?" element={<MeetingsPage />} />
                     <Route path="/memory" element={<MemoryPage />} />
                     <Route path="/integrations" element={<IntegrationsPage />} />
                     <Route path="/skills" element={<SkillsPage />} />
@@ -205,11 +209,14 @@ function IncognitoCleanup() {
   useEffect(() => {
     const prev = previous.current
     previous.current = current
-    if (current) visited.current.add(current)
+    if (current) {
+      visited.current.add(current)
+      openingIncognito.delete(current)
+    }
     const leaving = new Set(Object.keys(known))
     if (prev && isIncognito(prev)) leaving.add(prev)
     for (const id of leaving) {
-      if (id === current) continue
+      if (id === current || openingIncognito.has(id)) continue
       // named while its view was still open: that view is about to show it. Named after the user left: close it.
       if (!visited.current.has(id) && onNewIncognito) continue
       visited.current.delete(id)

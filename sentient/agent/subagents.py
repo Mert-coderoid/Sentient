@@ -35,7 +35,13 @@ from typing import Any
 
 from sentient import paths
 from sentient.agent import reader
-from sentient.agent.loop import Budget, LoopResult, action_call_history, history_to_openai
+from sentient.agent.loop import (
+    Budget,
+    LoopResult,
+    action_call_history,
+    browser_click_history,
+    history_to_openai,
+)
 from sentient.llm.events import Error, TextDelta, ToolCallEvent, ToolResultEvent
 from sentient.llm.jobs import detached
 from sentient.services import Service, cancel_tasks
@@ -255,10 +261,11 @@ class SubagentManager(Service):
         return bool(t and not t.done())
 
     # ------------------------------------------------------------------ actions
-    async def cancel_for_session(self, session_id: str) -> int:
-        """Cancel the helpers a chat started (before the chat is deleted). Returns how many were running."""
+    async def cancel_for_session(self, session_id: str, *, since: str = "") -> int:
+        """Cancel the helpers a chat started (before the chat is deleted), or only those started from ``since`` on (it
+        is rewound to there). Returns how many were running."""
         rows = await self.app.store.fetchall(
-            "SELECT id FROM subagents WHERE session_id = ? AND status = 'running'", (session_id,)
+            "SELECT id FROM subagents WHERE session_id = ? AND status = 'running' AND started_at >= ?", (session_id, since)
         )
         tasks = [t for r in rows if (t := self._tasks.get(r["id"])) is not None and not t.done()]
         return await cancel_tasks(tasks, timeout=10) if tasks else 0
@@ -608,6 +615,7 @@ class SubagentManager(Service):
                 if resumed:
                     job.messages = self._carry_on_messages(job)
                     result.action_call_history.extend(action_call_history(job.messages, self.app.registry))
+                    result.browser_click_history.extend(browser_click_history(job.messages))
                 else:
                     job.messages = [
                         {"role": "system", "content": self._system_prompt(private=not allowed)},

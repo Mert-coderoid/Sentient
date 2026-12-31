@@ -33,7 +33,7 @@ import mimetypes
 import re
 import time
 import weakref
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
@@ -62,7 +62,7 @@ from sentient.agent.excerpt import whole_entries
 from sentient.agent.fit import SPARE, Fitted, fit
 from sentient.agent.prompt import build_system_prompt, frame_api_request, mark_outside
 from sentient.agent.sources import AnswerSources
-from sentient.agent.toolselect import ALWAYS_TOOLS, ToolSelector, is_local_model
+from sentient.agent.toolselect import ALWAYS_TOOLS, ToolSelector, is_local_model, tools_of_last_turn
 from sentient.app_names import clean_app_name, framed_app_name
 from sentient.config.schema import ModelLimit, SentientConfig
 from sentient.files.extract import extract_text, is_image
@@ -108,6 +108,8 @@ from sentient.skills.loader import SkillLibrary
 from sentient.store.db import Store, after_watermark, new_id, next_watermark, now_iso
 from sentient.tools import sensitive
 from sentient.tools.base import (
+    SIGN_IN_KEY,
+    SIGN_IN_TOOLS,
     UNPROMPTED_ORIGINS,
     Risk,
     Tool,
@@ -215,6 +217,7 @@ REPEAT_NUDGE = (
 # Incognito chats (#154): tools that would keep something from the chat are never offered or run, and the model is
 # told so it does not promise to remember. Without ``chat.incognito_uses_memory`` the memory tools go too: that is the
 # turn's ``memory_allowed`` decision (#525). ``run_loop`` leaves both out of every run of the chat, helpers included.
+MAX_SKILL_TOOLS = 8  # tools a skill's text can add to a chat reply that wasn't offered them
 INCOGNITO_LEARNING_TOOLS = frozenset({"memory_remember", "skill_save"})
 # A /v1 turn while openai_api.allow_memory is off (#479) is a turn without memory (``Agent.memory_allowed``), so
 # ``MEMORY_TOOLS`` (memory_forget included) are left out of it and of everything it starts, in code. memory_remember
@@ -366,17 +369,45 @@ _MEMORY_CLAIM_WORDS = frozenset({
 _CLAIM_DETAIL_SKIP = frozenset({"i", "i've", "i'll", "i'm", "am", "pm", "yes", "got", "sure"})
 
 
+def _browser_submit(name: str, arguments: dict) -> bool:
+    """A browser call that can itself submit a page: a click, an Enter press, typing with submit, or a replay.
+    Recorded with the clicks so a purchase completed by a button that does not sound like buying
+    ("Confirm", "Kaufen") is never corrected as unmade (#632 review)."""
+    if name == "browser_click":
+        return True
+    if name == "browser_press":
+        return str(arguments.get("key") or "").strip().lower() in {"enter", "return", "numpadenter"}
+    if name == "browser_replay":  # a shown task, whose steps may well end in an order
+        return True
+    return name == "browser_type" and str(arguments.get("submit")).strip().lower() in {"true", "1", "yes", "y", "on", "t"}
+
+
+def _submitted(name: str, res: Any) -> bool:
+    """Whether the call did what it was asked. A replay says ``done``; one that paused before a step has not (#632 review)."""
+    return name != "browser_replay" or (isinstance(res, dict) and res.get("done") is True)
+
+
+def _unsure(name: str, res: Any, failed: bool) -> bool:
+    """Whether a call may have submitted something although it didn't finish. A replay that stopped at a step says whether
+    it had clicked a button by then: that button may have ordered already (#632 review)."""
+    if name == "browser_replay" and isinstance(res, dict) and "step" in res:
+        return res.get("already_clicked") is True
+    return failed
+
+
 def browser_click_history(rows: list[dict]) -> list[dict]:
-    """Completed browser-click outcomes in stored chat history, oldest first (#402)."""
+    """Completed browser-click outcomes in stored chat history, oldest first (#402). Enter presses and
+    ``browser_type`` submits are recorded too, under their own names (#632 review)."""
     calls: dict[str, dict] = {}
     out: list[dict] = []
     for row in rows:
         if row.get("role") == "assistant":
             for call in _normalize_tool_calls(row.get("tool_calls")):
-                if call["function"]["name"] == "browser_click":
+                arguments = _arguments(call["function"].get("arguments"))
+                if _browser_submit(call["function"]["name"], arguments):
                     calls[call["id"]] = {
-                        "name": "browser_click",
-                        "target": _arguments(call["function"].get("arguments")).get("ref", ""),
+                        "name": call["function"]["name"],
+                        "target": arguments.get("ref", "") or arguments.get("key", ""),
                     }
             continue
         if row.get("role") != "tool":
@@ -395,6 +426,10 @@ def browser_click_history(rows: list[dict]) -> list[dict]:
             # click solely because its trailing URL was cut for model context.
             content = str(row.get("content") or "")
             res = {"ok": True} if re.search(r'"ok"\s*:\s*true\b', content) else {}
+            if re.match(r'\s*\{\s*"done"\s*:\s*true\b', content):  # a replay's first field, before its long page text
+                res["done"] = True
+            if re.match(r'\s*\{\s*"already_clicked"\s*:\s*true\b', content):
+                res.update(already_clicked=True, step=0)
             clicked = re.search(r'"clicked"\s*:\s*"((?:[^"\\]|\\.)*)"', content)
             if clicked is not None:
                 with contextlib.suppress(ValueError):
@@ -403,8 +438,9 @@ def browser_click_history(rows: list[dict]) -> list[dict]:
         err = _error_text(res)
         call.update(
             declined=declined,
-            ok=isinstance(res, dict) and res.get("ok") is True and not err and outcomes.result_problem(res) is None,
-            uncertain=not declined and bool(err),
+            ok=isinstance(res, dict) and (res.get("ok") is True or call["name"] == "browser_replay")
+            and _submitted(call["name"], res) and not err and outcomes.result_problem(res) is None,
+            uncertain=not declined and _unsure(call["name"], res, bool(err)),
         )
         if isinstance(res, dict) and res.get("clicked"):
             call["target"] = str(res["clicked"])
@@ -423,7 +459,7 @@ def action_call_history(rows: list[dict], registry) -> list[dict]:
                 tool = registry.get(call["function"]["name"]) if registry is not None else None
                 kind = outcomes.kind_of(tool)
                 if kind not in outcomes.KINDS:
-                    others[call["id"]] = tool
+                    others[call["id"]] = (tool, call["function"]["name"])
                 else:
                     calls[call["id"]] = {
                         "kind": kind,
@@ -438,15 +474,31 @@ def action_call_history(rows: list[dict], registry) -> list[dict]:
         call = calls.pop(call_id, None)
         raw = str(row.get("content") or "")
         if call is None:
-            if (tool := others.pop(call_id, None)) is not None:
+            if (other := others.pop(call_id, None)) is not None:
+                tool, tool_name = other
                 try:
                     res, _ = json.JSONDecoder().raw_decode(raw.lstrip())
                 except ValueError:  # cut short: it may well have worked, so it counts as unsure
                     res = {}
                 res = res if isinstance(res, dict) else {}
+                approval = row.get("approval")
+                if (
+                    isinstance(approval, dict) and approval.get("risk_label") == PURCHASE_LABEL
+                    and not (rule_levels.is_handed_off(res) or res.get("try_run"))
+                ):
+                    # a call the approval card called a Purchase (#632): its outcome is purchase evidence
+                    declined = bool(res.get("declined"))
+                    err = _error_text(res)
+                    out.append({
+                        "kind": "purchase", "declined": declined,
+                        "ok": not declined and not err and outcomes.result_problem(res) is None,
+                        "uncertain": not declined and bool(err) and err.startswith("tool did not finish"),
+                        "targets": [str(approval["target"])] if approval.get("target") else [],
+                    })
                 failed = bool(res.get("declined") or _error_text(res)) or outcomes.result_problem(res) is not None
-                if not failed and outcomes.untracked_action(tool, res):
-                    out.append({"kind": outcomes.OTHER, "declined": False, "ok": True, "uncertain": False, "targets": []})
+                if tool is not None and not failed and outcomes.untracked_action(tool, res):
+                    out.append({"kind": outcomes.OTHER, "declined": False, "ok": True, "uncertain": False,
+                                "targets": [], "tool": tool_name})
             continue
         body = raw.lstrip()
         try:
@@ -488,6 +540,12 @@ def action_call_history(rows: list[dict], registry) -> list[dict]:
             uncertain=not declined and bool(err) and err.startswith("tool did not finish"),
         )
         out.append(call)
+        approval = row.get("approval")
+        if isinstance(approval, dict) and approval.get("risk_label") == PURCHASE_LABEL:
+            out.append({
+                "kind": "purchase", "declined": declined, "ok": call["ok"], "uncertain": call["uncertain"],
+                "targets": [str(approval["target"])] if approval.get("target") else [],
+            })
     return out
 
 
@@ -545,6 +603,19 @@ def _error_text(res: Any) -> str | None:
     if isinstance(res, dict) and res.get("error"):
         return str(res["error"])[:500]
     return None
+
+
+def _met_sign_in(messages: list[dict]) -> bool:
+    """True when ``web_fetch`` brought back a sign-in page earlier in this transcript. The key is looked for as JSON:
+    inside a page's own text its quotes would be escaped."""
+    fetches = {
+        c.get("id") for m in messages for c in m.get("tool_calls") or []
+        if (c.get("function") or {}).get("name") == "web_fetch"
+    }
+    return bool(fetches) and any(
+        m.get("role") == "tool" and m.get("tool_call_id") in fetches and f'"{SIGN_IN_KEY}": "' in str(m.get("content"))
+        for m in messages
+    )
 
 
 @dataclass
@@ -761,6 +832,7 @@ class Agent:
         self._turn_tasks: weakref.WeakSet[asyncio.Task] = weakref.WeakSet()  # tasks running a chat reply
         # session id -> chat turns not finished yet, counted until their last write (incognito cleanup waits, #154)
         self._busy: dict[str, int] = {}
+        self._holds: dict[str, asyncio.Event] = {}  # chats whose messages are being moved (#188), set when that is done
         # one at a time per chat: trusting it again and a group member's new message (ADR 0029), so a message that
         # arrives while the user trusts the chat always leaves it marked
         self._mark_locks: dict[str, asyncio.Lock] = {}
@@ -775,6 +847,24 @@ class Agent:
     def is_busy(self, session_id: str) -> bool:
         """True from the start of a chat turn until its last write (the final or stopped reply) is done."""
         return self._busy.get(session_id, 0) > 0
+
+    @contextlib.contextmanager
+    def hold(self, session_id: str) -> Iterator[bool]:
+        """While this is open no reply starts in the chat: a new one waits. False, and nothing is held, when one runs or
+        another holds it (#188)."""
+        if self.is_busy(session_id) or session_id in self._holds:
+            yield False
+            return
+        done = self._holds[session_id] = asyncio.Event()
+        try:
+            yield True
+        finally:
+            del self._holds[session_id]
+            done.set()
+
+    async def _not_held(self, session_id: str) -> None:
+        while (done := self._holds.get(session_id)) is not None:
+            await done.wait()
 
     def create_turn_task[T](self, coro: Coroutine[Any, Any, T]) -> asyncio.Task[T]:
         """Start a detached chat task owned by Stop before its first step, through its final cleanup."""
@@ -1026,6 +1116,7 @@ class Agent:
         repeat_nudge: bool = False,
         fallback: bool = False,
         interrupt: Callable[[], bool] | None = None,
+        skill_tools: bool = False,
     ) -> AsyncIterator[AgentEvent]:
         """Stream a tool-calling conversation. Mutates ``messages`` and fills ``result``.
 
@@ -1050,6 +1141,9 @@ class Agent:
         With ``repeat_nudge`` (chat) the model is first told once to try something else, and a stop ends
         the turn with a plain reply instead of an error. Yields everything except ``Done``.
 
+        ``skill_tools``: ``tool_names`` is a guess at what the message needs (``ToolSelector``), not a limit, so a skill
+        read in this run adds the tools its text names (#166).
+
         With ``fallback`` (a chat's own model, #312), a ``model`` that fails before it says anything is replaced by the
         role's own model for the rest of the run, and a ``Notice`` says so once.
         """
@@ -1062,10 +1156,9 @@ class Agent:
             # whoever built the list (a chat turn, a helper, a task), a run is never offered more than its turn
             # (#525): nothing that would keep something from an incognito chat (#154), and no memory tools without
             # memory. A call made anyway is refused as not offered, and the tools themselves refuse too.
-            names = tool_names if tool_names is not None else [t.name for t in self.registry.tools()]
-            if ctx.incognito:
-                names = [n for n in names if n not in INCOGNITO_LEARNING_TOOLS]
-            tool_names = names if ctx.memory_allowed else without_memory_tools(names)
+            tool_names = self._allowed_here(tool_names if tool_names is not None else [t.name for t in self.registry.tools()], ctx)
+        if tool_names is not None and _met_sign_in(messages):  # earlier in this run, before a pause or a nudge
+            tool_names = self._with_sign_in_tools(tool_names, ctx)
         tools = self.registry.openai_schemas(tool_names) or None
         result.tool_result_limit = await self.tool_result_limit(role, model)
         rounds = max_rounds or self.config.models.max_tool_rounds
@@ -1283,6 +1376,15 @@ class Agent:
                     correction = f"\n\nCorrection: {note}"
                     text_acc += correction
                     yield TextDelta(text=correction, **ev)
+                note = outcomes.unmade_purchase_note(
+                    text_acc, result.action_calls, result.action_call_history,
+                    browser_clicks=result.browser_clicks, browser_click_history=result.browser_click_history,
+                    history_complete=result.action_history_complete, **asked,
+                )
+                if note and f"Correction: {note}" not in text_acc:
+                    correction = f"\n\nCorrection: {note}"
+                    text_acc += correction
+                    yield TextDelta(text=correction, **ev)
                 result.text = text_acc
                 result.messages = messages
                 return
@@ -1291,6 +1393,10 @@ class Agent:
                 return
             # a delete for good becomes its app's trash version unless the user asked for it to be permanent (#142);
             # swapped before the call is saved, so the transcript, approvals and second look all see the trash call
+            for i, tc in enumerate(tool_calls):
+                tool = self.registry.get(tc.name)
+                if tool is not None and tool.fill_fn is not None and (args := tool.fill_fn(tc.arguments, ctx)) is not None:
+                    tool_calls[i] = ToolCall(id=tc.id, name=tc.name, arguments=args)
             made.update(_call_key(tc.name, tc.arguments) for tc in tool_calls)
             swapped = self._prefer_trash(tool_calls, messages, ctx)
             if swapped and tool_names is not None:
@@ -1383,6 +1489,14 @@ class Agent:
                     res, is_error, _ms = p.outcome or (None, True, 0)
                     if p.tool is not None and p.preset is None and not is_error and not _error_text(res):
                         result.findings.append((p.tc.name, untrusted_source(p.tool, self.registry), res))
+                        if skill_tools and tool_names is not None and p.tc.name == "skill_view" and isinstance(res, dict):
+                            more = self._tools_named_in(str(res.get("body") or ""), ctx, tool_names)
+                            if more:
+                                tool_names = [*tool_names, *more]
+                                tools = self.registry.openai_schemas(tool_names) or None
+                        elif tool_names is not None and p.tc.name == "web_fetch" and isinstance(res, dict) and res.get(SIGN_IN_KEY):
+                            tool_names = self._with_sign_in_tools(tool_names, ctx)
+                            tools = self.registry.openai_schemas(tool_names) or None
             ruled = next((p for p in plans if p.rule_stop), None)
             if ruled is not None:  # an "ask" rule and nobody to ask: end the run and say why
                 assert ruled.preset is not None
@@ -1437,6 +1551,15 @@ class Agent:
             history_complete=result.action_history_complete, **asked,
         )
         # the model may copy an earlier correction from the chat into its reply: one is enough (#488)
+        if note and f"Correction: {note}" not in result.text:
+            correction = f"\n\nCorrection: {note}"
+            result.text += correction
+            yield TextDelta(text=correction, **ev)
+        note = outcomes.unmade_purchase_note(
+            result.text, result.action_calls, result.action_call_history,
+            browser_clicks=result.browser_clicks, browser_click_history=result.browser_click_history,
+            history_complete=result.action_history_complete, **asked,
+        )
         if note and f"Correction: {note}" not in result.text:
             correction = f"\n\nCorrection: {note}"
             result.text += correction
@@ -1532,7 +1655,7 @@ class Agent:
             if refusal:
                 return _CallPlan(tc=tc, tool=None, preset=({"error": refusal}, True, 0))
         if tool is None or not (tool_names is None or tc.name in tool_names):
-            return _CallPlan(tc=tc, tool=None, preset=({"error": f"unknown tool {tc.name}"}, True, 0))
+            return _CallPlan(tc=tc, tool=None, preset=({"error": self._unknown_tool(tc.name, tool_names)}, True, 0))
         plan = _CallPlan(tc=tc, tool=tool, risk=tool.risk, level=rule)
         if "_raw" in tc.arguments and len(tc.arguments) == 1:
             plan.preset = self._raw_arguments_error(tool, tc)
@@ -2034,16 +2157,16 @@ class Agent:
         if ran and p.host:
             ctx.visited.add(p.host)
         err = _error_text(res)
-        if tc.name == "browser_click":
+        if _browser_submit(tc.name, tc.arguments):
             approval = p.approval or {}
             result.browser_clicks.append({
                 "name": tc.name,
                 "declined": declined,
-                "ok": ran and not is_error and not err and outcomes.result_problem(res) is None,
-                "uncertain": ran and is_error,
+                "ok": ran and not is_error and not err and _submitted(tc.name, res) and outcomes.result_problem(res) is None,
+                "uncertain": ran and _unsure(tc.name, res, is_error),
                 "target": str(
                     res.get("clicked") or approval.get("target") or tc.arguments.get("ref", "")
-                ) if isinstance(res, dict) else tc.arguments.get("ref", ""),
+                ) if isinstance(res, dict) else tc.arguments.get("ref", "") or tc.arguments.get("key", ""),
             })
         if tc.name == "memory_remember":  # a near-duplicate it skipped or a fact sent to Review worked too (#526)
             result.memory_saves.append({"ok": ran and not is_error and not err and outcomes.result_problem(res) is None})
@@ -2062,6 +2185,19 @@ class Agent:
         if (action := outcomes.action_call(p.tool, tc.arguments, res, ran=ran, declined=declined,
                                            is_error=is_error, err=err, check=check)) is not None:
             result.action_calls.append(action)  # the run's own record, so a reply cannot invent the action (#492)
+        approval = p.approval or {}
+        if approval.get("risk_label") == PURCHASE_LABEL and not (
+            isinstance(res, dict) and (res.get("handed_off") or res.get("try_run"))
+        ):
+            # a call the approval card called a Purchase (#632): recorded so a reply cannot invent the order,
+            # and a declined or failed one words the correction
+            result.action_calls.append({
+                "kind": "purchase", "declined": declined,
+                "ok": ran and not is_error and not err and outcomes.result_problem(res) is None,
+                "uncertain": ran and is_error,
+                "targets": [str(approval["target"])] if approval.get("target") else [],
+                "clicks": len(result.browser_clicks),  # how many came before it, to tell which was last
+            })
         if (is_error or err) and err != DECLINED:
             result.tool_errors.append({"name": tc.name, "error": err or str(res)[:500]})
         elif check is not None and check.get("ok") is False:  # the call said it worked but did not (#165)
@@ -2305,6 +2441,7 @@ class Agent:
         turn_id = new_id()
         ev = {"session_id": session_id, "turn_id": turn_id}
         attachments = attachments or []
+        await self._not_held(session_id)
         self._busy[session_id] = self._busy.get(session_id, 0) + 1
         if (current := asyncio.current_task()) is not None:
             self._session_tasks.setdefault(session_id, set()).add(current)
@@ -2442,7 +2579,8 @@ class Agent:
                         recent_plugins.add(t.plugin)
             try:
                 tool_names = await self.tool_selector.select(
-                    user_text, model=turn_model or self.llm.model_for(role), recent_plugins=recent_plugins
+                    user_text, model=turn_model or self.llm.model_for(role), recent_plugins=recent_plugins,
+                    last_tools=tools_of_last_turn(history, self.registry),
                 )
             except Exception as exc:  # selection must never break a turn
                 log.warning("tool selection failed, offering all tools: %s", exc)
@@ -2467,6 +2605,7 @@ class Agent:
             async for event in self.run_loop(
                 messages, ctx, result=result, role=role, model=turn_model, tool_names=tool_names,
                 persist=persist, source="chat", ev=ev, steer=steer, repeat_nudge=True, fallback=chat_model is not None,
+                skill_tools=True,
             ):
                 if isinstance(event, TextDelta):
                     partial += event.text
@@ -2557,7 +2696,7 @@ class Agent:
                     self._spawn(
                         self._extract(
                             said, memory_review.for_context(ctx), session_id, ctx.memory_scope,
-                            own=not from_app,
+                            own=not from_app, message_id=user_message_id,
                         ), "memory"
                     )
                 if self.config.chat.auto_title and session and (session.get("title") or "") == (user_text or "")[:60]:
@@ -2578,6 +2717,7 @@ class Agent:
                             "skills_viewed": result.skills_viewed,
                             "user_text": said,
                             "reply": result.text,
+                            "message_id": message_id,
                         },
                     )
 
@@ -2618,6 +2758,7 @@ class Agent:
         chat, voice, messaging apps and the Activity timeline show it as usual. No model is called."""
         started = time.perf_counter()
         ev = {"session_id": session_id, "turn_id": new_id()}
+        await self._not_held(session_id)
         self._busy[session_id] = self._busy.get(session_id, 0) + 1
         if (current := asyncio.current_task()) is not None:
             self._session_tasks.setdefault(session_id, set()).add(current)
@@ -2963,6 +3104,31 @@ class Agent:
             0,
         )
 
+    @staticmethod
+    def _allowed_here(names: list[str], ctx: ToolContext) -> list[str]:
+        if ctx.incognito:
+            names = [n for n in names if n not in INCOGNITO_LEARNING_TOOLS]
+        return names if ctx.memory_allowed else without_memory_tools(names)
+
+    def _tools_named_in(self, text: str, ctx: ToolContext, offered: list[str]) -> list[str]:
+        """The tools a skill's text names that aren't ``offered`` yet, at most ``MAX_SKILL_TOOLS``: those the user turned
+        off stay off."""
+        visible = {t.name for t in self.registry.tools()} - set(offered)
+        return self._allowed_here([w for w in dict.fromkeys(re.findall(r"\w+", text)) if w in visible], ctx)[:MAX_SKILL_TOOLS]
+
+    def _with_sign_in_tools(self, offered: list[str], ctx: ToolContext) -> list[str]:
+        """``offered`` plus the browser tools that read a page behind a sign-in (#111). They never act in the page: a
+        run whose plan has no browser in it doesn't get to click or type."""
+        visible = {t.name for t in self.registry.tools()} - set(offered)
+        return [*offered, *self._allowed_here([n for n in SIGN_IN_TOOLS if n in visible], ctx)]
+
+    def _unknown_tool(self, name: str, offered: Any) -> str:
+        """The refusal of a tool that isn't there. Small models call a skill by its name as if it were one."""
+        reads = self.skills is not None and (offered is None or "skill_view" in offered)
+        skill = self.skills.get(name.strip().lower().replace("_", "-")) if reads else None
+        hint = f'. "{skill.name}" is a skill: call skill_view with name "{skill.name}", then do what it says' if skill else ""
+        return f"unknown tool {name}{hint}"  # the start is how others tell it from a tool that was removed (tools/rules.py)
+
     async def _run_tool(self, tc: ToolCall, ctx: ToolContext) -> tuple[Any, bool, int]:
         tool = self.registry.get(tc.name)
         if tool is None:
@@ -3031,25 +3197,33 @@ class Agent:
 
     async def _extract(
         self, user_text: str, review: dict | None = None, session_id: str | None = None, scope: str | None = None,
-        *, own: bool = True,
+        *, own: bool = True, message_id: str | None = None,
     ) -> None:
         """Mine incoming text for facts; the assistant's reply is mostly restated context and produced junk memories.
         With ``review`` (the chat read outside content) a fact is held for the user's review unless the user's own
         words back all of it (#234); instruction-shaped ones are always held. New facts go in the chat's ``scope``.
         ``own=False`` when the words are not the user's at all (an MCP app's chat, #443, or an API turn, #211):
-        facts are still mined, but nothing in them counts as the user's own backing, so the review always holds."""
+        facts are still mined, but nothing in them counts as the user's own backing, so the review always holds.
+        ``message_id``: the user's message; once they took it back (#188) nothing more is saved from it."""
         assert self.memory is not None
         if len(user_text.split()) < 4:
             return
         try:
             results = await self.memory.extract_and_store(
                 user_text, self.config.assistant.user_name, own=own, session_id=session_id,
+                **({"still": lambda: self._in_chat(session_id, message_id)} if session_id and message_id else {}),
                 **({"review": review} if review else {}),
                 **({"scope": scope} if scope and scope != memory_scopes.PERSONAL else {}),
             )
             self._publish_memory(results, session_id)
         except Exception as exc:
             log.warning("background extraction failed: %s", exc)
+
+    async def _in_chat(self, session_id: str, message_id: str) -> bool:
+        """False once the user went back to before this message (#188)."""
+        return await self.store.fetchone(
+            "SELECT 1 FROM messages WHERE id = ? AND session_id = ?", (message_id, session_id)
+        ) is not None
 
     async def _auto_title(self, session_id: str, user_text: str, reply: str, *, private: bool = False) -> None:
         """``private``: the turn had no memory, so Claude Code's own account details stay out of the title (#533)."""
@@ -3074,7 +3248,8 @@ class Agent:
             log.debug("auto title failed: %s", exc)
 
     async def _flush_memory(
-        self, transcript: str, untrusted: str = "", session_id: str | None = None, scope: str | None = None
+        self, transcript: str, untrusted: str = "", session_id: str | None = None, scope: str | None = None,
+        still: Callable[[], Awaitable[bool]] | None = None,
     ) -> None:
         """Let the memory package keep durable facts from turns about to be folded into a summary. In a chat that
         read outside content they are held for the user's review (ADR 0021)."""
@@ -3084,6 +3259,8 @@ class Agent:
         held = {"review": memory_review.note(untrusted, session_id=session_id)} if untrusted else {}
         if scope and scope != memory_scopes.PERSONAL:
             held["scope"] = scope  # the chat's memory scope (#155)
+        if still is not None:
+            held["still"] = still
         try:  # publishes its own memory.updated, with the chat so it can offer Undo (#234)
             await flush(transcript, self.config.assistant.user_name, session_id=session_id, **held)
         except Exception as exc:
@@ -3093,7 +3270,7 @@ class Agent:
         """The user and assistant messages of a chat that are not in its summary yet, oldest first."""
         after, params = after_watermark(upto, "created_at", "rowid")  # same-tick messages are not skipped (#236)
         return await self.store.fetchall(
-            f"SELECT rowid, id, role, name, content, created_at FROM messages WHERE session_id = ? AND {after}"
+            f"SELECT rowid, id, role, name, content, created_at, copied_from FROM messages WHERE session_id = ? AND {after}"
             " AND role IN ('user','assistant') AND content IS NOT NULL ORDER BY created_at, rowid",
             (session_id, *params),
         )
@@ -3143,18 +3320,21 @@ class Agent:
             # Trusting a chat does not turn another app's words into the owner's statements when they are
             # compressed later. Keep their source in the transcript and hold any extracted facts for review.
             api_source = API_SOURCE if any(r["role"] == "user" and r["name"] == API_SOURCE for r in older) else ""
-            lines = []
+            lines, new = [], []
             for row in older:
                 source = f"(from {API_SOURCE}) " if row["role"] == "user" and row["name"] == API_SOURCE else ""
                 content = row["content"] or ""
                 if self.config.integrations.hide_one_time_codes:  # a summary would keep a code for good (#128)
                     content = hide_secrets(content)
                 lines.append(f"{row['role']}: {source}{content[:800]}")
+                if not row["copied_from"]:
+                    new.append(lines[-1])
             transcript = "\n".join(lines)
-            if flush:
+            if flush and new:  # copies in a fork (#188) were learned from where they were said
                 await self._flush_memory(
-                    transcript, (session or {}).get("untrusted") or api_source, session_id,
+                    "\n".join(new), (session or {}).get("untrusted") or api_source, session_id,
                     memory_scopes.of_session(self.config, session),
+                    still=lambda: self._in_chat(session_id, older[-1]["id"]),
                 )
             kept, prev = chat_summary.split((session or {}).get("context_summary"))
             with claude_code.private(private):
@@ -3170,9 +3350,12 @@ class Agent:
                 log.warning("the summary of the older part of chat %s came back empty; it is tried again later", session_id)
                 return
             await self.store.execute(
-                "UPDATE sessions SET context_summary = ?, context_upto = ? WHERE id = ?",
+                # not when the chat was rewound to before these turns meanwhile (#188)
+                "UPDATE sessions SET context_summary = ?, context_upto = ? WHERE id = ?"
+                " AND EXISTS (SELECT 1 FROM messages WHERE id = ? AND session_id = sessions.id)",
                 (chat_summary.join(chat_summary.merge(kept, self._instructions(session, older)), summary),
-                 next_watermark(upto, older, "created_at", "rowid"), session_id),
+                 next_watermark(upto, older, "created_at", "rowid"), session_id,
+                 older[-1]["id"]),
             )
         except ModelRefused as exc:  # #474
             log.warning("no model could summarise the older part of the chat; it is tried again later: %s", exc)

@@ -28,10 +28,14 @@ import { ContextGauge } from './ContextMeter'
 import { ChatModelMenu } from './ChatModelMenu'
 import { PlanIndicator } from './PlanIndicator'
 import { filterCommands, parseSlash, slashQuery, SlashMenu, type SlashCommand } from './slash'
+import { draftOf, keepDraft, registerBox } from './drafts'
 import type { useAttachments } from './useAttachments'
 import { useDictation } from './useDictation'
 
-const drafts = new Map<string, string>()
+export interface Inject {
+  text: string
+  nonce: number
+}
 
 export interface ComposerProps {
   draftKey: string
@@ -49,7 +53,7 @@ export interface ComposerProps {
   onChatModelChange?: (model: string | null) => void
   autoFocus?: boolean
   /** Imperative text injection (suggestions). */
-  inject?: { text: string; nonce: number } | null
+  inject?: Inject | null
   /** How full the model's context was after its latest call in this chat (#131). */
   context?: ContextMeter | null
   className?: string
@@ -71,7 +75,7 @@ export function Composer({
   chatModel,
   onChatModelChange
 }: ComposerProps) {
-  const [text, setText] = useState(() => drafts.get(draftKey) ?? '')
+  const [text, setText] = useState(() => draftOf(draftKey))
   const [menuIndex, setMenuIndex] = useState(0)
   const [menuDismissed, setMenuDismissed] = useState(false)
   const textarea = useRef<HTMLTextAreaElement>(null)
@@ -93,9 +97,8 @@ export function Composer({
   const commands = query === null || menuDismissed ? [] : filterCommands(query)
   const menuOpen = commands.length > 0
 
-  useEffect(() => {
-    drafts.set(draftKey, text)
-  }, [draftKey, text])
+  useEffect(() => keepDraft(draftKey, text), [draftKey, text])
+  useEffect(() => registerBox(draftKey, setText), [draftKey])
 
   useEffect(() => {
     setMenuIndex(0)
@@ -132,7 +135,7 @@ export function Composer({
 
   const clear = () => {
     setText('')
-    drafts.delete(draftKey)
+    keepDraft(draftKey, '')
   }
 
   const runCommand = (command: SlashCommand, arg: string): boolean => {

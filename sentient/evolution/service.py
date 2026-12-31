@@ -28,6 +28,7 @@ import re
 import shutil
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
 from sentient.evolution import prompts
 from sentient.evolution.log import log_event
@@ -106,6 +107,11 @@ def _names(value: Any) -> list[str]:
         if name and name not in out:
             out.append(name)
     return out
+
+
+def _short(text: str, limit: int = 80) -> str:
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 def _error_lines(value: Any, limit: int = 5) -> list[str]:
@@ -258,6 +264,7 @@ class EvolutionService(Service):
             " LEFT JOIN evolution_reviews r ON r.target = 'session:' || s.id"
             " WHERE s.updated_at <= ? AND s.updated_at >= ? AND (r.activity_at IS NULL OR r.activity_at <= s.updated_at)"
             " AND s.incognito = 0"  # skills are never learned from an incognito chat (#154)
+            " AND s.rewound_from IS NULL"  # nor from turns the user took back (#188)
             " ORDER BY s.updated_at",
             (cutoff, lookback),
         )
@@ -265,7 +272,7 @@ class EvolutionService(Service):
         for r in rows:
             after, params = after_watermark(r["activity_mark"] or r["activity_at"] or "", "created_at", "id")
             n = await self.app.store.fetchone(
-                f"SELECT COUNT(*) AS n FROM messages WHERE session_id = ? AND role = 'tool' AND {after}",
+                f"SELECT COUNT(*) AS n FROM messages WHERE session_id = ? AND role = 'tool' AND copied_from IS NULL AND {after}",
                 (r["id"], *params),
             )
             if n and int(n["n"]) >= cfg.min_tool_calls_for_review:
@@ -352,7 +359,8 @@ class EvolutionService(Service):
 
     async def review_session(self, session_id: str, *, force: bool = False) -> dict:
         store = self.app.store
-        if await store.is_incognito(session_id):  # never learned from (#154)
+        session = await store.get_session(session_id)
+        if session and (session["incognito"] or session["rewound_from"]):  # never learned from (#154), nor taken back (#188)
             return {"reviewed": False, "decision": "skipped"}
         target = f"session:{session_id}"
         prev = await store.fetchone(
@@ -365,7 +373,7 @@ class EvolutionService(Service):
             dict(r)
             for r in await store.fetchall(
                 "SELECT id, role, content, tool_calls, name, created_at FROM messages"
-                f" WHERE session_id = ? AND {after} ORDER BY created_at, rowid",
+                f" WHERE session_id = ? AND copied_from IS NULL AND {after} ORDER BY created_at, rowid",
                 (session_id, *params),
             )
         ]
@@ -374,7 +382,7 @@ class EvolutionService(Service):
                 dict(r)
                 for r in await store.fetchall(
                     "SELECT id, role, content, tool_calls, name, created_at FROM messages WHERE session_id = ?"
-                    " ORDER BY created_at, rowid",
+                    " AND copied_from IS NULL ORDER BY created_at, rowid",
                     (session_id,),
                 )
             ]
@@ -386,8 +394,13 @@ class EvolutionService(Service):
         if tool_calls < self.app.config.evolution.min_tool_calls_for_review:
             await self._record_review(target, activity_at, tool_calls, "skipped", None, mark)
             return {"reviewed": False, "decision": "skipped"}
+        last = {"session_id": session_id, "message_id": rows[-1]["id"]}
         async with self._review_lock:
-            decision, skill = await self._review(transcript, label="Conversation transcript", origin={"session_id": session_id})
+            decision, skill = await self._review(
+                transcript, label="Conversation transcript", origin={"session_id": session_id}, turn=last
+            )
+        if skill is None and await self._taken_back(last):  # what is left of the chat is reviewed again
+            return {"reviewed": False, "decision": "skipped"}
         await self._record_review(target, activity_at, tool_calls, decision, skill, mark)
         return {"reviewed": True, "decision": decision, "skill": skill}
 
@@ -452,7 +465,7 @@ class EvolutionService(Service):
         await self._record_review(target, finished, calls, decision, skill)
         return {"reviewed": True, "decision": decision, "skill": skill}
 
-    async def _review(self, transcript: str, *, label: str, origin: dict) -> tuple[str, str | None]:
+    async def _review(self, transcript: str, *, label: str, origin: dict, turn: dict | None = None) -> tuple[str, str | None]:
         lib = self.app.skills
         skills = "\n".join(f"- {s.name}: {s.description}" for s in lib.list()) or "(none)"
         pending = "\n".join(f"- {s.name}: {s.description}" for s in lib.list_pending()) or "(none)"
@@ -474,13 +487,14 @@ class EvolutionService(Service):
             return "error", None
         if not isinstance(raw, dict):
             return "none", None
-        name = await self.propose_skill(raw, origin=origin)
+        name = await self.propose_skill(raw, origin=origin, turn=turn)
         if name is None:
             return "none", None
         return ("patch" if lib.get_active_file(name) else "create"), name
 
-    async def propose_skill(self, raw: dict, *, origin: dict) -> str | None:
-        """Validate a reviewer/curator answer and stage it in skills/pending. Returns the skill name."""
+    async def propose_skill(self, raw: dict, *, origin: dict, turn: dict | None = None) -> str | None:
+        """Validate a reviewer/curator answer and stage it in skills/pending. Returns the skill name. Nothing is staged
+        once the user took back ``turn``, the last one it was learned from (#188)."""
         lib = self.app.skills
         decision = str(raw.get("decision") or raw.get("action") or "none").strip().lower()
         if decision not in {"create", "patch"}:
@@ -506,6 +520,8 @@ class EvolutionService(Service):
         report = await self.check_skill(name, validate, origin=origin, description=description, body=body)
         if skill_checks.failure(report):
             return None  # a skill whose own check fails isn't proposed (#386)
+        if turn is not None and await self._taken_back(turn):
+            return None
         lib.write(
             name, description, body,
             author=existing.author if existing else "assistant",
@@ -654,6 +670,95 @@ class EvolutionService(Service):
         return {"name": name, "description": description, "verdict": vetting["verdict"],
                 "references": [r.path for r in refs], "kind": src.kind, "where": src.where}
 
+    # ------------------------------------------------------------------ learning from being shown (#166)
+    async def skill_from_recording(self, recording: Any, *, about: str = "") -> dict:
+        """A skill in pending from a workflow the user showed in the browser: its ``replay.json`` holds the steps, the
+        SKILL.md says when and how to replay them. The model only names it, and sees the steps without the values the
+        user typed; without a usable answer the site's name does. The words of the steps are the website's, so the draft
+        gets the safety check of skills from outside. Raises ``LearnError`` when nothing useful was recorded."""
+        from sentient.agent.prompt import mark_outside
+        from sentient.browser.record import step_text
+        from sentient.browser.replay import FILE
+        from sentient.skills import learn, vet
+
+        lib = self.app.skills
+        script = recording.script()
+        steps, inputs = script["steps"], script["inputs"]
+        if not any(s["do"] in {"click", "type", "choose", "check", "press"} for s in steps):
+            raise learn.LearnError("Sentient didn't see any steps to repeat. Press Show a task again, and do the task in the "
+                                   "window that opens.")
+        site = (urlsplit(script["start_url"]).hostname or "a website").removeprefix("www.")
+        about = " ".join(about.split())[:300]
+        lines = [step_text(s) for s in steps]
+        # what the user typed isn't for the model that names the skill, and an address can hold a search
+        named = [f"Open {urlsplit(s['url']).hostname}" if s["do"] == "open" else line for s, line in zip(steps, lines, strict=True)]
+        raw: Any = {}
+        try:
+            raw = await self.app.llm.complete_json("fast", [
+                {"role": "system", "content": prompts.RECORDING_SYSTEM},
+                {"role": "user", "content": prompts.RECORDING_USER.format(
+                    about=f"The user says it is for: {about}\n" if about else "", site=site,
+                    inputs=", ".join(i["label"] for i in inputs) or "nothing",
+                    steps=mark_outside("\n".join(f"{n}. {line}" for n, line in enumerate(named, 1)), site))},
+            ])
+        except Exception as exc:
+            log.warning("naming a recorded skill failed, using the site's name: %s", exc)
+        raw = raw if isinstance(raw, dict) else {}
+
+        def said(key: str, limit: int) -> str:
+            return " ".join(str(raw.get(key) or "").split())[:limit] if isinstance(raw.get(key), str) else ""
+
+        title = said("title", 80) or about[:80] or f"Task on {site}"
+        description = said("description", 300) or (f"{about}. " if about else "") + f"Repeats a task the user showed on {site}."
+        base = next((n for n in (slugify(said("name", 64)), slugify(title), slugify(site)) if valid_name(n)), "shown-task")
+        name, n = base, 1
+        while lib.get_any(name) or (lib.pending_dir / name).exists():
+            n += 1
+            name = f"{base[:58]}-{n}"
+        when = raw.get("when_to_use")
+        when = [" ".join(str(w).split())[:200] for w in when if str(w).strip()][:4] if isinstance(when, list) else []
+        call = f'`browser_replay` with skill "{name}"'
+        if inputs:
+            call += " and inputs " + json.dumps({i["name"]: f"<{i['label']}>" for i in inputs}, ensure_ascii=False)
+        needs = [f"- `{i['name']}`: {i['label']}. When shown it was {json.dumps(_short(i['example']), ensure_ascii=False)}."
+                 for i in inputs] or ["- Nothing changes from one time to the next."]
+        body = "\n".join([
+            f"# {title}", "", "## When to use", *[f"- {w}" for w in when or [description]], "",
+            "## Inputs and access", *needs, f"- The web browser, signed in to {site} if it needs that.", "",
+            "## Procedure",
+            f"1. Call {call}. It repeats the recorded steps by itself. Fill in every input from the request; ask the user "
+            "for one you can't tell.",
+            "2. If it pauses before a step that buys, sends or deletes, call the tool it names, which asks the user. Then go "
+            "on the way it says.",
+            "3. If it stops because the page is different, do that step with `browser_snapshot`, `browser_click` and "
+            "`browser_type`, then go on the way it says.", "",
+            "The recorded steps:", "", *[f"- {line}" for line in lines], "",
+            "## Verification", "- `browser_replay` returned `done`, and the page it shows has what the user asked for.", "",
+            "## Output", "- Tell the user what the last page says, in a sentence or two.", "",
+            "## Approval", "- Normal tool approval rules. The replay never buys, sends or deletes by itself.",
+        ])
+        path = lib.write(name, description, body, author="assistant", tags=["browser", "shown"],
+                         requires_tools=["browser"], pending=True,
+                         browser_profile=recording.profile)  # "default" too, or it would run in the chat's profile
+        folder = path.parent
+        try:
+            (folder / FILE).write_text(json.dumps(script, indent=1, ensure_ascii=False), encoding="utf-8")
+            vetting = vet.vet_folder(folder, source="shown", origin=script["start_url"])
+            await vet.record_import(self.app.store, name, vetting)
+            await lib.record_patch(name, "pending_review", self.app.store)
+        except BaseException:
+            shutil.rmtree(folder, ignore_errors=True)
+            with contextlib.suppress(Exception):
+                await vet.forget(self.app.store, name)
+            raise
+        await log_event(self.app.store, "skill_learned", {
+            "name": name, "pending": True, "reason": f"You showed it on {site}", "source": "shown",
+            "origin": script["start_url"], "verdict": vetting["verdict"], "steps": len(steps), "via": "app",
+        })
+        self.app.bus.publish("skill.updated", {"name": name, "state": "pending_review"})
+        return {"name": name, "description": description, "verdict": vetting["verdict"], "steps": lines,
+                "inputs": inputs, "warnings": recording.warnings}
+
     # ------------------------------------------------------------------ repair during use
     async def handle_repair_event(self, event: dict) -> list[str]:
         """Record skill outcomes for a finished chat turn or task run and propose fixes. Returns proposed names."""
@@ -670,6 +775,12 @@ class EvolutionService(Service):
                 log.exception("skill repair failed for %s", kind)
         return []
 
+    async def _taken_back(self, turn: dict) -> bool:
+        """The user went back to before this reply (#188): it says nothing about a skill any more."""
+        return bool(turn.get("message_id")) and await self.app.store.fetchone(
+            "SELECT 1 FROM messages WHERE id = ? AND session_id = ?", (turn["message_id"], turn["session_id"])
+        ) is None
+
     async def _on_turn(self, data: dict) -> list[str]:
         sid = data.get("session_id")
         if not sid:
@@ -678,37 +789,49 @@ class EvolutionService(Service):
         if await store.is_incognito(sid):  # an incognito chat never shapes skills (#154)
             return []
         proposed: list[str] = []
+        if await self._taken_back(data):  # before anything else: the turn before it can still be corrected
+            return []
         prev = self._last_skill_turn.pop(sid, None)
+        if prev and await self._taken_back({"session_id": sid, **prev}):
+            prev = None
         user_text = str(data.get("user_text") or "")
         if prev and user_text and prev.get("turn_id") != data.get("turn_id"):
             what = await self.detect_correction(str(prev.get("reply") or ""), user_text)
+            if await self._taken_back(data):  # while the model read it
+                if not await self._taken_back({"session_id": sid, **prev}):
+                    self._last_skill_turn[sid] = prev
+                return []
             if what is not None:
                 excerpt = await self._session_excerpt(sid)
                 for name in prev["skills"]:
+                    if await self._taken_back(data):
+                        return proposed
                     await lib.record_outcome(name, False, store, revert_success=True)
                     done = await self.repair_skill(
                         name, reason=f"You corrected the result: {what}",
                         failure=f"The user corrected the reply on the next message.\nUser said: {user_text[:600]}",
                         transcript=excerpt, origin={"session_id": sid, "turn_id": prev.get("turn_id")},
-                        failure_kind="user_correction",
+                        failure_kind="user_correction", turn=data,
                     )
                     if done:
                         proposed.append(done)
         skills = _names(data.get("skills_viewed"))
-        if not skills:
+        if not skills or await self._taken_back(data):
             return proposed
         errors = _count(data.get("tool_errors"))
         if errors:
             excerpt = await self._session_excerpt(sid)
             lines = _error_lines(data.get("tool_errors"))
             for name in skills:
+                if await self._taken_back(data):
+                    return proposed
                 await lib.record_outcome(name, False, store)
                 done = await self.repair_skill(
                     name, reason=f"{errors} tool call{'s' if errors != 1 else ''} failed while following it"
                     + (f" ({lines[0][:120]})" if lines else ""),
                     failure="Tool errors in this turn:\n" + ("\n".join(f"- {x}" for x in lines) or f"- {errors} errors"),
                     transcript=excerpt, origin={"session_id": sid, "turn_id": data.get("turn_id")},
-                    failure_kind="tool_errors",
+                    failure_kind="tool_errors", turn=data,
                 )
                 if done and done not in proposed:
                     proposed.append(done)
@@ -716,7 +839,7 @@ class EvolutionService(Service):
         for name in skills:
             await lib.record_outcome(name, True, store)
         self._last_skill_turn[sid] = {
-            "turn_id": data.get("turn_id"), "skills": skills, "reply": str(data.get("reply") or "")[:1500],
+            "turn_id": data.get("turn_id"), "message_id": data.get("message_id"), "skills": skills, "reply": str(data.get("reply") or "")[:1500],
         }
         while len(self._last_skill_turn) > MAX_TRACKED_TURNS:
             self._last_skill_turn.pop(next(iter(self._last_skill_turn)))
@@ -807,8 +930,10 @@ class EvolutionService(Service):
 
     async def repair_skill(
         self, name: str, *, reason: str, failure: str, transcript: str, origin: dict, failure_kind: str,
+        turn: dict | None = None,
     ) -> str | None:
-        """Ask the fast model for a fix and stage it as a pending proposal. Never activates anything."""
+        """Ask the fast model for a fix and stage it as a pending proposal. Never activates anything. Nothing is staged
+        once the user took back ``turn``, the chat turn that showed the problem (#188)."""
         if not self.app.config.evolution.skill_repair:
             return None
         lib = self.app.skills
@@ -864,6 +989,8 @@ class EvolutionService(Service):
                                         body=body)
         if skill_checks.failure(report):
             return None  # the fix doesn't pass the skill's own check (#386)
+        if turn is not None and await self._taken_back(turn):
+            return None
         lib.write(
             name, description, body, author=current.author, tags=current.tags,
             requires_tools=current.requires_tools, pending=True, created_by_review=current.created_by_review,

@@ -4,7 +4,9 @@ import { Outlet } from 'react-router'
 import { useEffect } from 'react'
 import { toast } from 'sonner'
 import { BrowserPanel } from '@/features/browser/BrowserPanel'
+import { YourTurnBar } from '@/features/browser/YourTurn'
 import { NotificationsPanel } from '@/features/notifications/NotificationsPanel'
+import { RecordingBar } from '@/features/meetings/RecordingBar'
 import { useActivityPing } from '@/hooks/useActivityPing'
 import { useNarrow } from '@/hooks/useNarrow'
 import { getBridge } from '@/lib/bridge'
@@ -47,7 +49,9 @@ export function AppShell() {
         <main className={cn('relative flex min-w-0 flex-1 flex-col overflow-hidden border-t border-border bg-surface', !narrow && 'rounded-tl-xl border-l')}>
           <EngineBanner />
           <AlarmBanner />
+          <RecordingBar />
           <StoppedBanner />
+          <YourTurnBar />
           <div className="min-h-0 flex-1">
             <Outlet />
           </div>

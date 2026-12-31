@@ -96,7 +96,7 @@ Envelope: `{"type": "task.updated", "data": {...}, "ts": "..."}`
 | `memory.forgotten` | `{id, source, label, counts, at}` (`counts`: **ForgetCounts** without `source`): "Also forget what Sentient learned from it" ran when a source was disconnected (#153, section 7); the window refreshes memories, chats and Activity |
 | `skill.updated` | `{name, state: "active"\|"pending_review"\|"stale"\|"archived"\|"rejected"\|"deleted"}` |
 | `mcp.review` | `{server, reason?: "new"\|"changed", tools?: [tool names on the server], needed}`: an MCP server's tools wait for review, or the user answered (section 5) |
-| `session.updated` | `{session_id, title?, model?, memory_scope?, untrusted?}`: only what changed. `title` after a rename or an automatic title; `model` (`null` = the default) after the chat's model was picked; `memory_scope` (the scope it uses now) after its memories were picked (section 2); `untrusted` when the chat's outside-content mark changes (it read outside content, a group member wrote, or the user trusted it again: `""`, section 10) |
+| `session.updated` | `{session_id, title?, model?, memory_scope?, untrusted?, messages?: true}`: only what changed (`messages`: read the chat's messages again, it was rewound, put back or forked). `title` after a rename or an automatic title; `model` (`null` = the default) after the chat's model was picked; `memory_scope` (the scope it uses now) after its memories were picked (section 2); `untrusted` when the chat's outside-content mark changes (it read outside content, a group member wrote, or the user trusted it again: `""`, section 10) |
 | `session.deleted` | `{session_id, reason?: "incognito"}`: a chat was deleted (`DELETE /api/sessions/{id}`, or an incognito chat closed by the engine, section 2) |
 | `rule_proposal.updated` | **RuleProposal** (section 2, rules from chat): a new "Make this a rule?" card, or one the user answered |
 | `approval_grants.updated` | `{count}`: a task or timed grant was added, revoked or ran out (section 2, "Scoped answers"); refetch `GET /api/approvals/grants` |
@@ -111,6 +111,7 @@ Envelope: `{"type": "task.updated", "data": {...}, "ts": "..."}`
 | `import.updated` | **MemoryImportJob** (section 19): an import from ChatGPT, Claude or OpenClaw started, read a batch or finished |
 | `backup.updated` | `{what: "backup"\|"snapshot"\|"restore_staged"\|"restore_cancelled"\|"restore_dismissed", name?, source?}` (section 20): refetch `GET /api/backups` |
 | `folders.updated` | `{id, removed?: true, progress?: {done, total}}` (section 22): a folder was added, removed or queued, or a look through it started, moved on (at most once a second) or ended; refetch `GET /api/folders` |
+| `meetings.updated` | `{id, recording, removed?: true}` (section 25): a meeting changed; `recording` is the id of the meeting being recorded now, or null. Refetch `GET /api/meetings`; a client that records another id stops its microphone |
 | `reminder.updated` | **Reminder** (section 23): a timer or reminder was set, cancelled or went off, or a ringing alarm was stopped or snoozed |
 
 ---
@@ -352,6 +353,28 @@ accept or loosen a rule.
   had read (`""` when it was clean: nothing changes and nothing is logged). A clear logs an `event` row in the chat
   (content `{event, was, via, upto}`) and publishes `session.updated` `{untrusted: ""}`. Without `upto` it covers
   everything stored. 404 unknown chat, 422 an `upto` that isn't a message of this chat. No tool can do this.
+- `POST /api/sessions/{id}/rewind` `{message_id}` → `{ok, rewound_id, text, attachments, removed, done}` (#188): go back to
+  before one of the user's messages. That message and everything after it leave the chat, so the model doesn't see them
+  any more; the chat's summary is written again from what is left when it
+  held some of them. They are set aside, not deleted: Activity still shows
+  what Sentient did there, while search, conversation summaries and learning leave them out. What was already saved to
+  memory stays. `text` and `attachments` are the message, to edit and send again (empty when another app wrote
+  it), `removed` counts the user's messages that went and `done` the things Sentient changed in those turns, which stay
+  done. Helpers started in those turns are stopped. The outside-content mark stays. 404 unknown chat or message; 409 with
+  a plain `detail` while a reply is running, for a message that isn't the user's own or was added to a running reply, and
+  in a chat another app writes in (`mcp`). A message sent while the turns move waits until they have. Publishes
+  `session.updated` with `messages: true`.
+- `POST /api/sessions/{id}/rewind/undo` `{rewound_id}` → `{ok}`: put those turns back. 409 once the user wrote something
+  new in the chat (a background helper reporting back doesn't count), or while a later rewind of it isn't undone; 404 when they are gone.
+  When "About you" was refreshed between the two, the messages that come back are not read for it again: it reads
+  forward from the newest message it has seen.
+- `POST /api/sessions/{id}/fork` `{message_id?}` → `{session_id}` (#188): a new `desktop` chat that starts with a copy of this
+  one, up to the end of the turn `message_id` is in (all of it without one). It keeps the chat's model, memory scope,
+  incognito, outside-content mark and visited sites, but no "Allow for this chat" answers. The copies have `copied_from`
+  (the first message's id): Activity, search, memory and skill learning count each message once.
+  An incognito fork gets its own copy of the files that are deleted with the first chat (selected text, screen captures,
+  saved long results). `message_id` may be any message, also a reply. 404 unknown chat or message; 409 with a plain
+  `detail` while a reply is running, for a chat without messages, and in a chat another app writes in (`mcp`).
 - `DELETE /api/sessions/{id}` → `{ok}` (helpers the chat started are cancelled first; text selected in another app
   and screen captures attached to it are deleted with it, see "Files" below; publishes `session.deleted`)
 - `GET /api/sessions/{id}/messages?limit=500` → raw transcript rows, oldest first (404 when the chat doesn't exist, e.g. a
@@ -477,9 +500,27 @@ accept or loosen a rule.
   that text (`Windows.ApplicationModel.DataTransfer.Clipboard.DeleteItemFromHistory`). Copy, which the user asks for,
   stays in history.
 - `GET /api/files` → `[{name, size, mime, modified_at}]`
-- `GET /api/files/content/{name}` → the file bytes; 404 when it is gone. `HEAD` answers the same without the bytes:
+- `GET /api/files/content/{name}?version=` → the file bytes (`version`: a kept earlier version, below); 404 when it is gone. `HEAD` answers the same without the bytes:
   a chat shows an attachment whose file is gone as "No longer available", never another file.
 - `DELETE /api/files/{name}` → `{ok}`
+- `GET /api/files/preview/{name}?version=` (#183) → `{name, bytes, modified_at, kind, html?, text?, note}`: what the file
+  looks like. `kind`: `page` (`html`: Word, Excel, PowerPoint, Markdown and CSV files as a plain page made by
+  `sentient.files.preview`, with everything in the file escaped; a web page as it is), `text` (`text`), `pdf` and `image`
+  (the window draws them from the file's bytes) or `none`. `note` is one sentence on what is left out, or null. The
+  window shows `html` in a frame with `sandbox="allow-popups"`: no script in it runs, and a link opens in the browser.
+- `GET /api/files/versions/{name}` → `{versions: [{id, saved_at, replaced_at, bytes}], keep_days}`, the newest first:
+  copies kept when `document_create` or `file_write` wrote over the file ("File snapshots" in section 10).
+- `POST /api/files/use-version` `{name, version}` → `{ok}`: puts that version back. What it replaces is kept as a
+  version too. 404 when the version is gone, 409 when the file can't be replaced (open in another app) or no copy of it
+  as it is now can be kept (over the size limit, or snapshots are off); `detail` says which.
+
+**Finished files** (#183). The tool `document_create(name, content)` (risk write, internal, no approval) makes a file from
+Markdown, and the ending of `name` picks the kind: `.docx`, `.xlsx` (each table is a sheet; formulas are saved with their
+result, and ones that reach outside the file stay text), `.pptx` (a slide for each `##` heading, `Notes:` for the
+speaker), `.pdf` (printed by the installed Edge or Chrome without a window, in a temporary profile, scripts and network
+off) or `.html`. Pictures come from the files folder only. Returns `{saved, kind, path, bytes, slides?, note?,
+earlier_version_kept?}` or `{error}`. The file is made beside the old one and moved over it, so the old one stays whole
+when making it fails.
 
 ### Tools
 - `GET /api/tools` → `[{id, display_name, description, category, icon, auth, selection_hint, tools: [{name, description, risk}]}]`
@@ -573,7 +614,7 @@ when `openai_api.allow_memory` is on too (below).
   insights, notes or profile files in its prompt (only Sentient's persona, with the user's configured name in it
   written as "the user", #552, plus a note saying they aren't available),
   and `memory_recall`, `memory_search_by_source`, `memory_search_history`, `history_semantic_search`,
-  `history_time_search`, `user_model_ask` and `memory_forget` are left out of its tools and refused if called anyway.
+  `history_time_search`, `user_model_ask`, `memory_forget`, `meeting_search` and `meeting_read` are left out of its tools and refused if called anyway.
   This is the turn's one memory decision (section 10, "Turns without memory"), so the same holds for every helper,
   reader call and script the turn starts.
   `memory_remember` stays, and what it saves waits for review; its answer gives back the fact as the turn wrote it and
@@ -968,7 +1009,7 @@ task-creation prompt sets it for requests like "every morning"; a window the req
  "result": {"summary": "markdown", "links_created": [{"url": "", "description": ""}], "links_found": [...], "files_created": [{"filename": "", "description": ""}], "tools_used": ["gmail"]},
  "error": null, "retry_of": "run id this run retries|null",
  "pending_question": {"question": "Which flight should I book?", "options": ["IndiGo 07:10", "Air India 09:40"], "asked_at": "...",
-                      "kind": "question|limit|stuck", "reason": "...|null"} | null,
+                      "kind": "question|limit|stuck", "reason": "...|null", "page": {"url", "profile"}|null} | null,
  "last_activity_at": "...|null",
  "memory_sources": [MemorySource],
  "sources": [AnswerSource],
@@ -1189,7 +1230,7 @@ When it isn't there:
 Code, never a model, checks what a call that should change something really did, right after it runs
 (`sentient/agent/outcomes.py`). Checked: tools that declare `Tool.outcome` (`"email"|"message"|"file"|"event"|"home"`)
 or `Tool.verify`, and every MCP tool that is not a look-up (its kind guessed from its name: `send_email` is `email`).
-Today that is `file_write`, `gmail_send`, `gmail_reply`, `gmail_forward`, `email_imap_send`, `email_imap_reply`,
+Today that is `file_write`, `document_create`, `gmail_send`, `gmail_reply`, `gmail_forward`, `email_imap_send`, `email_imap_reply`,
 `email_imap_forward`, `gcal_create_event`, `gcal_quick_add`,
 `slack_post_message`, `slack_reply_in_thread`, `discord_send_message`, `whatsapp_send_message`, the Home Assistant
 actions (`home_assistant_turn_on`/`turn_off`/`set_temperature`/`activate_scene`/`run_script`/`open_cover`/`close_cover`/
@@ -1199,7 +1240,7 @@ the user declined or undid, a try run's noted call and a call handed to the user
    non-empty `failed`/`errors`/`rejected`/`bounced`/`not_sent` list, looked for one level down too (an MCP result's
    `structured` part, or `content` that is JSON). Text `content` starting with "Error" or "Failed" counts as failed.
 2. Read back, where the tool declares `verify(arguments, result, ctx) -> {ok, detail?}` (sync or async, 15 s at most):
-   `file_write` reads the file (it exists and holds what was written, line endings aside), Gmail finds the sent
+   `file_write` reads the file (it exists and holds what was written, line endings aside), `document_create` opens it again, Gmail finds the sent
    message with the `SENT` label, Google Calendar finds the event and it is not cancelled. Home Assistant (#386)
    waits a moment (0.5 s), then reads each device's state again (`GET /api/states/<id>`, about once a second, for
    `integrations.home_assistant_check_s` seconds in all, default 4, 0 turns it off) until it is as asked: on or off
@@ -1356,12 +1397,20 @@ chat work as for any question. Checked deterministically; no model decides.
   gets `Waiting for your answer: ...` and the notification is `kind: "task"`, title `"<task name> is stuck"`, message
   `Sentient is stuck on '<task name>': <reason>. Open it to help or cancel.`, `payload: {task_id, event: "question",
   run_id, question, options, stuck: true, reason}`.
+- A step only the user can do in the browser (#111) also has `page: {url, profile}` and the options `Continue`, `Skip this step`
+  and `Cancel`. The app opens that page with `POST /api/browser/take-over` (section 12); handing the browser back answers
+  `Continue`. Its notification is titled `"<task name> needs you"`.
 - Answering (`POST .../answer`, a button, or a reply in a paired chat; case, spaces and a final `.`/`!` ignored):
   `Cancel` cancels the run (progress `Cancelled after getting stuck.`). `Try again`, `Skip this step` or any other text
   adds a note for the model (try again and differently if it fails the same way / skip that step and say so in the
   final answer / the user's own words) and the run carries on from its transcript.
 - Tools can say a step needs the user by returning `{"error": "...", "needs_user": "<plain reason>"}`.
-- The executor is told to call `ask_user` when only the user can get past a step (a login, a CAPTCHA, a code).
+- A browser page that wants the user to sign in (a password field and little else; its result has `sign_in`) always pauses the
+  run. `web_fetch` marks such a page the same way, and the run then also gets the reading browser tools to open it with. An
+  address the user's own request names is opened in the browser by `web_fetch` itself: it returns the page if they are signed
+  in there, else the run pauses.
+- The executor is told to call `browser_ask_user` (on an open page) or `ask_user` when only the user can get past a step
+  (a login, a CAPTCHA, a code).
 - Swarm workers and fixed-call runs are not watched; they have their own time limit.
 
 ### Missed runs (catch-up)
@@ -1834,7 +1883,7 @@ right away, as before, and suggestions already held are listed in Notifications 
 link only the site counts, because tracking codes differ in every copy). An event that moves back to a time the user
 dismissed has changed too. Events the user declined are left out.
 An event that moved to, from or within today or the next 12 hours, or was cancelled then, becomes a `calendar_change` suggestion written by
-code, and suggestions about how it was before expire (also when it is cancelled on a later day, which says nothing, or moved and nothing new is suggested). Only code gives the
+code, and suggestions about how it was before expire (also when it is cancelled on a later day, which says nothing: a suggestion about several events goes on about the others, without another alert; or moved and nothing new is suggested). Only code gives the
 types `calendar_change` and `dismissed_item_changed`; the model is never offered them.
 When a dismissed item really changed (the same event, email conversation, or sender and subject, with another
 fingerprint), code lets it back in: the reasoner's prompt leaves the dismissed suggestion out of what was already suggested
@@ -2516,7 +2565,8 @@ Server → client:
 - `{"type": "audio", "format": "wav", "sentence_index": 0, "text", "session_id"}` followed by one binary frame (a complete PCM16 mono WAV for that sentence or first clause; `text` is what is spoken, markdown/URLs/code removed)
 - with `audio_format: "pcm16"`: `{"type": "audio", "format": "pcm16", "sample_rate", "bytes", "frames", "sentence_index", "text", "session_id"}` followed by exactly `frames` binary frames of raw PCM16 mono (`bytes` in total)
 - the wake chime uses the same messages with `"earcon": true, "sentence_index": -1, "text": ""`
-- `{"type": "audio_end", "session_id", "sentences", "metrics": {audio_ms?, stt_ms?, first_token_ms?, first_sentence_ms?, first_tts_ms?, first_audio_ms?, tts_ms?, total_ms}}` after every turn, or once, early, as `{"type": "audio_end", "session_id", "interrupted": true, "reason": "client"|"barge_in"|"cancelled"}` when speech is cut short (at most one `audio_end` per turn; metrics are milliseconds from the end of the utterance)
+- `{"type": "audio_end", "session_id", "sentences", "metrics": {wait_ms?, audio_ms?, stt_ms?, first_token_ms?, first_sentence_ms?, first_tts_ms?, first_audio_ms?, tts_ms?, total_ms}}` after every turn, or once, early, as `{"type": "audio_end", "session_id", "interrupted": true, "reason": "client"|"barge_in"|"cancelled"}` when speech is cut short (at most one `audio_end` per turn; metrics are milliseconds from when the utterance was taken as over; `wait_ms` is the silence before that, so the user waited `wait_ms + first_audio_ms`)
+- `{"type": "audio_stop", "session_id", "reason": "barge_in"}`: the user talks over a reply whose turn is over (`audio_end` was sent) but which the client is still playing. Stop the sound and drop what is queued.
 - `{"type": "approval.ack", "approval_id", "resolved"}`
 - `{"type": "error", "message", "recoverable", "session_id?", "code?"}`; `code: "mic_stopped"` when the microphone was turned off from the indicator (section 24): the socket closes next
 
@@ -2524,8 +2574,10 @@ Behaviour:
 - Server VAD: RMS energy with an adaptive noise floor; `voice.vad_silence_ms` of silence ends an utterance, sounds shorter than `voice.vad_min_speech_ms` are ignored, utterances are cut at `voice.vad_max_utterance_s`.
 - Reply text is split into sentences as it streams; each sentence is synthesized as soon as it is complete, so the first audio arrives while the model is still writing. The first chunk of a reply may end at a clause boundary (comma, semicolon, colon, dash) once it is `voice.tts_first_clause_chars` long (default 40, 0 = sentences only).
 - Opening a session warms up STT and TTS in the background; `voice.preload_on_start` loads them when Sentient starts. Loaded models stay in memory; in the installed app until ten minutes without use, unless `voice.preload_on_start` is on.
-- `interrupt`, or ~300 ms of the user speaking while `state` is `speaking` (when `voice.barge_in` is on), stops synthesis and sending immediately; the model's text keeps streaming and is saved.
-- A new utterance (or `text`) while a turn is still running cancels it (`done` with `cancelled: true`, then the new `transcript`). An utterance that ends while the previous one is still being transcribed is merged with it.
+- `interrupt` stops synthesis and sending immediately; the model's text keeps streaming and is saved.
+- Talking over a reply (`voice.barge_in`) stops it when the words are the user's. The engine transcribes the first words as they are said and compares them with what the client is playing at that moment, so three things leave the reply alone and make no `transcript`: Sentient's own voice from the speakers, a backchannel ("mhm", "yeah, okay", except as the answer to a question) and a noise without words. Clients should turn the reply down while the microphone is loud, and stop it only on `audio_stop`, an interrupted `audio_end` or a new `transcript`. The engine assumes sentences play one after another from when they are sent.
+- A new utterance (or `text`) while a turn is still running cancels it (`done` with `cancelled: true`, then the new `transcript`), unless it is one of the three above. An utterance that ends while the previous one is still being transcribed is merged with it.
+- An utterance that stops mid-thought ("Remind me to call Ana and") waits up to `voice.unfinished_wait_ms` (default 1500, 0 = never) for the rest, and both become one `transcript`. Push-to-talk never waits.
 - On `approval_request` the assistant also says "I need your approval to use <tool>. Say yes or no."; a spoken yes/no (or `approval.respond`) answers it. Other speech cancels the turn and starts a new one.
 - If the socket drops mid-turn, speech stops but the reply finishes so the transcript is persisted.
 - The microphone counts as live (section 24) from the first audio frame until 1.5 s without one, `end_utterance` or
@@ -2646,7 +2698,7 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   offset=K); each part gives the next_offset to continue from.]`). The saved text is what the model reads (a text
   result as it is, any other result as compact JSON), and `K` is where the part it was shown ends, so reading on from
   `K` misses nothing (`0` after a `[Result shortened ...]`, which showed other text).
-  `file_read(name, offset=0, limit=0)` (#336) returns one part: `{name, offset, content, total?, more, next_offset?}`
+  `file_read(name, offset=0, limit=0)` (#336) also reads Excel and PowerPoint files (#183) and returns one part: `{name, offset, content, total?, more, next_offset?}`
   (`offset` and `limit` in characters; `limit: 0` means as much as fits; `total` is left out when a PDF, a document or a
   text file over 4 MB was only read as far as this part, so a part never reads a big file whole; past the end it returns `content: ""`, `more: false` and a `note`). The part is
   sized so the whole result fits the run's limit (`ToolContext.result_limit`, set by the loop to
@@ -2902,7 +2954,7 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   command that isn't on the never-ask list, before `execute_code` runs a script as a local process (`process` backend;
   Docker can only touch its own folder) and before `file_write` writes, Sentient copies the files they could change
   into `<home>/snapshots/<id>/`: for a command or a script, the allowed folders of section 18 (the command's own folder
-  first) and the files folder; for `file_write`, its one file. `.git`, `node_modules`, `__pycache__`, `.venv` and
+  first) and the files folder; for `file_write` and `document_create`, its one file, whatever its type (#183). `.git`, `node_modules`, `__pycache__`, `.venv` and
   similar folders and Sentient's own working folders are never looked at.
   What to copy is decided from `stat` alone, without opening a file: a file over `max_file_mb` or with a name that
   says it isn't text (images, archives, media, office files, databases...) gets no copy and a plain `note`. If the rest
@@ -2917,7 +2969,8 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   hours). Restore is crash-safe: it sets `restoring_at` before writing and `restored_at` only once every file is
   back; a restore cut short by a crash is cleared at start (`repair`) and can be done again. Python API:
   `async with app.snapshots.guard(roots, ctx, source=..., what=...)`, `await app.snapshots.restore(id)`,
-  `await app.snapshots.repair()`, `await app.snapshots.prune()`.
+  `await app.snapshots.repair()`, `await app.snapshots.prune()`; for one file `versions(path)`, `version_file(id, path)`
+  and `use_version(id, path)`.
 
 ### Subagents
 - Tools (plugin `subagents`):
@@ -2965,7 +3018,7 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   and carries the answer in `ToolContext.memory_allowed`. Everything the turn starts copies it: helpers
   (`delegate_task`, `delegate_tasks`, background ones too), the reader and `execute_code` scripts. Without memory,
   the memory tools (`memory_recall`, `memory_search_by_source`, `memory_search_history`, `history_semantic_search`,
-  `history_time_search`, `user_model_ask`, `memory_forget`) are not offered by `run_loop` whoever built the list,
+  `history_time_search`, `user_model_ask`, `memory_forget`, `meeting_search`, `meeting_read`) are not offered by `run_loop` whoever built the list,
   are not listed to scripts, and refuse to run (`{error}`) however they are called. A helper's prompt then leaves out
   the user's name too, and so does the turn's own: SOUL.md stays, with the configured name written as "the user"
   (#552).
@@ -2981,8 +3034,8 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   word for word by code (#576), then the model's part under fixed headings. A failed or empty summary leaves it and
   `context_upto` as they are: the older turns stay in what the model reads and the next reply tries again.
 - The system prompt includes `await app.user_model.context_for(user_text)` (a short markdown block, may be empty).
-- `chat.turn_completed` data: `{session_id, turn_id, tool_calls, tool_errors, skills_viewed: [name], user_text, reply}`.
-  Task runs publish `task.run_finished` `{task_id, run_id, status, tool_errors, skills_viewed}`.
+- `chat.turn_completed` data: `{session_id, turn_id, tool_calls, tool_errors, skills_viewed: [name], user_text, reply,
+  message_id}` (`message_id`: the reply's, so a turn the user took back is told apart). Task runs publish `task.run_finished` `{task_id, run_id, status, tool_errors, skills_viewed}`.
 - `Agent.run_loop(..., stop=fn)`: `fn()` is checked after each round of tool results; when it returns True the loop ends
   without another model call and sets `LoopResult.paused` (task runs use it for `ask_user`).
 - `Agent.run_loop(..., interrupt=fn)`: `fn()` is checked at every safe point, before each model call and before each
@@ -3060,7 +3113,8 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
     its tabs stay open. `browser_switch_tab` refuses a tab on a blocked or not-allowed site (it is left as it is).
   - One profile is open at a time. A tool call uses the run's profile (`ctx.extra["browser_profile"]`), else
     `default`, switching if another profile is open: profiles are signed in as different people, so a chat or run
-    that picked none never keeps using a profile another run left open. The run's profile is the task's `browser_profile` when a task run starts, and is
+    that picked none never keeps using a profile another run left open. A chat that was the last to use the open profile
+    goes on in it with its next message ("yes, go ahead"), until it opens another address with `browser_open`. The run's profile is the task's `browser_profile` when a task run starts, and is
     replaced by a skill's `browser_profile` when `skill_view` reads it and by a `profile` argument (the latest wins,
     for the rest of that chat turn or run). Switching closes the open one cleanly first, except a window the user opened
     with `POST /api/browser/open` (signing in): then the call returns `{error}` asking the user to close it. An unknown
@@ -3116,9 +3170,9 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   - `browser_type(ref, text, submit=False)` write (`send` when submit presses Enter in a payment form, a form whose button
     sends/posts/buys, or a message box) → `{ok, typed_into, submitted, url}`. Refuses password, card, CVV, one-time-code,
     PIN, bank/ID-number and secret-key fields (type, autocomplete, name/id/label heuristics) and text containing a card
-    number, telling the model to ask the user to use Open browser.
+    number: the result has `needs_user` (see "The user's turn" below).
   - `browser_select(ref, option)` write (label, then value, then index) → `{ok, selected, in, url}`.
-  - `browser_press(key)` write (`send` for Enter under the same rules as submit; friendly names like `enter`, `esc`,
+  - `browser_press(key)` write (`send` for Enter under the same rules as submit, and for Enter or space on a button or link under the rules of `browser_click`; friendly names like `enter`, `esc`,
     `page down`, `ctrl+a`) → `{ok, pressed, url}`.
   - `browser_scroll(direction="down")` read (`down|up|top|bottom|left|right`) → `{ok, scrolled, from_top, more_below}`.
   - `browser_back()` read → `{ok, url, title}`; `browser_tabs(profile="")` read → `{profile, tabs: [{index, url, title, active}]}`;
@@ -3126,14 +3180,59 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   - `browser_extract(question="")` read → `{url, title, content, question?, truncated?}`: readable main text without
     nav/header/footer/scripts, capped at `browser.max_extract_chars`; with a question, the most related paragraphs are kept.
   - `browser_screenshot()` read → `{file: "outputs/browser/screenshot-....png", url, title}` (name usable with `/api/files`).
+  - `browser_replay(skill, inputs={}, from_step=1)` write (`read` without a known skill, when it only returns an error): does a task the user showed once again (below) → `{done: true,
+    steps, url, page, recorded_values_used?}`, or it stops at a step: `{paused, step, then, page}` before a click or an Enter
+    that would be `send` (it never does those itself, unless `browser.confirm_purchases` is off: `paused` names the `browser_click` or `browser_press` to call, which asks
+    the user), `{error, step, then, page}` when a step's element isn't there or can't be told apart, or `{error, needs_user,
+    step, then}` where the user has to sign in or fill in a private field. `then` says how to go on (`from_step`). `already_clicked: true` comes with a stop after it had clicked a button or pressed Enter: that may have sent something. Without `skill` it does nothing and, after a stop in the same chat or task run, repeats that `then`. When the user allowed the step it paused at and it was done, the engine puts the arguments of that `then` in before the call is saved and approved. An unknown
+    input, or a placeholder such as `<To>`, is an error. Counts as typing for the outside-content rules (ADR 0018).
+  - `browser_ask_user(step)` read: gives the user the browser for a step only they can do on the open page (signing in, a
+    code, a CAPTCHA, card details) → `{ok, note, url, title, text}`, the page as they left it, or `{error}` ("The user's turn").
   - `browser_close()` read → `{ok, message}`: closes the whole browser, or disconnects from an attached one (it reopens
     on the next tool call).
 - Signing in is always done by the user: `POST /api/browser/open` `{url?, profile?}` closes the hidden browser and
   relaunches the profile (default: the open one, else `default`) as a visible window at `url` (default: the page the
   assistant was on). For an `attach` profile it connects and opens `url` in Sentient's tab. When the user closes that
   window, the next tool call relaunches hidden.
-- `GET /api/browser/status` → `{available, running, engine: "msedge"|"chrome"|"chromium"|null, headless, tabs: [{index, url, title, active}], error, profile, attached}`
+- `GET /api/browser/status` → `{available, running, engine: "msedge"|"chrome"|"chromium"|null, headless, tabs: [{index, url, title, active}], error, profile, attached,
+  recording: {active, saving, steps: [text], warnings: [text], profile, max_minutes}|null,
+  hold: {why, site, asked, since}|null}`
   (`profile`: the open profile, `default` when closed; `engine` is `null` while attached).
+- **The user's turn (#111, #191).** While `hold` is set the user has the browser, in a visible window, and every browser tool
+  waits (up to 30 minutes, with `status` progress) until they hand it back. `asked`: Sentient asked for it, for the step in
+  `why`; false when the user took over themselves. Nothing they type in a password, card or ID field reaches the model.
+  - A tool that meets a step only the user can do (`browser_ask_user`, or a refused password or card field) gives them the
+    browser and waits when the chat is in the app or by voice. A task run pauses instead (section 4, "Stuck runs") with
+    the `page` it stopped at. A phone or messaging chat, and work nobody asked for, never opens a window: the answer says
+    where to do it.
+  - `POST /api/browser/take-over` `{task_id?, run_id?}` → status. With a run: opens the page it waits at, and the run goes on
+    when the browser is handed back. 409 when nothing is open, that run isn't waiting there any more, or
+    the user has the browser for another run or page (hand it back first).
+  - `POST /api/browser/hand-back` `{done?: true}` → status. `done: false`: the user couldn't do it; Sentient goes on
+    without the step and doesn't ask again. Closing the window, or the browser, hands it back too. Stop everything ends the wait.
+  - Cookies without an end date, where many sites keep a sign-in, are kept in memory while the engine runs and put back
+    when the profile opens again. They are never written to disk.
+- **Signed-in sites.** `GET /api/browser/sign-ins` → `{sign_ins: [{profile, site, at}]}`: sites with stored data that the user
+  opened to sign in to, was asked to sign in to, or that showed them a password or code field during their turn. Only the
+  name and addresses are saved. `DELETE /api/browser/sign-ins?profile=&site=` → same, after deleting the site's cookies and
+  stored data in that profile. 409 while the user has the browser, and for an `attach` profile.
+- **Showing a task (#166, [ADR 0038](adr/0038-tasks-shown-once-in-the-browser.md)).** The user does a task once in a visible window;
+  Sentient writes down the steps and makes a skill of them.
+  - `POST /api/browser/recording` `{url?, profile?}` → status with `recording.active: true` (409 like `/open`, or when one is
+    already running). Until it ends, browser tools and `POST /api/browser/open` are refused with a plain reason.
+    `browser.updated` is sent after every step. It ends by itself after 10 minutes, at 150 steps or when the user closes the
+    window; the steps then wait (`active: false`) to be saved or discarded. They are only in memory until then.
+  - `POST /api/browser/recording/save` `{about?}` → `{name, description, verdict, steps: [text], inputs: [{name, label,
+    example}], warnings}` (409 `{detail}` when nothing was recorded, there is nothing to repeat or it is being saved already). The skill waits in
+    pending with tag `shown`, the recording's `browser_profile`, a `skill_imports` record with `source: "shown"`, and a
+    `replay.json`: `{version: 1, start_url, inputs, steps: [{do: "open"|"click"|"type"|"choose"|"check"|"press"|"back"|"tab"|
+    "sign_in"|"user", target?, ...}]}`. Every text typed and option chosen is an input whose `example` is the recorded value;
+    a later name that contains it follows the input (`Trains to {to}`). The model (role `fast`) only names the skill and
+    never sees the typed values. Evolution log `skill_learned {source: "shown", steps, ...}`.
+  - `DELETE /api/browser/recording` → status. Forgets the steps.
+  - Never recorded: anything in a password, card, one-time-code, PIN, bank/ID-number or secret-key field or in a form with a
+    password field (the value doesn't leave the page), card and ID numbers typed elsewhere, and sign-in parameters of
+    addresses. Not repeatable, and said so in `warnings`: embedded frames of other sites and picking a file.
 - `POST /api/browser/open` `{url?, profile?}` → status (409 `{detail}` when the browser is off, missing, the profile is
   unknown, the URL is blocked or it cannot start or attach); `POST /api/browser/close` → status (attached: disconnects);
   `GET /api/browser/screenshot` → `image/jpeg` (409 when not running).
@@ -3517,7 +3616,8 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
     (not SENT/DRAFT/SPAM/TRASH, at most 50 per sync; SENT ones only when they went to the Sentient address, #159). Expired history (HTTP 404) re-baselines from now without emitting.
   - Calendar: the first sync is a full sync for a sync token (nothing emitted); later syncs emit `new_event` (created
     within 2 minutes of its last update) or `updated_event`, skipping already-ended events. A cancelled event comes as `cancelled_event` with
-    `status: "cancelled"` (#574; also from polling), unless the user organized or declined it. Google may send no more than
+    `status: "cancelled"` (#574; also from polling). One the user organized or declined carries `own_change: true`: it only
+    updates the stored copy and withdraws older suggestions, with no new suggestion, model call or triggered task (#642). Google may send no more than
     its id, so missing details are looked up once. It is meant for proactivity: it isn't offered as a trigger, and a
     triggered task that takes any event doesn't run for it. HTTP 410
     triggers a full resync without re-emitting.
@@ -4388,7 +4488,59 @@ microphone or camera they turn on or off to `app.sensors` (`sentient/sensors.py`
   `app.sensors.on_change(listener)`.
 - Where voice goes: `GET /api/voice/status` → `privacy` (section 9).
 
-## 25. Meeting texts (owner: meetings)
+## 25. Meeting notes (owner: meetings, #160)
+
+Record a call on this computer without a bot joining it ([ADR 0039](adr/0039-meeting-notes-keep-text-not-sound.md)).
+Recording starts only when the user presses Record for this meeting. The client sends two streams: `you` (the
+microphone) and `others` (the sound the computer plays, so everyone else on the call). The engine cuts them at pauses,
+turns them into text on this computer (dictation's recognizer, never a cloud service) and forgets the sound; it is never
+written to disk. After the recording the `primary` model writes the notes.
+
+- **Meeting** `{id, title, status, started_at, ended_at, minutes, others, device, summary, decisions: [str], actions:
+  [MeetingAction], missed_seconds, error}`. `status`: `recording`, `transcribing` (the rest of the speech becomes
+  text), `summarizing` (the model writes), `ready`, or `stopped` (no notes; `error` says why in a plain sentence and the
+  transcript so far is kept). `others: false`: only the microphone was recorded. `missed_seconds`: sound
+  that was lost or could not be turned into text.
+  With one microphone it heard everybody, so who said a line isn't known: the lines have no speaker for the model and on
+  screen, and an action has a name only when the line
+  that says most of it also says the name.
+- **MeetingAction** `{id, what, who, due, task_id}`. Notes written again keep the `id` of an action that is still the same. `who` is `"You"`, a name that was said, or empty; `due` is the day or time
+  that was said, or empty. Checked in code: an action item or decision that shares fewer than half of its words with the
+  transcript is dropped, and a name or date nobody said is emptied.
+- `device`: the paired device that recorded it (its name), null for this computer.
+- **Devices** (#171): `WS /ws/capture?node_token=` (gateway and LAN listener; protocol in `docs/NODES.md` section 6.1)
+  records one microphone, so `others` is false. Removing the device ends its recording.
+- **MeetingDetail**: Meeting plus `lines: [{track: "you"|"others", at_ms, text}]`. Without headphones the microphone
+  hears the call too; a `you` line that repeats what `others` said at that moment is removed before the notes are written.
+- `GET /api/meetings` → `{meetings: [Meeting], recording: id|null, notes_model: {model, here,
+  cloud_backups: [model]}}`, newest first. `here`: the model that writes the notes runs on this computer. `cloud_backups`:
+  the models that get the text when it fails and don't run here (empty with Local only on).
+- `POST /api/meetings` `{title?, others?: true}` → 201 MeetingDetail, recording. 409 while another one is recorded or
+  Sentient is stopped.
+- `POST /api/meetings/{id}/audio?track=you|others&at_ms=` with raw 16 kHz mono PCM16 as the body → `{recording: true}`.
+  `at_ms` is where the piece starts in the meeting. At most one minute at once (413). 409 when this meeting is not being
+  recorded (any more): the client turns its microphone off. A piece with the same `at_ms` as the one before it is the same
+  piece sent again, and is ignored.
+- `POST /api/meetings/{id}/stop` `{missed_ms?}` → MeetingDetail. `missed_ms`: speech the client recorded and couldn't
+  deliver; it counts in `missed_seconds`. Not an error when it already ended: `missed_ms` still counts then (the client's
+  last seconds, when the engine ended the recording).
+- `GET /api/meetings/{id}` → MeetingDetail. `PATCH` `{title}` renames it (the notes keep that name). `DELETE` →
+  `{removed: true}`, also while it is recorded.
+- `POST /api/meetings/{id}/notes` → 202 MeetingDetail: write the notes again from the transcript. 409 while busy.
+- `POST /api/meetings/{id}/actions/{action_id}/task` → 201 Task. 404 when the notes no longer have it. The words are other people's, so the task is treated like one
+  an MCP app asked for (`source: "meeting"`): never refined, its plan always waits for approval, and its runs count as
+  having read outside content. 409 when the item already has a task;
+  deleting that task frees the item again.
+- **What ends a recording:** Stop, Turn off in the microphone indicator (section 24, `"Recording a meeting"`), Stop everything
+  (no notes are written then), 45 seconds without audio (the app that recorded is gone), `meetings.max_hours`, or over
+  two hours of speech still waiting to become text.
+- Tools (plugin `meetings`, "Your meetings"; there once a meeting was recorded): `meeting_search` and `meeting_read`,
+  both `read` and outside content, and left out of chats that don't use memory. For a meeting with one microphone
+  `meeting_search` gives the checked decisions and actions instead of the summary, which can guess who promised what.
+- The desktop app records the computer's sound on Windows only for now; elsewhere it sends the `you` stream alone.
+- Event `meetings.updated` (section 1).
+
+## 26. Meeting texts (owner: meetings)
 
 For the user's own screen. The MCP token does not open these, and no tool calls them.
 
@@ -4398,7 +4550,7 @@ For the user's own screen. The MCP token does not open these, and no tool calls 
   `within`: the projects the question named, which it was narrowed to; `everywhere` turns that off.
 - `POST /api/meeting-texts/text` `{file}` → `{text}`, or 404 when it isn't one of the meeting texts.
 
-## 26. What the phone announced (owner: handset)
+## 27. What the phone announced (owner: handset)
 
 For the user's own screen: no tool and no MCP token gets here. Everything stays in `private/phone.db`.
 

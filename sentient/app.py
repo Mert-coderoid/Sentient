@@ -54,6 +54,7 @@ from sentient.llm.jobs import ModelJobs, as_kind
 from sentient.llm.provider import LiteLLMProvider, LLMProvider
 from sentient.llm.spending import Spending
 from sentient.meeting_texts.service import MeetingTextService
+from sentient.meetings import MeetingService
 from sentient.memory.dreaming import DreamingService
 from sentient.memory.facts import FactMemory
 from sentient.memory.usermodel import UserModelService
@@ -158,6 +159,7 @@ class SentientApp:
         self.worklog = WorkLogService(self)  # commits, coding sessions and dated notes, read when asked
         self.ntfy = NtfyService(self)  # suggestions on the phone, with buttons that rate them
         self.signals = SignalService(self)  # what local rules notice, and how well proactivity works
+        self.meetings = MeetingService(self)  # meeting notes, recorded on this computer (#160)
         self.memory_imports = MemoryImports(self)  # memory from ChatGPT, Claude and OpenClaw exports (#156)
         self.incognito = IncognitoSweeper(self)  # incognito chats are deleted when closed (#154)
         self.timeline = Timeline(self)  # what Sentient did and will do, read from the other packages' tables (#147)
@@ -175,7 +177,7 @@ class SentientApp:
         return [
             self.notifications, self.integrations, self.snapshots, self.subagents, self.sandbox, self.terminal, self.browser, self.nodes,
             self.tasks, self.reminders, self.proactivity, self.evolution, self.user_model, self.dreaming, self.voice, self.channels,
-            self.backups, self.folders, self.meeting_texts, self.handset, self.worklog, self.ntfy, self.signals,
+            self.backups, self.folders, self.meetings, self.meeting_texts, self.handset, self.worklog, self.ntfy, self.signals,
             self.incognito,
         ]
 
@@ -367,6 +369,9 @@ class SentientApp:
             log.exception("stopping the work of chat %s failed", session_id)
         incognito = await self.store.is_incognito(session_id)
         selected = await selections.attached(self.store, session_id)
+        for row in await self.store.fetchall("SELECT id FROM sessions WHERE rewound_from = ?", (session_id,)):
+            selected |= await selections.attached(self.store, row["id"])
+            await self.store.delete_session(row["id"])  # the turns rewinding took out of it (#188)
         await self.store.delete_session(session_id)
         if incognito:  # the long tool results it saved go with it (#291); files it wrote on request stay
             try:

@@ -569,6 +569,8 @@ export interface TranscriptMessage {
   tool_call_id?: string | null
   name?: string | null
   attachments?: string[]
+  /** A user message added to a running reply. */
+  interjection?: boolean
   /** Memories the final reply had in mind; `[]` on every other row. */
   memory_sources?: MemorySource[]
   sources?: AnswerSource[]
@@ -671,6 +673,24 @@ export interface UploadedFile {
 
 export interface FileEntry extends UploadedFile {
   modified_at: ISODate
+}
+
+/** What a file looks like (#183): `page` is shown in a frame without scripts, `pdf` and `image` from the file itself. */
+export interface FilePreview {
+  name: string
+  bytes: number
+  modified_at: ISODate
+  kind: 'page' | 'text' | 'pdf' | 'image' | 'none'
+  html?: string
+  text?: string
+  /** One plain sentence: what is left out, or why there is no preview. */
+  note: string | null
+}
+
+/** An earlier version of a file, the newest first. */
+export interface FileVersions {
+  versions: Array<{ id: string; saved_at: ISODate; replaced_at: ISODate; bytes: number }>
+  keep_days: number
 }
 
 export type Risk = 'read' | 'write' | 'send' | 'exec'
@@ -1270,7 +1290,8 @@ export interface DomainEventMap {
   /** A server's tools wait for review, or the user answered (#146). */
   'mcp.review': { server: string; reason?: 'new' | 'changed'; tools?: string[]; needed: boolean }
   /** Only the fields that changed are sent: a rename (`title`) or the chat's own model (`model`, null = default). */
-  'session.updated': { session_id: string; title?: string; model?: string | null; untrusted?: string }
+  /** `messages`: its messages changed as a whole (rewound, put back or forked, #188), so read them again. */
+  'session.updated': { session_id: string; title?: string; model?: string | null; untrusted?: string; messages?: true }
   /** A chat was deleted: by the user, or an incognito chat that was closed or left idle (#154). */
   'session.deleted': { session_id: string; reason?: 'incognito' }
   'rule_proposal.updated': RuleProposal
@@ -1308,6 +1329,8 @@ export interface DomainEventMap {
   'backup.updated': BackupUpdated
   // §22
   'folders.updated': FoldersUpdated
+  // §25
+  'meetings.updated': MeetingsUpdated
   // §23
   'reminder.updated': Reminder
   'import.updated': MemoryImportJob
@@ -1446,6 +1469,48 @@ export interface BrowserStatus {
   profile?: string
   /** True while connected to a browser the user started (an `attach` profile). */
   attached?: boolean
+  /** A task the user is showing, or showed and hasn't saved or discarded yet (#166). */
+  recording?: BrowserRecording | null
+  /** You have the browser: Sentient's own steps wait until it is handed back (#111, #191). */
+  hold?: BrowserHold | null
+}
+
+export interface BrowserHold {
+  /** What only you can do there ("sign in to example.com"); empty when you took over yourself. */
+  why: string
+  site: string
+  /** Sentient asked for it. */
+  asked: boolean
+  since: ISODate
+}
+
+/** A site you signed in to in Sentient's browser (`GET /api/browser/sign-ins`). */
+export interface BrowserSignIn {
+  profile: string
+  site: string
+  at: ISODate | null
+}
+
+export interface BrowserRecording {
+  /** False once the user closed the window or the time ran out: the steps wait to be saved. */
+  active: boolean
+  /** A skill is being made of it. */
+  saving?: boolean
+  /** What was seen so far, in plain words. */
+  steps: string[]
+  warnings: string[]
+  profile: string
+  max_minutes: number
+}
+
+/** `POST /api/browser/recording/save`: the skill made from a shown task, waiting in Skills for review. */
+export interface RecordedSkill {
+  name: string
+  description: string
+  verdict: VetVerdict
+  steps: string[]
+  inputs: { name: string; label: string; example: string }[]
+  warnings: string[]
 }
 
 export type BrowserProfileKind = 'launch' | 'attach'
@@ -1733,6 +1798,8 @@ export interface RunQuestion {
    * `approval`: it holds a call until you allow it (a tool set to Ask, or sending after outside content, #139). */
   kind?: 'question' | 'limit' | 'stuck' | 'approval'
   reason?: string | null
+  /** `stuck` only: the browser page you have to do something on (#111). */
+  page?: { url: string; profile: string } | null
   /** Approvals only: after this a late answer can't approve it. */
   expires_at?: ISODate | null
   /** Approvals only (#142): what the held call would send, the way a person reads it. */
@@ -2694,7 +2761,7 @@ export interface SkillVetting {
   programs: string[]
   hash: string
   scanner: string
-  source: 'link' | 'hermes' | 'learn' | string | null
+  source: 'link' | 'hermes' | 'learn' | 'shown' | string | null
   /** The web address or Hermes folder it came from (for `learn`: the page, file or folder it was learned from). */
   origin: string | null
   imported_at?: ISODate
@@ -3011,6 +3078,8 @@ export type VoiceClientMessage =
   | { type: 'stop' }
 
 export interface VoiceAudioMetrics {
+  /** Silence that ended what the user said, before the other times start. */
+  wait_ms?: number
   audio_ms?: number
   stt_ms?: number
   first_token_ms?: number
@@ -3026,6 +3095,8 @@ export type VoiceServerMessage =
   /** Followed by one binary frame: a complete PCM16 mono WAV for this sentence. */
   | { type: 'audio'; format: 'wav'; sentence_index: number; text: string; session_id?: string }
   | { type: 'audio_end'; session_id?: string; sentences?: number; metrics?: VoiceAudioMetrics; interrupted?: boolean; reason?: 'client' | 'barge_in' | 'cancelled' }
+  /** The user talks over a reply whose turn is over but which is still playing: stop the sound. */
+  | { type: 'audio_stop'; session_id?: string; reason: 'barge_in' }
   /** `code: "mic_stopped"`: the microphone was turned off from the indicator (#170); the socket closes next. */
   | { type: 'error'; message: string; recoverable?: boolean; session_id?: string; code?: string }
   | ApprovalAckEvent
@@ -3542,4 +3613,61 @@ export interface Reminder {
 export interface SnoozedAlarm {
   stopped: Reminder
   reminder: Reminder
+}
+
+// §25 meeting notes (#160) ------------------------------------------------------------------------------------------
+/** `you`: the microphone. `others`: the sound the computer plays, so everyone else on the call. */
+export type MeetingTrack = 'you' | 'others'
+export type MeetingStatus = 'recording' | 'transcribing' | 'summarizing' | 'ready' | 'stopped'
+
+export interface MeetingAction {
+  id: string
+  what: string
+  /** "You", a name that was said, or empty. */
+  who: string
+  /** The day or time that was said, or empty. */
+  due: string
+  /** The task made from it, if any. */
+  task_id: string | null
+}
+
+export interface Meeting {
+  id: string
+  title: string
+  status: MeetingStatus
+  started_at: ISODate
+  ended_at: ISODate | null
+  minutes: number | null
+  /** False when only the microphone was recorded. */
+  others: boolean
+  /** The paired device that recorded it (#171); null: this computer. */
+  device: string | null
+  summary: string
+  decisions: string[]
+  actions: MeetingAction[]
+  /** Speech that could not be turned into text. */
+  missed_seconds: number
+  error: string | null
+}
+
+export interface MeetingDetail extends Meeting {
+  lines: Array<{ track: MeetingTrack; at_ms: number; text: string }>
+}
+
+export interface MeetingsOverview {
+  meetings: Meeting[]
+  recording: string | null
+  /** The model that writes the notes, and whether it runs on this computer. */
+  notes_model: {
+    model: string
+    here: boolean
+    /** Backup models in the cloud, which get the text when `model` fails. */
+    cloud_backups: string[]
+  }
+}
+
+export interface MeetingsUpdated {
+  id: string
+  recording: string | null
+  removed?: boolean
 }
