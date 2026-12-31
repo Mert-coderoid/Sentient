@@ -59,7 +59,8 @@ def test_reasoning_none_only_sent_to_local_models():
     cfg = SentientConfig()
     prov = LiteLLMProvider(cfg)
     assert prov._kwargs_for("ollama_chat/qwen3:8b", "fast")["reasoning_effort"] == "none"
-    assert "reasoning_effort" not in prov._kwargs_for("anthropic/claude-sonnet-5", "fast")
+    assert "reasoning_effort" not in prov._kwargs_for("anthropic/claude-sonnet-4-6", "fast")
+    assert prov._kwargs_for("anthropic/claude-sonnet-5", "fast")["reasoning_effort"] == "low"  # it thinks unless told
     assert prov._kwargs_for("anthropic/claude-sonnet-5", "primary")["reasoning_effort"] == "medium"
     assert cfg.models.reasoning["planner"] == "none" and cfg.models.reasoning["executor"] == "none"
 

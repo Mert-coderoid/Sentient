@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
@@ -168,6 +169,15 @@ def _provider_prefix(model: str) -> str:
 OPENAI_COMPATIBLE: dict[str, ProviderConfig] = {
     "nous": ProviderConfig(api_base="https://inference-api.nousresearch.com/v1", api_key_env="NOUS_API_KEY"),
 }
+
+
+def _least_thinking(model: str) -> str | None:
+    """What to send a cloud model that shouldn't think. Most answer without thinking unless asked, and some reject
+    "none", so they get nothing. Claude 5 models think unless told otherwise, and only Haiku lets it be turned off."""
+    name = model.rsplit("/", 1)[-1]
+    if not re.match(r"claude-[a-z]+-5(-|$)", name):
+        return None
+    return "none" if name.startswith("claude-haiku") else "low"
 
 
 def provider_config(config: SentientConfig, prefix: str) -> ProviderConfig | None:
@@ -341,10 +351,10 @@ class LiteLLMProvider:
         if temp is not None:
             kwargs["temperature"] = temp
         local = prefix in {"ollama", "ollama_chat"}
-        if effort and (effort != "none" or local):
-            # Ollama maps this to its `think` flag (none -> off). Cloud models already answer without
-            # extended thinking by default, and some reject "none", so it is only sent to local models.
-            kwargs["reasoning_effort"] = effort
+        if effort == "none" and not local:
+            effort = _least_thinking(model)
+        if effort:
+            kwargs["reasoning_effort"] = effort  # Ollama maps this to its `think` flag (none -> off)
         if local and role:
             # Without num_ctx Ollama reads only 4096 tokens on most machines and silently drops the rest.
             models = self.config.models

@@ -253,3 +253,17 @@ async def test_chat_and_tasks_show_the_plain_sentence(http, config, isolated_hom
 def test_each_provider_failure_has_its_own_code(kind, message, code):
     exc = kind(message=message, model="claude-sonnet-5-6", llm_provider="anthropic")
     assert failure_code(exc) == code and plain_error(exc, "anthropic/claude-sonnet-5-6")
+
+
+def test_a_role_that_should_not_think_says_so_only_to_models_that_think_unasked(tmp_path):
+    from sentient.config.schema import SentientConfig
+    from sentient.llm.provider import LiteLLMProvider
+
+    cfg = SentientConfig()
+    cfg.models.reasoning = {"fast": "none", "primary": "medium"}
+    kwargs = LiteLLMProvider(cfg)._kwargs_for
+    assert kwargs("anthropic/claude-haiku-5-5", "fast")["reasoning_effort"] == "none"
+    assert kwargs("anthropic/claude-sonnet-5-6", "fast")["reasoning_effort"] == "low"  # it can't be turned off there
+    assert kwargs("anthropic/claude-sonnet-5-6", "primary")["reasoning_effort"] == "medium"
+    for model in ("anthropic/claude-haiku-4-5", "openai/gpt-5", "groq/llama"):
+        assert "reasoning_effort" not in kwargs(model, "fast")
