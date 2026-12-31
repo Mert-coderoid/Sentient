@@ -270,3 +270,11 @@ async def test_the_reader_comes_with_tools_that_read_outside_content():
     assert "gmail_read" in mail and "read_with_reader" in mail
     weather = await ToolSelector(o).select("will it rain tomorrow? check the weather forecast", model="ollama_chat/qwen3:8b")
     assert "read_with_reader" not in weather
+
+
+async def test_what_the_user_turned_on_about_themselves_is_offered_in_any_language():
+    o = owner(budget_local=9)
+    o.registry.register(plugin("worklog", "what the user worked on", "work_recent", "sessions_search"))
+    o.registry.register(plugin("terminal", "run a command", "terminal_run"))
+    names = await ToolSelector(o).select("ben kimim, ne iş yapıyorum?", model="ollama_chat/qwen3:8b")
+    assert {"work_recent", "sessions_search", "terminal_run"} <= set(names) and len(names) <= 9

@@ -496,3 +496,13 @@ async def test_the_overview_is_read_once_and_never_breaks_a_chat(app, root, monk
         raise RuntimeError("no")
     monkeypatch.setattr(app.worklog, "overview", broken)
     assert await app.agent._work_overview() == ""
+
+
+async def test_a_chat_that_may_use_memory_reads_the_overview(app, root):
+    repo(root, "garden", "plan the beds")
+    app.config.chat.incognito_uses_memory = False
+    for incognito, there in ((False, True), (True, False)):
+        sid = await app.store.create_session(channel="desktop", incognito=incognito)
+        async for _ in app.agent.run_turn(sid, "who am I?", channel="desktop"):
+            pass
+        assert ("Where to look things up about the user" in str(app.llm.calls[-1]["messages"][0]["content"])) is there

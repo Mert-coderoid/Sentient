@@ -567,3 +567,15 @@ def test_work_in_a_project_that_is_not_shared_keeps_the_words_back(projects, wor
     c.user("again", 1)
     said = follow(projects, work)[0].said
     assert [(s.text, bool(s.sifted)) for s in said] == [("", True), ("", True)]
+
+
+async def test_what_was_said_about_a_project_is_kept_for_it_and_possessions_for_every_chat(app):
+    from sentient.signals.ledger import Ledger
+
+    book = Ledger(app, None, None, datetime.now(UTC))
+    line = {"project": "garden", "path": "/nowhere/garden/s.jsonl", "day": "2026-12-01", "text": "x", "source": "claude_code"}
+    await book._learn(line | {"text": "Only native plants in the beds"}, "Only native plants in the beds", "decision")
+    await book._learn(line | {"text": "I own a green bicycle with baskets"}, "I own a green bicycle with baskets", "owns")
+    rows = {r["content"]: r["scope"] for r in await app.store.fetchall("SELECT content, scope FROM facts")}
+    assert rows["garden: Only native plants in the beds"] == "garden"
+    assert rows["garden: I own a green bicycle with baskets"] == "personal"

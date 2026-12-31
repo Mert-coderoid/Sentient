@@ -44,7 +44,7 @@ ALWAYS_TOOLS = (
 )
 # Offered on every turn too, but only while their app is visible: folder_search exists once the user added folders
 # (#176), and their notes may answer anything. So may their recent work, once they turned that on.
-ALWAYS_WHEN_AVAILABLE = ("folder_search", "work_recent", "sessions_search", "open_duties")
+ALWAYS_WHEN_AVAILABLE = ("folder_search", "work_recent", "sessions_search", "open_duties", "terminal_run")
 # Offered with any tool that reads outside content (email, the web, messages): the tool-less reader that returns only
 # the fields asked for (#144, ADR 0031).
 READER_TOOL = "read_with_reader"

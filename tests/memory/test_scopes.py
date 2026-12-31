@@ -421,3 +421,15 @@ async def test_an_empty_answer_says_where_more_is_kept(app):
     await _put(app.memory, ATLAS, "Atlas")
     [hint] = await recall.call(ctx, {"query": "onboarding flow"})
     assert "Atlas" in hint["note"] and ATLAS not in hint["note"]
+
+
+def test_a_profile_written_before_the_name_was_known_gets_it(tmp_path):
+    from sentient.memory.workspace import Workspace
+
+    space = Workspace(tmp_path)
+    space.ensure_defaults("Sentient", "", "UTC")
+    space.ensure_defaults("Sentient", "Maya", "UTC")
+    assert "Maya" in space.user.read_text() and "the user" not in space.user.read_text()
+    space.user.write_text("My own words about the user")
+    space.ensure_defaults("Sentient", "Ann", "UTC")
+    assert space.user.read_text() == "My own words about the user"
