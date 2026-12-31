@@ -30,7 +30,17 @@ import { ToolCallCard } from './ToolCallCard'
 /** Titles for errors the chat can explain (#148); anything else is "Something went wrong". */
 const ERROR_TITLES: Record<string, string> = {
   local_only: 'Kept on this computer',
-  budget_reached: "This month's budget is used up"
+  budget_reached: "This month's budget is used up",
+  daily_limit: "Today's calls to this model are used up",
+  request_too_long: 'This request is longer than your limit for one call',
+  limits_unavailable: "The spending limits couldn't be checked",
+  context_full: 'This chat is longer than the model can read',
+  provider_key: "The provider didn't accept your key",
+  provider_credit: 'The account at the provider has no credit left',
+  provider_busy: 'The provider is busy right now',
+  provider_unreachable: "The provider couldn't be reached",
+  provider_failed: 'The provider reported an error',
+  keychain_closed: 'The key is locked until you sign in on the computer'
 }
 
 /** Lifts the stop for the rest of the month when the budget is set to ask, then tries the reply again. */

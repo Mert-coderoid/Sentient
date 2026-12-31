@@ -45,6 +45,8 @@ ALWAYS_TOOLS = (
 # Offered on every turn too, but only while their app is visible: folder_search exists once the user added folders
 # (#176), and their notes may answer anything. So may their recent work, once they turned that on.
 ALWAYS_WHEN_AVAILABLE = ("folder_search", "work_recent", "sessions_search", "open_duties", "terminal_run")
+# A search names a file to read on in: without its reader the model can only search again.
+READS_ON = {"folder_search": "folder_read"}
 # Offered with any tool that reads outside content (email, the web, messages): the tool-less reader that returns only
 # the fields asked for (#144, ADR 0031).
 READER_TOOL = "read_with_reader"
@@ -283,7 +285,9 @@ class ToolSelector:
             if name not in chosen and len(chosen) < budget:
                 chosen.append(name)
         # after the tools the user named, so those always fit first
-        chosen += [n for n in ALWAYS_WHEN_AVAILABLE if n in visible_names and n not in chosen and len(chosen) < budget]
+        # and without taking the last places from what this message is about; what stays free is filled at the end
+        usual = [n for tool in ALWAYS_WHEN_AVAILABLE for n in (tool, READS_ON.get(tool, "")) if n in visible_names and n not in chosen]
+        chosen += usual[: max(0, budget - MIN_PARTIAL - len(chosen))]
         scores: dict[str, float] = {}
         triggered: set[str] = set()
         for p in plugins:
@@ -333,6 +337,7 @@ class ToolSelector:
                 if n and reserve + n <= room - keep:
                     reserve += n
             chosen.extend(_best_tools(tools, scored, room - reserve))
+        chosen += [n for n in usual if n not in chosen][: max(0, budget - len(chosen))]
         if READER_TOOL in visible_names and READER_TOOL not in chosen and any(
             (t := registry.get(n)) is not None and brings_untrusted(t)
             for n in chosen if n not in ALWAYS_TOOLS and n not in ALWAYS_WHEN_AVAILABLE

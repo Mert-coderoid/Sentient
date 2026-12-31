@@ -22,7 +22,7 @@ from typing import Any, Protocol
 from sentient import secrets
 from sentient.config.schema import ProviderConfig, SentientConfig
 from sentient.llm.chatgpt import ChatGPTError
-from sentient.llm.errors import is_tool_support_error, plain_error
+from sentient.llm.errors import failure_code, is_tool_support_error, plain_error
 from sentient.llm.jobs import ModelJobs, current_kind
 from sentient.llm.locality import billing, current_source, local_only_message, runs_here
 from sentient.llm.responses import ResponsesError
@@ -61,13 +61,36 @@ class BudgetReached(ModelRefused):
     code = "budget_reached"
 
 
+class DailyLimitReached(BudgetReached):
+    """The model has made the calls it may make today."""
+
+    code = "daily_limit"
+
+
+class RequestTooLong(BudgetReached):
+    """One request is longer than the user lets this model read per call; the model itself could read more."""
+
+    code = "request_too_long"
+
+
+class LimitsUnavailable(BudgetReached):
+    """The limits can't be checked or don't cover this call, so nothing is sent."""
+
+    code = "limits_unavailable"
+
+
 class Stopped(PlainProviderError):
     """Stop everything ended this call before it started (a Claude Code call waiting its turn, #444): no fallback
     model is tried, since everything was meant to stop."""
 
 
 class ProviderFailed(PlainProviderError):
-    """A provider turned the request down for a known reason: out of credits, a rate limit, a bad key... (#280)."""
+    """A provider turned the request down for a known reason: out of credits, a rate limit, a bad key... (#280).
+    ``code`` says which (``llm.errors``)."""
+
+    def __init__(self, message: str, code: str | None = None):
+        super().__init__(message)
+        self.code = code
 
 
 def _failure(exc: Exception, model: str) -> Exception:
@@ -80,7 +103,7 @@ def _failure(exc: Exception, model: str) -> Exception:
     )) and not is_tool_support_error(str(exc)):  # a tool refusal stays as is: chat answers without tools
         return ProviderFailed(str(exc))
     plain = plain_error(exc, model)
-    return ProviderFailed(plain) if plain else exc
+    return ProviderFailed(plain, failure_code(exc)) if plain else exc
 
 
 def _all_failed(role: str, errors: list[Exception]) -> ProviderError:
@@ -89,7 +112,7 @@ def _all_failed(role: str, errors: list[Exception]) -> ProviderError:
     if errors and all(isinstance(e, ModelRefused) for e in errors):
         return errors[0]  # keeps its kind (Local only, the budget) for the chat to show
     if errors and isinstance(errors[-1], PlainProviderError):
-        return ProviderFailed(str(errors[-1]))
+        return ProviderFailed(str(errors[-1]), getattr(errors[-1], "code", None))
     return ProviderError(f"All models failed for role '{role}': {errors[-1] if errors else None}")
 
 
@@ -238,7 +261,7 @@ class LiteLLMProvider:
         if self.meter is not None:
             await self.meter.admit(model, role)
         elif self.config.models.limits.enabled and not runs_here(self.config, model):
-            raise BudgetReached("Model limits are on, but this call has no meter to check them, so it wasn't sent.")
+            raise LimitsUnavailable("Model limits are on, but this call has no meter to check them, so it wasn't sent.")
 
     @contextlib.asynccontextmanager
     async def _limited(
@@ -633,7 +656,7 @@ class LiteLLMProvider:
             raise ProviderError("ChatGPT plans don't include embedding models. Pick a local or API embedding model.")
         await self._admit(model, "embedding")
         if self.config.models.limits.enabled and not runs_here(self.config, model):
-            raise BudgetReached("Model limits are on: embeddings only run on this computer.")
+            raise LimitsUnavailable("Model limits are on: embeddings only run on this computer.")
         kwargs = self._kwargs_for(model)
         kwargs.pop("timeout", None)
         try:

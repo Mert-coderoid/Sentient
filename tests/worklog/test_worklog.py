@@ -476,8 +476,9 @@ async def test_the_overview_names_shared_projects_only(app, root, tmp_path):
     (root / "blog-one").mkdir()
     app.config.signals.clients = ["Blog"]
     text = await app.worklog.overview()
-    assert "- garden: " in text and "(git)" in text
-    assert "- blog-one (work for others): " in text and "(sessions)" in text
+    lines = [line for line in text.splitlines() if line.startswith("- 20") or line.startswith("- earlier")]
+    named = {name for line in lines for name in line.split(": ", 1)[1].split(", ")}
+    assert named == {"garden", "blog-one*"} and "(* for a client)" in text
     assert "acme" not in text and "work_recent" in text
     app.config.worklog.enabled = False
     assert await app.worklog.overview() == ""

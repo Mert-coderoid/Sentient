@@ -36,6 +36,33 @@ UNREACHABLE_HINTS = ("cannot connect to host", "all connection attempts failed",
                      "refused the network connection", "connecterror", "getaddrinfo failed", "name or service not known", "nodename nor servname")
 
 
+# What a chat shows as the title of an error: each needs something else from the user.
+CONTEXT_FULL = "context_full"  # longer than the model itself can read
+PROVIDER_KEY = "provider_key"
+PROVIDER_CREDIT = "provider_credit"
+PROVIDER_BUSY = "provider_busy"
+PROVIDER_UNREACHABLE = "provider_unreachable"
+PROVIDER_FAILED = "provider_failed"
+CONTEXT_HINTS = ("prompt is too long", "context_length_exceeded", "maximum context length", "context window",
+                 "input is too long", "input length and `max_tokens` exceed")
+
+
+def failure_code(exc: BaseException) -> str:
+    """Which of the codes above a provider's own error stands for."""
+    m, status, kind = str(exc).lower(), _status(exc), type(exc).__name__
+    if kind == "ContextWindowExceededError" or any(h in m for h in CONTEXT_HINTS):
+        return CONTEXT_FULL
+    if status == 402 or any(h in m for h in CREDIT_HINTS):
+        return PROVIDER_CREDIT
+    if status == 401 or kind == "AuthenticationError" or any(h in m for h in KEY_HINTS):
+        return PROVIDER_KEY
+    if status == 429 or kind == "RateLimitError" or "overloaded" in m:
+        return PROVIDER_BUSY
+    if status == 408 or kind == "Timeout" or any(h in m for h in UNREACHABLE_HINTS):
+        return PROVIDER_UNREACHABLE
+    return PROVIDER_FAILED
+
+
 def _parts(model: str) -> tuple[str, str]:
     prefix, _, name = model.partition("/")
     return (prefix, name) if name else ("", model)
@@ -73,6 +100,8 @@ def plain_error(exc: BaseException, model: str) -> str | None:
     label, status, kind = _label(prefix), _status(exc), type(exc).__name__
     pick = f"pick another model in {SETTINGS}"
 
+    if failure_code(exc) == CONTEXT_FULL:
+        return f"This chat is longer than {name} can read at once. Start a new chat, or {pick}."
     if "agentic harness" in m:
         return (f"{label} only lets coding tools use {name}, not assistants like Sentient. "
                 f"Please {pick}.")

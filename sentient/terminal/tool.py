@@ -10,14 +10,11 @@ from sentient.tools.base import Risk, ToolContext, ToolPlugin, tool
 
 SHELL_WORDS = "PowerShell" if IS_WINDOWS else "bash, zsh or sh"
 DESCRIPTION = (
-    f"Run a command in a terminal on the user's computer ({SHELL_WORDS}) and get its exit code and output. Use it "
-    "for git, builds, tests, package managers, scripts and file chores in the user's project folders. "
-    "`command`: the exact command line. `cwd`: the folder to run in, absolute or relative to the default folder; "
-    "leave it empty for the default folder. Each call is a new shell, so `cd` does not carry over: pass `cwd`. "
-    "Commands can't answer questions, so use flags that don't ask (for example `git commit -m`, `npm init -y`). "
-    "The user approves each command unless it is on their list of commands that never need asking. They read this on "
-    "their phone before they say yes, so always give `purpose` (one sentence: what for) and `effect` (one sentence: what "
-    "changes on the computer, or that nothing does), both in the user's language."
+    f"Run a command in a terminal on the user's computer ({SHELL_WORDS}) and get its exit code and output: git, builds, "
+    "tests, scripts, file chores in their project folders. `cwd`: the folder to run in (empty: the default folder); each "
+    "call is a new shell, so `cd` doesn't carry over. Commands can't answer questions: use flags that don't ask. Unless a "
+    "command is on their list, the user approves it on their phone, so always give `purpose` (what for) and `effect` (what "
+    "changes on the computer, or that nothing does), one sentence each in the user's language."
 )
 
 

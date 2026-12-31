@@ -18,7 +18,7 @@ import respx
 
 from sentient.app import SentientApp
 from sentient.config.schema import SentientConfig
-from sentient.llm.errors import plain_error
+from sentient.llm.errors import failure_code, plain_error
 from sentient.llm.events import Done, Error
 from sentient.llm.provider import LiteLLMProvider, PlainProviderError, ProviderError, ProviderFailed
 
@@ -240,3 +240,16 @@ async def test_chat_and_tasks_show_the_plain_sentence(http, config, isolated_hom
         assert_plain(task["error"], expected)
     finally:
         await app.stop()
+
+
+@pytest.mark.parametrize(("kind", "message", "code"), [
+    (litellm.BadRequestError, "prompt is too long: 1200000 tokens > 1000000 maximum", "context_full"),
+    (litellm.AuthenticationError, "invalid x-api-key", "provider_key"),
+    (litellm.BadRequestError, "Your credit balance is too low to access the API", "provider_credit"),
+    (litellm.RateLimitError, "rate_limit_error", "provider_busy"),
+    (litellm.InternalServerError, "Overloaded", "provider_busy"),
+    (litellm.InternalServerError, "internal server error", "provider_failed"),
+])
+def test_each_provider_failure_has_its_own_code(kind, message, code):
+    exc = kind(message=message, model="claude-sonnet-5-6", llm_provider="anthropic")
+    assert failure_code(exc) == code and plain_error(exc, "anthropic/claude-sonnet-5-6")

@@ -27,7 +27,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from sentient import paths
-from sentient.llm.provider import BudgetReached
+from sentient.llm.provider import (
+    BudgetReached,
+    DailyLimitReached,
+    LimitsUnavailable,
+    RequestTooLong,
+)
 
 if TYPE_CHECKING:  # pragma: no cover
     from sentient.config.schema import LimitsConfig, ModelLimit
@@ -95,10 +100,10 @@ def _open(path: Path) -> sqlite3.Connection:
         db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=rw", uri=True, timeout=10, isolation_level=None)
         if db.execute("PRAGMA user_version").fetchone()[0] != LEDGER_VERSION:
             db.close()
-            raise BudgetReached("The spending ledger has an unknown version, so paid models are paused.")
+            raise LimitsUnavailable("The spending ledger has an unknown version, so paid models are paused.")
         return db
     except sqlite3.Error as exc:
-        raise BudgetReached(f"The spending ledger can't be read ({exc}), so paid models are paused.") from exc
+        raise LimitsUnavailable(f"The spending ledger can't be read ({exc}), so paid models are paused.") from exc
 
 
 def measure(messages: list[dict], tools: list[dict] | None) -> tuple[int, int]:
@@ -116,7 +121,7 @@ def measure(messages: list[dict], tools: list[dict] | None) -> tuple[int, int]:
                 elif kind == "text":
                     kept.append(part)
                 else:
-                    raise BudgetReached(f"A message part of type {kind} has no known size, so it isn't sent.")
+                    raise LimitsUnavailable(f"A message part of type {kind} has no known size, so it isn't sent.")
             m = {**m, "content": kept}
         plain.append(m)
     # ensure_ascii off: an escaped letter would count as six bytes
@@ -130,7 +135,7 @@ class CallLimits:
     def limit_for(self, model: str) -> ModelLimit:
         limit = self.cfg.models.get(model)
         if limit is None:
-            raise BudgetReached(f"{model} is not on the list of allowed paid models (models.limits), so nothing was sent.")
+            raise LimitsUnavailable(f"{model} is not on the list of allowed paid models (models.limits), so nothing was sent.")
         return limit
 
     def reserve(
@@ -142,8 +147,9 @@ class CallLimits:
         size, images = measure(messages, tools)
         estimated = int(size / self.cfg.bytes_per_token) + images * IMAGE_TOKENS
         if estimated > limit.max_input_tokens:
-            raise BudgetReached(
-                f"This request is about {estimated:,} tokens long; {model} may read {limit.max_input_tokens:,} per call."
+            raise RequestTooLong(
+                f"This request is about {estimated:,} tokens long; {model} may read {limit.max_input_tokens:,} per call. "
+                "That is your own limit for one request, not the monthly budget. Shorten the message or start a new chat."
             )
         most_input = size + images * IMAGE_TOKENS + OVERHEAD_TOKENS
         reserved = (most_input * max(limit.input_usd, limit.cache_write_usd) + limit.max_output_tokens * limit.output_usd) / 1e6
@@ -162,7 +168,7 @@ class CallLimits:
                 if automatic:
                     n = db.execute("SELECT COUNT(*) FROM calls WHERE day = ? AND model = ? AND automatic = 1", (day, model)).fetchone()[0]
                     if n >= limit.daily_automatic_calls:
-                        raise BudgetReached(f"{model} has made its {n} automatic calls for today.")
+                        raise DailyLimitReached(f"{model} has made its {n} automatic calls for today.")
                 if env != "live":
                     self._check_test_share(db, limit, model, month, day, reserved, automatic)
                 number = db.execute(
@@ -173,7 +179,7 @@ class CallLimits:
                 ).fetchone()[0]
                 db.execute("COMMIT")
             except sqlite3.Error as exc:
-                raise BudgetReached(f"The spending ledger can't be written ({exc}), so paid models are paused.") from exc
+                raise LimitsUnavailable(f"The spending ledger can't be written ({exc}), so paid models are paused.") from exc
         return Ticket(int(number), model, limit, reserved, time.monotonic())
 
     def _check_test_share(self, db: sqlite3.Connection, limit: ModelLimit, model: str, month: str, day: str, reserved: float, automatic: bool) -> None:
@@ -188,11 +194,11 @@ class CallLimits:
             )
         n = db.execute(f"SELECT COUNT(*) {tests} day = ?", (day,)).fetchone()[0]
         if n >= self.cfg.daily_test_calls:
-            raise BudgetReached(f"The {n} test calls for today are used up.")
+            raise DailyLimitReached(f"The {n} test calls for today are used up.")
         if automatic:
             n = db.execute(f"SELECT COUNT(*) {tests} day = ? AND model = ? AND automatic = 1", (day, model)).fetchone()[0]
             if n >= limit.daily_test_automatic_calls:
-                raise BudgetReached(f"The other automatic calls of {model} are kept for live use today.")
+                raise DailyLimitReached(f"The other automatic calls of {model} are kept for live use today.")
 
     def settle(self, ticket: Ticket, usage: dict | None) -> float:
         """Replace the reservation with the real cost. Without token counts the reservation stays."""

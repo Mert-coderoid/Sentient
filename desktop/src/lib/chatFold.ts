@@ -475,7 +475,8 @@ export function applyAgentEvent(turn: AssistantTurnView, ev: AgentEvent): Assist
 /** A `usage` event's context fields as a meter, or null when the model's context length is unknown (#131). */
 export function meterFrom(ev: UsageEvent): ContextMeter | null {
   if (!ev.context_length) return null
-  return { used: ev.context_used ?? 0, length: ev.context_length, percent: ev.context_percent ?? 0, warning: ev.context_warning ?? null }
+  const limit = ev.context_limit ? { sent: ev.context_sent ?? 0, tokens: ev.context_limit } : null
+  return { used: ev.context_used ?? 0, length: ev.context_length, percent: ev.context_percent ?? 0, warning: ev.context_warning ?? null, limit }
 }
 
 export function turnText(turn: AssistantTurnView): string {

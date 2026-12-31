@@ -58,17 +58,18 @@ from sentient.agent import incognito as incognito_outputs
 from sentient.agent import undo as undo_rules
 from sentient.agent.approvals import ApprovalBroker
 from sentient.agent.chat_rules import WAIT_S, pending_asks, standing_text
-from sentient.agent.fit import fit
+from sentient.agent.excerpt import whole_entries
+from sentient.agent.fit import SPARE, Fitted, fit
 from sentient.agent.prompt import build_system_prompt, frame_api_request, mark_outside
 from sentient.agent.sources import AnswerSources
-from sentient.agent.toolselect import ToolSelector, is_local_model
+from sentient.agent.toolselect import ALWAYS_TOOLS, ToolSelector, is_local_model
 from sentient.app_names import clean_app_name, framed_app_name
-from sentient.config.schema import SentientConfig
+from sentient.config.schema import ModelLimit, SentientConfig
 from sentient.files.extract import extract_text, is_image
 from sentient.integrations.base import IntegrationPlugin
 from sentient.integrations.redact import hide_secrets
 from sentient.llm import availability, claude_code
-from sentient.llm.errors import is_tool_support_error
+from sentient.llm.errors import CONTEXT_FULL, is_tool_support_error
 from sentient.llm.events import (
     AgentEvent,
     ApprovalRequest,
@@ -86,6 +87,7 @@ from sentient.llm.events import (
     tool_progress_event,
 )
 from sentient.llm.jobs import as_kind, detached
+from sentient.llm.limits import measure as measure_request
 from sentient.llm.locality import usage_source
 from sentient.llm.meter import measure
 from sentient.llm.provider import (
@@ -185,6 +187,13 @@ EMPTY_ANSWER_NUDGE = (
 # after tool results (#322): short and direct; still empty after it, the loop answers from the results (agent/findings.py)
 FINAL_ANSWER_NUDGE = "You have not replied yet. Give your final answer now, based on what you found."
 NUDGES = (EMPTY_ANSWER_NUDGE, FINAL_ANSWER_NUDGE)
+# with a limit per call: after this many look-up rounds that only pushed earlier results out, the answer is written
+CROWDED_ROUNDS = 3
+NARROWER = "\n\n[Result shortened from {n} characters. For the rest, call the tool again with a narrower question.]"
+ANSWER_NOW = (
+    "There is no room for more look-ups in this answer. Write it now from the results above, in the user's language. Say "
+    "which part is missing or uncertain and what you would look up next, so the user can tell you to go on."
+)
 USER_MODEL_TIMEOUT_S = 2.0
 NOTES_TIMEOUT_S = 4.0  # looking up matching pieces of the user's notes for the prompt (#354)
 # longest a reply waits for the rule check of its message (chat_rules); a slower check finishes in the background,
@@ -1069,6 +1078,9 @@ class Agent:
         call_nudge: dict | None = None  # the one nudge about a tool call written out as text (#532)
         known = {t.name for t in self.registry.tools(include_hidden=True)}
         made: set[tuple[str, str]] = set()  # (tool, arguments) of every call this run made
+        asked_at = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"), None)
+        shrink = 1.0  # smaller after the provider said a request was too long for the model
+        crowded = 0  # look-up rounds in a row whose results pushed earlier ones out of the request
         round_no = 0
         def interrupted() -> bool:
             if interrupt is None or not interrupt():
@@ -1101,8 +1113,16 @@ class Agent:
             think_acc = ""
             shown = 0  # characters of text_acc streamed so far; a possible written-out tool call is held back (#532)
             tool_calls: list[ToolCall] = []
+            paid = self._paid_limit(role, model)
+            if paid is not None and tools and result.findings and source == "chat" and (
+                crowded >= CROWDED_ROUNDS or round_no == rounds
+            ):
+                # more look-ups would only push out what was found: the room of the tools goes to the evidence
+                tools = None
+                messages.append({"role": "user", "content": ANSWER_NOW})
+            sent, tight = self._fitted(role, model, messages, tools, asked_at, shrink)
             try:
-                async for chunk in self._model_stream(role, messages, tools, model, source == "chat" and not unprompted,
+                async for chunk in self._model_stream(role, sent, tools, model, source == "chat" and not unprompted,
                                                       source, private=not ctx.memory_allowed):
                     if chunk.thinking:
                         think_acc += chunk.thinking
@@ -1121,7 +1141,8 @@ class Agent:
                             result.tool_result_limit = await self.tool_result_limit(role, chunk.model)
                         # the context meter also works when the provider reported no usage (prompt counted here)
                         gauge = await measure(self.llm, role, chunk.model or model or self.llm.model_for(role),
-                                              messages, tools, chunk.usage or {}, source)
+                                              sent, tools, chunk.usage or {}, source,
+                                              limit=paid.max_input_tokens if paid else None)
                         if chunk.usage or gauge:
                             yield Usage(model=chunk.model or model or self.llm.model_for(role), **(chunk.usage or {}),
                                         **gauge, **ev)
@@ -1138,6 +1159,12 @@ class Agent:
                                         cost_usd=getattr(chunk, "cost", None),
                                     )
             except ProviderError as exc:
+                if getattr(exc, "code", None) == CONTEXT_FULL and shrink == 1.0 and not text_acc and not think_acc:
+                    # nothing ran since the last results, so asking again with less repeats no action
+                    log.warning("the request was too long for the model; sending a shorter one once")
+                    shrink = 0.6
+                    round_no -= 1
+                    continue
                 if tools and not tools_disabled and not text_acc and not think_acc and is_tool_format_error(exc):
                     # degrade instead of failing the whole turn: answer without tools
                     log.warning("model rejected tool calling (%s); retrying without tools", exc)
@@ -1163,7 +1190,10 @@ class Agent:
                 yield Error(message=str(exc), recoverable=False, code=getattr(exc, "code", None), **ev)
                 return
             result.thinking += think_acc
-            ctx.result_limit = result.tool_result_limit  # a tool returning a part sizes it to fit (#336)
+            if messages and messages[-1].get("content") == ANSWER_NOW:
+                messages.pop()  # scaffolding, not part of the conversation
+            # a tool returning a part sizes it to fit (#336), next to the other calls of this round
+            ctx.result_limit = self._round_share(sent, tools, paid, result.tool_result_limit, len(tool_calls))
             if call_nudge is not None and messages and messages[-1] is call_nudge:
                 messages.pop()  # the model has answered the nudge: it is scaffolding, not part of the conversation
             only = {tc.name for tc in tool_calls} if tool_calls else None
@@ -1365,6 +1395,13 @@ class Agent:
                 result.text = ""
                 result.messages = messages
                 return
+            looked = all(p.risk == Risk.read or p.tool is None for p in plans)
+            crowded = crowded + 1 if tight and looked else 0
+            if tool_names is not None and tools and "file_read" not in tool_names and self.registry.has_tool("file_read") and any(
+                "file_read(name=" in str(m.get("content")) for m in messages[-len(plans):]
+            ):  # a long result names it to read on with, so it has to be there
+                tool_names = [*tool_names, "file_read"]
+                tools = self.registry.openai_schemas(tool_names) or None
             looping = self._repeated(plans, repeats, repeat_limit)
             if looping is not None:
                 if repeat_nudge and not repeat_nudged:  # chat: one nudge, consistent with the other small-model nudges
@@ -1406,6 +1443,43 @@ class Agent:
             yield TextDelta(text=correction, **ev)
         result.messages = messages
 
+    def _paid_limit(self, role: str, model: str | None) -> ModelLimit | None:
+        limits = self.config.models.limits
+        return limits.models.get(model or self.llm.model_for(role)) if limits.enabled else None
+
+    def _fitted(
+        self, role: str, model: str | None, messages: list[dict], tools: list[dict] | None, turn: int | None = None,
+        shrink: float = 1.0,
+    ) -> Fitted:
+        """The request to send: inside what the paid model may read per call, or as it is without such a limit."""
+        paid = self._paid_limit(role, model)
+        if paid is None and shrink == 1.0:
+            return Fitted(messages)
+        limits = self.config.models.limits
+        if paid is not None:
+            most, per_token = paid.max_input_tokens, limits.bytes_per_token
+        else:  # the provider says the request is too long: less than that, whatever it counted
+            most, per_token = measure_request(messages, tools)[0], 1.0
+
+        def repeatable(name: str) -> bool:
+            tool = self.registry.get(name)
+            return tool is not None and tool.risk == Risk.read
+
+        return fit(messages, tools, int(most * shrink), per_token, turn=turn, repeatable=repeatable)
+
+    def _round_share(
+        self, sent: list[dict], tools: list[dict] | None, paid: ModelLimit | None, limit: int, calls: int
+    ) -> int:
+        """The most characters each result of this round should have: at least half of what the results of an answer
+        can take together, so what was read before keeps a place too."""
+        if paid is None or not calls:
+            return limit
+        per_token = self.config.models.limits.bytes_per_token
+        fixed = [m for m in sent if m.get("role") != "tool"]
+        room = paid.max_input_tokens * SPARE * per_token - measure_request(fixed, tools)[0]
+        free = paid.max_input_tokens * SPARE * per_token - measure_request(sent, tools)[0]
+        return max(MIN_TOOL_RESULT_CHARS, min(limit, int(max(free * 0.8, room / 2) / calls)))
+
     async def _model_stream(
         self, role: str, messages: list[dict], tools: list[dict] | None, model: str | None, attended: bool,
         source: str = "chat", *, private: bool = False,
@@ -1414,10 +1488,6 @@ class Agent:
         else (ADR 0022). Its usage is counted under ``source``. ``private``: the turn may not use what Sentient
         knows about the user (``ToolContext.memory_allowed`` is False), so Claude Code's own account details stay
         out of the answer too (#533)."""
-        limits = self.config.models.limits
-        paid = limits.models.get(model or self.llm.model_for(role)) if limits.enabled else None
-        if paid is not None:
-            messages = fit(messages, tools, paid.max_input_tokens, limits.bytes_per_token)
         with claude_code.attended(attended), claude_code.private(private), usage_source(source):
             async for chunk in self.llm.stream(role, messages, tools, model=model):
                 yield chunk
@@ -2091,10 +2161,11 @@ class Agent:
         limit = limit or self.config.chat.tool_result_max_chars
         if not limit or not isinstance(res, list) or len(_json_safe(res)) <= limit:
             return res
-        keep = 0
-        while keep < len(res) and len(_json_safe(res[: keep + 1])) <= limit:
-            keep += 1
-        return res[:keep]
+        entries = whole_entries(res, limit - len(NARROWER) - 20)  # as in ``_tool_content``; its last row counts the others
+        if entries is None:
+            return []
+        rows = json.loads(entries)
+        return res[: len(rows) - 1] if "not_shown" in rows[-1] else res
 
     async def _tool_content(
         self, res: Any, call_id: str, *, tool: Tool | None = None, limit: int | None = None, folder: str = "outputs"
@@ -2107,6 +2178,10 @@ class Agent:
         if not limit or len(content) <= limit:
             return content
         short = _shorten(tool, res)
+        if short is None and tool is not None and tool.risk == Risk.read and (
+            entries := whole_entries(res, limit - len(NARROWER) - 20)
+        ) is not None:
+            return entries + NARROWER.format(n=len(content))  # the look-up can be made again: nothing to save or read on
         safe = re.sub(r"[^A-Za-z0-9_.-]", "_", call_id or "")[:80] or new_id()
         rel = f"{folder}/tool-{safe}.txt"
         # the saved text is what the model reads (a text result as it is), so a part read back carries on exactly
@@ -2362,7 +2437,8 @@ class Agent:
             for row in history[-12:]:
                 for tc in row.get("tool_calls") or []:
                     t = self.registry.get((tc.get("function") or {}).get("name", ""))
-                    if t is not None:
+                    # one that is offered in every chat says nothing about needing the rest of its plugin
+                    if t is not None and t.name not in ALWAYS_TOOLS:
                         recent_plugins.add(t.plugin)
             try:
                 tool_names = await self.tool_selector.select(
@@ -2635,6 +2711,7 @@ class Agent:
             )},
             {"role": "user", "content": json.dumps(snapshot, ensure_ascii=False)},
         ]
+        messages = self._fitted("primary", session.get("model") or None, messages, None).messages
         async with contextlib.aclosing(self._model_stream(
             "primary", messages, None, session.get("model") or None, attended=True, private=True,
         )) as stream:

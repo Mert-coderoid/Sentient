@@ -112,6 +112,9 @@ class Usage(_Event):
     context_length: int | None = None
     context_percent: int | None = None
     context_warning: str | None = None
+    # the most the user lets this model read per call (``models.limits``) and what this call read
+    context_limit: int | None = None
+    context_sent: int | None = None
 
 
 class Error(_Event):
@@ -119,7 +122,8 @@ class Error(_Event):
     message: str
     recoverable: bool = True
     # what stopped the reply when the chat can offer a fix (#148): "local_only" (Local only is on and the model is
-    # in the cloud) or "budget_reached" (this month's model budget is used up)
+    # in the cloud), "budget_reached" (this month's model budget is used up), "daily_limit", "request_too_long" (over the
+    # user's own limit per call), "limits_unavailable", "keychain_closed", or a provider's reason (``llm.errors``)
     code: str | None = None
 
 

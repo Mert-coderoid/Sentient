@@ -33,6 +33,7 @@ RELATED_CHARS = 500
 RELATED_MAX = 6
 OVERVIEW_EVERY_S = 1800
 OVERVIEW_PROJECTS = 40
+OVERVIEW_DAYS = 45  # projects not worked on for longer are named without a day
 OVERVIEW_WAIT_S = 4.0  # reading every repository and transcript takes about a second; a chat never waits longer
 
 
@@ -93,23 +94,29 @@ class WorkLogService(Service):
         config = self.app.config
         others = {letters for c in config.signals.clients if (letters := readers._letters(c))}
         newest = sorted(worked, key=lambda p: (max(worked[p].values()), p), reverse=True)[:OVERVIEW_PROJECTS]
-        lines = [f"- {p}{' (work for others)' if any(o in readers._letters(p) for o in others) else ''}: {max(worked[p].values())} ({', '.join(sorted(worked[p]))})" for p in newest]
+        by_day: dict[str, list[str]] = {}
+        month_ago = (datetime.now().astimezone() - timedelta(days=OVERVIEW_DAYS)).date().isoformat()
+        for p in newest:
+            day = max(worked[p].values())
+            name = f"{p}*" if any(o in readers._letters(p) for o in others) else p
+            by_day.setdefault(day if day >= month_ago else "earlier", []).append(name)
+        lines = [f"- {day}: {', '.join(names)}" for day, names in by_day.items()]
         local = [name for name, on in (("mails", config.signals.enabled and config.signals.mail_account), ("meeting texts", config.meetings.enabled),
                                        ("phone messages and calls", config.handset.enabled)) if on]
         return "\n".join([
             "## Where to look things up about the user",
             "Memories hold only part of what is known. Before you say you don't know something about the user, their work, a "
             "project, a person or a decision, look it up:",
-            "- work_recent: commits, coding sessions, notes and tasks of the last 14 days, all projects or one",
-            "- sessions_search: what the user typed and was answered in coding sessions of any age, by words",
-            "- folder_search: their project journals and notes, by meaning, of any age",
-            *(["- open_duties: what is open, who waits for whom and since when, and the calendar"] if config.signals.enabled else []),
+            "- work_recent: the last 14 days, all projects or one",
+            "- sessions_search: coding sessions of any age, by words",
+            "- folder_search: project journals and notes of any age, by meaning",
+            *(["- open_duties: what is open, who waits for whom, and the calendar"] if config.signals.enabled else []),
             "- memory_recall with everywhere=true: decisions and rules kept for one project",
             "A client's wish is not the user's own preference, a rule given for one project holds for that project, and a "
             "proposal of a coding assistant is no decision of the user. Say which source and day an answer rests on, and "
             "what is a conclusion of yours.",
             *([f"Kept from you on purpose, readable for the user in this app: {', '.join(local)}. Say so when the answer may stand there."] if local else []),
-            *(["", "Projects by the day of the last work (sources):", *lines] if lines else []),
+            *(["", "Projects by the day of the last work (* for a client):", *lines] if lines else []),
         ])
 
     def hide(self, file: str, text: str) -> str:
@@ -118,7 +125,7 @@ class WorkLogService(Service):
             return text
         return readers.hide(text) if self.projects().of(file) else text
 
-    async def recent(self, since: datetime, project: str = "") -> dict:
+    async def recent(self, since: datetime, project: str = "", *, max_chars: int = 0) -> dict:
         """``{since, commits, sessions, open_agents, notes, joplin, tasks, held_back, unavailable}``. ``held_back`` counts what a
         model may not see; ``unavailable`` names each source that couldn't be read, with the reason; ``left_out``
         counts older entries dropped for size."""
@@ -154,7 +161,7 @@ class WorkLogService(Service):
             wanted = project.strip().lower()
             for key in KINDS:
                 out[key] = [i for i in out[key] if wanted in {(i.get("project") or i.get("notebook", "")).lower(), projects.named(i.get("notebook", "")).lower()}]
-        self._fit(out)
+        self._fit(out, max_chars)
         return out
 
     async def sessions(self, words: str, *, days: int = 0, project: str = "", private: bool = False, limit: int = 10) -> dict:
@@ -196,10 +203,11 @@ class WorkLogService(Service):
                         found.setdefault((entry["remembered"],), entry)
         return sorted(found.values(), key=lambda e: e["similarity"], reverse=True)[:RELATED_MAX]
 
-    def _fit(self, out: dict) -> None:
+    def _fit(self, out: dict, max_chars: int = 0) -> None:
         """A busy day must not make the request too big: a refused check-in would only find more the next time."""
         sizes = {k: [len(json.dumps(i, ensure_ascii=False)) for i in out[k]] for k in KINDS}
-        while sum(map(sum, sizes.values())) > self.cfg.max_chars:
+        most = min(max_chars, self.cfg.max_chars) if max_chars > 0 else self.cfg.max_chars
+        while sum(map(sum, sizes.values())) > most:
             biggest = max(KINDS, key=lambda k: sum(sizes[k]))
             sizes[biggest].pop()
             out[biggest].pop()  # newest first, so this is the oldest

@@ -7,28 +7,30 @@ from datetime import UTC, datetime, timedelta
 from sentient.tools.base import Risk, ToolContext, ToolPlugin, tool
 from sentient.worklog.readers import Unavailable
 
+LEAST_CHARS = 5000  # with less, two weeks of work say nothing; a crowded request shortens it further by itself
+
 
 # Sessions and titles can quote pages and mails, so the result counts as outside content (ADR 0018).
 @tool("work_recent", risk=Risk.read, untrusted_output=True)
 async def work_recent(ctx: ToolContext, days: int = 1, project: str = "") -> dict:
-    """What the user worked on lately on this computer: their Git commits, Claude Code sessions, coding agents open in
-    Herdr, dated journal entries, changed Joplin notes and their own Odoo tasks. Use it for "what did I do today?", "where did I leave off?" or "is an agent
-    waiting for me?". `days` is how far back to look (1 to 14). `project` limits it to one project folder by name.
-    `held_back` counts work the user keeps from you: say so, never guess what it is. A source in `unavailable`
-    couldn't be read: say that too, it doesn't mean nothing happened."""
+    """What the user worked on lately: Git commits, Claude Code sessions, open coding agents, journal entries, Joplin notes
+    and their own Odoo tasks. `days`: how far back (1 to 14). `project`: only this project folder; a longer range of all
+    projects shows less of each, so name one for details. Ask once for the longest range you need: a shorter one is part of
+    it. `held_back` counts work the user keeps from you and `unavailable` names a source that couldn't be read: say so."""
     svc = getattr((ctx.extra or {}).get("app"), "worklog", None)
     if svc is None or not svc.cfg.enabled:
         return {"error": "Looking at your recent work is turned off in the settings."}
-    return await svc.recent(datetime.now(UTC) - timedelta(days=min(max(int(days), 1), 14)), project)
+    since = datetime.now(UTC) - timedelta(days=min(max(int(days), 1), 14))
+    return await svc.recent(since, project,
+                            max_chars=max(LEAST_CHARS, ctx.result_limit) if ctx.result_limit else 0)
 
 
 @tool("sessions_search", risk=Risk.read, untrusted_output=True)
 async def sessions_search(ctx: ToolContext, words: str, days: int = 0, project: str = "") -> dict:
-    """Look something up in the user's old Claude Code and Codex sessions: what they typed (`who`: user) and what the
-    coding assistant answered (`who`: assistant). Use it for "what did we decide about ...?" or "how did we solve ...?" when
-    memory and notes don't say. `words` are a few words that stand in the text, in the user's language. `days` limits how
-    far back (0: everything kept). An answer of the assistant is no decision of the user. `held_back` counts hits in
-    projects the user keeps from you."""
+    """Search the user's old Claude Code and Codex sessions: what they typed (`who`: user) and what the coding assistant
+    answered (`who`: assistant, no decision of the user). For "what did we decide about ...?" when memory and notes don't say.
+    `words`: a few words that stand in the text, in the user's language. `days`: how far back (0: everything). `held_back`
+    counts hits in projects the user keeps from you."""
     svc = getattr((ctx.extra or {}).get("app"), "worklog", None)
     if svc is None or not svc.cfg.enabled:
         return {"error": "Looking at your sessions is turned off in the settings."}

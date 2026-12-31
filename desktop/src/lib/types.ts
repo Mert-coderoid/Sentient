@@ -1119,6 +1119,9 @@ export interface UsageEvent extends TurnScoped {
   context_percent?: number | null
   /** Plain warning from 85%. */
   context_warning?: string | null
+  /** The most the user lets this model read per call, and what the latest call read; absent without such a limit. */
+  context_limit?: number | null
+  context_sent?: number | null
 }
 
 /** How full the model's context was after its latest call (chat `usage`, task `task.run_context`). */
@@ -1127,12 +1130,14 @@ export interface ContextMeter {
   length: number
   percent: number
   warning: string | null
+  /** The user's own limit per call and what the latest call read of it. */
+  limit?: { sent: number; tokens: number } | null
 }
 export interface ErrorEvent extends TurnScoped {
   type: 'error'
   message: string
   recoverable?: boolean
-  /** #148: `local_only` (Local only kept a cloud model from being used) or `budget_reached` (monthly budget used up). */
+  /** #148: `local_only` (Local only kept a cloud model from being used) or `budget_reached` (monthly budget used up). The other codes are the keys of `ERROR_TITLES`. */
   code?: 'local_only' | 'budget_reached' | string | null
   /** §17: a queued message was dropped by Stop everything (echoes the `client_id` it was sent with). */
   dropped?: boolean

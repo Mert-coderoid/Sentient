@@ -278,3 +278,29 @@ async def test_what_the_user_turned_on_about_themselves_is_offered_in_any_langua
     o.registry.register(plugin("terminal", "run a command", "terminal_run"))
     names = await ToolSelector(o).select("ben kimim, ne iş yapıyorum?", model="ollama_chat/qwen3:8b")
     assert {"work_recent", "sessions_search", "terminal_run"} <= set(names) and len(names) <= 9
+
+
+def with_usual_tools(budget: int) -> SimpleNamespace:
+    o = owner(budget_local=budget)
+    o.registry.register(plugin("folders", "notes, documents", "folder_search", "folder_read"))
+    o.registry.register(plugin("worklog", "recent work", "work_recent", "sessions_search"))
+    o.registry.register(plugin("duties", "open duties", "open_duties"))
+    o.registry.register(plugin("terminal", "commands", "terminal_run"))
+    return o
+
+
+async def test_the_limit_holds_when_six_tools_are_named():
+    asked = "use gmail_search, gmail_send, gmail_read, github_issues, github_prs and news_top"
+    names = await ToolSelector(with_usual_tools(12)).select(asked, model="ollama_chat/qwen3:8b")
+    assert len(names) == len(set(names)) == 12  # 16 when the room was counted once for the whole list
+    assert set(ALWAYS_TOOLS) | {"gmail_search", "gmail_send", "gmail_read", "github_issues", "github_prs", "news_top"} <= set(names)
+
+
+async def test_usual_tools_leave_room_for_what_the_message_is_about():
+    names = await ToolSelector(with_usual_tools(11)).select("weather forecast: rain?", model="ollama_chat/qwen3:8b")
+    assert len(names) <= 11 and {"weather_current", "weather_forecast"} <= set(names)
+
+
+async def test_places_nobody_needs_go_to_the_usual_tools_and_a_search_brings_its_reader():
+    names = await ToolSelector(with_usual_tools(12)).select("hmm", model="ollama_chat/qwen3:8b")
+    assert {"folder_search", "folder_read", "work_recent", "sessions_search", "open_duties", "terminal_run"} <= set(names)

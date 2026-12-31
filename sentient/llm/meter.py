@@ -52,7 +52,8 @@ def meter(used: int, length: int, model: str, source: str) -> dict[str, Any]:
 
 
 async def measure(
-    llm: Any, role: str, model: str, messages: list[dict], tools: list[dict] | None, usage: dict, source: str
+    llm: Any, role: str, model: str, messages: list[dict], tools: list[dict] | None, usage: dict, source: str,
+    *, limit: int | None = None,
 ) -> dict[str, Any]:
     """The ``usage`` event's context fields for one model call, or {} when the model's context length is unknown."""
     window = getattr(llm, "context_window", None)
@@ -67,4 +68,6 @@ async def measure(
         return {}
     counted = await asyncio.to_thread(count_prompt_tokens, messages, tools)  # large chats take a moment
     prompt = max(int(usage.get("prompt_tokens") or 0), counted)
-    return meter(prompt + int(usage.get("completion_tokens") or 0), int(length), model, source)
+    out = meter(prompt + int(usage.get("completion_tokens") or 0), int(length), model, source)
+    # the user's own limit per call is far below what the model reads at once, so a share of the latter says nothing
+    return {**out, "context_limit": limit, "context_sent": int(usage.get("prompt_tokens") or prompt)} if limit else out

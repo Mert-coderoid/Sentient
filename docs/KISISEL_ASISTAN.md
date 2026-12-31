@@ -36,7 +36,7 @@ Her soruda bütün geçmiş gönderilmez. Sohbetin başına yalnız küçük bir
 | Hafıza | Soruya uyan kayıtlar; sorudaki projenin kayıtları da | `memory/scopes.py`, `with_named` |
 | Araçlar | `folder_search` (günlükler), `work_recent` (son işler), `sessions_search` (eski oturumlar), `open_duties` (açık işler ve takvim), `terminal_run` | Bu beşi her istekte vardır (`agent/toolselect.py`) |
 
-Hafıza kaydı, oturumun açıldığı klasöre değil işin ait olduğu projeye yazılır (`signals/talks.py`, `Place.work`). Projeye ait kural başka projede görünmez. Müşterinin isteği ve asistanın önerisi kullanıcının tercihi sayılmaz. Uzun sohbet 15.000 token sınırını aşarsa istek reddedilmez; önce eski araç sonuçları kısalır, sonra en eski konuşmalar çıkar (`agent/fit.py`).
+Hafıza kaydı, oturumun açıldığı klasöre değil işin ait olduğu projeye yazılır (`signals/talks.py`, `Place.work`). Projeye ait kural başka projede görünmez. Müşterinin isteği ve asistanın önerisi kullanıcının tercihi sayılmaz. Uzun sohbet 15.000 token sınırını aşarsa istek reddedilmez; yer açılır („Bir istekte ne kadar yer var“ bölümü).
 
 ## Bilgisayarda iş yapma
 
@@ -87,6 +87,28 @@ Aylık 30 dolarlık sınır bütün çağrıları kapsar. Harcama defteri okunam
 Günlük 4 Sonnet hakkının tamamı planlıdır: 09.00, 14.00 ve 19.00 kontrolleri ile günde en çok bir acil kontrol. Deneme kurulumları (`environment: test` ya da `dev`) aynı toplamdan sayılır ama canlının payına dokunamaz: `daily_test_automatic_calls` ve `monthly_test_usd` ayarları 0'dır, yani deneme kurulumu ücretli çağrı yapamaz. Bir deneme gerekirse bu iki ayar bilerek açılır; toplam sınır yine değişmez.
 
 Yerel modelin günde 60 sorusunun 10'u bildirim denetimine, kalan 50'nin en az yarısı gündüze ayrılır (`signals/service.py`, `_allowed`). Böylece gece biriken eski kayıtlar gündüz gelen mailin sırasını tüketemez.
+
+### Bir istekte ne kadar yer var
+
+Sonnet'in tek çağrıda okuyabileceği miktar 15.000 token (tahminle ölçülür). Bunun yaklaşık yarısı sabittir: talimatlar ve
+araç tanımları. Kalan yer konuşmaya ve araç sonuçlarına aittir. Yer yetmeyince `agent/fit.py` model çağırmadan şu sırayla
+yer açar; kayıtlı sohbet hiç değişmez:
+
+1. Sonraki bir sonuçta aynen geçen kayıt bir kez gönderilir (her zaman).
+2. Eski cevapların araç sonuçları, sonra en eski konuşma turları çıkar.
+3. Bu cevabın en eski aramaları tek satıra iner. Yapılmış işlemler ayrı satırda durur ve „yeniden yapma“ diye işaretlidir.
+4. Kalan sonuçlar yeri paylaşır; modelin henüz okumadıkları en az yarısını alır. Kısaltma kayıt kayıt yapılır, dosya, gün ve
+   oturum bilgisi kalır, JSON bozulmaz, dış içerik işareti korunur (`agent/excerpt.py`).
+
+Araçlar çalışmadan önce payını öğrenir (`ctx.result_limit`). Üst üste üç arama turu eski sonuçları dışarı ittiyse son çağrı
+araçsız yapılır: araç tanımlarının yeri kanıtlara kalır, asistan eldekiyle cevap verir ve eksik kalanı söyler. Model kendi
+bağlamı için „çok uzun“ derse istek bir kez küçültülüp yinelenir; araçlar yeniden çalışmaz.
+
+| Başarısız sohbet (gerçek kayıt) | Eski tahmin | Yeni tahmin | Kaynaklı görünen kayıt, eski → yeni |
+|---|---|---|---|
+| 2. çağrı | 11.780 | 14.549 | 11 → 25 (89 içinden) |
+| 3. çağrı | 14.884 | 14.388 | 15 → 17 (107 içinden) |
+| 4. çağrı | 18.301, reddedildi | 14.484 | 23 → 22 (126 içinden) |
 
 ## Dışarı gitmeyenler
 

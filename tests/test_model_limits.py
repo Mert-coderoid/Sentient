@@ -303,3 +303,23 @@ async def test_without_limits_nothing_changes(app, api):
     await app.llm.complete_text("fast", ASK)
     assert api.requests[0]["max_tokens"] > 3_000
     assert rows(app) == []
+
+
+async def test_every_refusal_says_which_limit_it_was(app, api):
+    limits = app.config.models.limits
+    calls = CallLimits(limits)
+
+    def refused(messages=ASK, model=BIG, automatic=False) -> str:
+        with pytest.raises(BudgetReached) as e:
+            calls.reserve(model, "primary", messages, None, purpose="chat", component="chat", automatic=automatic)
+        return e.value.code
+
+    assert refused([{"role": "user", "content": "x" * 200_000}]) == "request_too_long"
+    assert refused(model="anthropic/unknown") == "limits_unavailable"
+    limits.models[BIG].daily_automatic_calls = 0
+    assert refused(automatic=True) == "daily_limit"
+    limits.monthly_usd = 0.0001
+    assert refused() == "budget_reached"
+    ledger_path(limits).unlink()
+    assert refused() == "limits_unavailable"
+    assert api.requests == []
