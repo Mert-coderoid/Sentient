@@ -246,7 +246,9 @@ def test_nothing_else_in_the_code_asks_for_the_phone():
     root = Path(sentient.__file__).parent
     asks = {p.relative_to(root).as_posix() for p in root.rglob("*.py")
             if re.search(r"(?<!sentient)\.handset\b|\bphone\.db\b|import HandsetService", p.read_text(encoding="utf-8"))}
-    assert asks == {"app.py", "gateway/routes/handset.py", "handset/service.py"}
+    # gateway/trusted.py only wants the name of the paired phone, to send it a sign-in code
+    assert asks == {"app.py", "gateway/routes/handset.py", "gateway/trusted.py", "handset/service.py"}
+    assert ".handset.device" in (door := (root / "gateway/trusted.py").read_text(encoding="utf-8")) and door.count(".handset") == 1
     own = "".join(p.read_text(encoding="utf-8") for p in (root / "handset").glob("*.py"))
     assert not re.search(r"\bllm\b|\bhttpx\b|registry", own)
 

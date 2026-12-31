@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from sentient.app import SentientApp
-from sentient.gateway import phone
+from sentient.gateway import phone, trusted
 from sentient.gateway.app import create_app
 from tests.conftest import FakeProvider
 
@@ -88,3 +88,76 @@ def test_forgetting_the_phones_also_ends_an_open_connection(client, isolated_hom
     assert client.get("/api/notifications", headers=headers).status_code == 401
     with pytest.raises(WebSocketDisconnect), client.websocket_connect(f"/ws?token={token}", headers=VIA) as ws:
         ws.receive_json()
+
+
+@pytest.fixture
+def ways(monkeypatch):
+    """The ways to the phone, each open or not; ``sent`` holds what went over them."""
+    state = {"kdeconnect": True, "ntfy": True, "sent": []}
+
+    def way(name):
+        async def send(app, code):
+            if state[name] is None:
+                raise OSError(f"no {code}")
+            if state[name]:
+                state["sent"].append((name, code))
+            return state[name]
+        return name, send
+
+    monkeypatch.setattr(trusted, "WAYS", [way("kdeconnect"), way("ntfy")])
+    return state
+
+
+def test_the_sign_in_page_gets_a_code_over_a_known_way_and_never_in_the_answer(client, ways, caplog):
+    r = client.post("/api/phone/ask", headers=VIA)
+    [(way, code)] = ways["sent"]
+    assert r.json() == {"way": "kdeconnect"} and way == "kdeconnect"
+    assert code not in r.text and code not in caplog.text
+    token = client.post("/api/phone/claim", json={"code": code}, headers=VIA).json()["token"]
+    assert client.get("/api/notifications", headers=VIA | {"Authorization": f"Bearer {token}"}).status_code == 200
+
+
+def test_asking_again_takes_the_other_way_and_only_the_newest_code_works(client, ways):
+    for _ in range(2):
+        client.post("/api/phone/ask", headers=VIA)
+    (first, old), (second, new) = ways["sent"]
+    assert (first, second) == ("kdeconnect", "ntfy")
+    assert client.post("/api/phone/claim", json={"code": old}, headers=VIA).status_code == (200 if old == new else 403)
+    assert client.post("/api/phone/claim", json={"code": new}, headers=VIA).status_code == 200
+
+
+def test_nobody_else_can_ask_and_not_without_end(client, ways, monkeypatch):
+    assert client.post("/api/phone/ask", headers=VIA | {"Tailscale-User-Login": "eve@example.com"}).status_code == 403
+    assert client.post("/api/phone/ask").status_code == 403  # a page or program on this computer
+    assert not ways["sent"]
+    assert [client.post("/api/phone/ask", headers=VIA).status_code for _ in range(4)] == [200, 200, 200, 429]
+    later = phone.time.monotonic() + phone.CODE_SECONDS + 1
+    monkeypatch.setattr(phone.time, "monotonic", lambda: later)
+    assert client.post("/api/phone/ask", headers=VIA).status_code == 200
+
+
+@pytest.mark.parametrize(("kde", "status"), [(False, 200), (None, 200)])
+def test_a_way_that_is_closed_or_fails_is_passed_over(client, ways, caplog, kde, status):
+    ways["kdeconnect"] = kde
+    assert client.post("/api/phone/ask", headers=VIA).json() == {"way": "ntfy"}
+    assert ways["sent"][0][1] not in caplog.text
+    ways["ntfy"] = False
+    assert client.post("/api/phone/ask", headers=VIA).status_code == 503
+
+
+def test_without_any_way_set_up_it_says_so(client):
+    assert client.post("/api/phone/ask", headers=VIA).status_code == 503
+
+
+def test_every_new_connection_is_told_on_the_phone(client, monkeypatch):
+    core, told = client.app.state.sentient, []
+
+    async def publish(body):
+        told.append(body)
+
+    monkeypatch.setattr(core.ntfy, "_publish", publish)
+    pair(client)
+    assert not told  # ntfy isn't set up
+    core.config.ntfy.enabled, core.config.ntfy.topic = True, "agents"
+    pair(client)
+    assert len(told) == 1 and "click" not in told[0]

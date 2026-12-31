@@ -14,6 +14,30 @@ export function addressWithoutCode(hash: string): string {
   return (path || '#/') + (left.size ? `?${left}` : '')
 }
 
+/** Asks the computer to send a code to the phone. What to do next, and whether one is on its way. */
+export async function askForCode(): Promise<{ sent: boolean; text: string }> {
+  try {
+    const r = await fetch(`${window.location.origin}/api/phone/ask`, { method: 'POST' })
+    if (r.status === 429) return { sent: false, text: 'Too many codes were asked for. Wait ten minutes.' }
+    if (r.status === 503)
+      return {
+        sent: false,
+        text: 'Your computer has no open way to this phone: neither KDE Connect nor ntfy. Read a code on the computer with "sentient phone".'
+      }
+    if (!r.ok) return { sent: false, text: "Couldn't connect. Try again." }
+    const { way } = (await r.json()) as { way: string }
+    return {
+      sent: true,
+      text:
+        way === 'kdeconnect'
+          ? "The code is on your phone's clipboard. Paste it here."
+          : 'The code came to your phone as a notice.'
+    }
+  } catch {
+    return { sent: false, text: "Can't reach your computer. Is Tailscale on?" }
+  }
+}
+
 /** What went wrong, or null: the phone's own token is stored. */
 export async function claimPhoneCode(code: string): Promise<string | null> {
   const baseUrl = window.location.origin
@@ -23,7 +47,7 @@ export async function claimPhoneCode(code: string): Promise<string | null> {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ code })
     })
-    if (r.status === 403) return 'That code is wrong, used or too old. Get a new one with "sentient phone".'
+    if (r.status === 403) return 'That code is wrong, used or too old. Get a new one.'
     if (!r.ok) return "Couldn't connect. Try again."
     const { token } = (await r.json()) as { token: string }
     localStorage.setItem(STORAGE_KEY, JSON.stringify({ baseUrl, token }))

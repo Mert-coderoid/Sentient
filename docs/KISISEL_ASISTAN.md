@@ -113,7 +113,18 @@ Sınır: KDE Connect kullanıcının başlattığı aramaları bilgisayarda duyu
 
 ## Telefondan kullanım
 
-Arayüz yalnız Tailscale ağından açılır (`tailscale serve --http=7777`); internete ve ev ağına açık değildir. Telefon bir kez, bilgisayarda çalıştırılan `sentient phone` komutunun gösterdiği 8 rakamlı kodla bağlanır. Kod 10 dakika geçerlidir ve bir kez kullanılır. Motorun kendi anahtarı ağdan kabul edilmez, bildirim adreslerinde anahtar ya da kod bulunmaz. `sentient phone --forget` bütün telefonların bağlantısını keser. Ayarlar: `gateway.phone_login`, `gateway.phone_url`.
+Arayüz yalnız Tailscale ağından açılır (`tailscale serve --http=7777`); internete ve ev ağına açık değildir. Telefon bir kez, 8 rakamlı kodla bağlanır. Kod 10 dakika geçerlidir ve bir kez kullanılır. Motorun kendi anahtarı ağdan kabul edilmez, bildirim adreslerinde anahtar ya da kod bulunmaz. `sentient phone --forget` bütün telefonların bağlantısını keser. Ayarlar: `gateway.phone_login`, `gateway.phone_url`.
+
+Kodu almak için bilgisayarın başında olmak gerekmez:
+
+| Durum | Yol |
+|---|---|
+| İlk bağlantı ya da kaybolan oturum | Giriş sayfasındaki „Bana kod gönder“. Kod önce ayarlarda adı yazılı eşli telefonun panosuna gider (KDE Connect), yeniden istenirse ntfy bildirimi olarak gelir |
+| İki kanal da kapalı | Sayfa bunu söyler; kod yalnız bilgisayarda `sentient phone` ile alınır |
+| Hiç tanıtılmamış yeni telefon | Güvenilecek kanal yoktur. Kod, daha önce tanıtılmış telefona gider ya da bilgisayarda okunur |
+| Oturum | Süresi dolmaz; `--forget` ile ya da tarayıcı verisi silinince biter |
+
+Kodu yalnız `gateway.phone_login` hesabı isteyebilir, 10 dakikada en çok 3 kez. Kod isteğin cevabında ve günlükte yer almaz. Her yeni bağlantı ntfy ile haber verilir (`gateway/trusted.py`).
 
 Bildirime dokununca:
 

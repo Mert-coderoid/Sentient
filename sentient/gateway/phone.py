@@ -4,6 +4,9 @@ The proxy connects from this computer, so without this a request from the networ
 ``gateway.phone_login`` set, a proxied request passes only for that account, only to the interface's own routes, and
 only with a token a phone got for a one-time code. The engine's own token is never accepted that way. A phone's token
 is stored as a hash and ends with ``sentient phone --forget``.
+
+The code is shown by ``sentient phone`` on this computer. Away from it the sign-in page asks for one, and it goes only
+over a way that was proven before (gateway/trusted.py), never into the answer.
 """
 
 from __future__ import annotations
@@ -19,7 +22,8 @@ from urllib.parse import parse_qsl, urlencode
 from sentient import paths
 
 CODE_SECONDS, CODE_TRIES, MAX_PHONES = 600, 5, 5
-OPEN = {("GET", "/api/health"), ("POST", "/api/phone/claim")}
+ASKS = 3  # codes the sign-in page may ask for in ``CODE_SECONDS``
+OPEN = {("GET", "/api/health"), ("POST", "/api/phone/claim"), ("POST", "/api/phone/ask")}
 # for programs on this computer, or proven by being on it
 SHUT = ("/v1", "/hooks", "/node", "/ws/node", "/docs", "/redoc", "/openapi.json", "/api/nodes/upload", "/api/mcp", "/api/phone")
 
@@ -36,10 +40,20 @@ class Phones:
     def __init__(self) -> None:
         self._code, self._until, self._tries = "", 0.0, 0
         self._seen: tuple[int, frozenset[str]] = (0, frozenset())
+        self._asked: list[float] = []
 
     def new_code(self) -> str:
         self._code, self._until, self._tries = f"{pysecrets.randbelow(10**8):08d}", time.monotonic() + CODE_SECONDS, CODE_TRIES
         return self._code
+
+    def asked(self) -> int | None:
+        """How often the sign-in page asked lately, before this time. None: too often."""
+        now = time.monotonic()
+        self._asked = [t for t in self._asked if now - t < CODE_SECONDS]
+        if len(self._asked) >= ASKS:
+            return None
+        self._asked.append(now)
+        return len(self._asked) - 1
 
     def claim(self, code: str) -> str | None:
         """A token for the right code, once."""
