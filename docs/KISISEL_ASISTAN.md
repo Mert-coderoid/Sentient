@@ -108,7 +108,8 @@ Mail metni, mail ekleri, mailden çıkan işler, tarayıcı geçmişi ve özel p
 | Harcama sınırı ve sınır dolunca durma | Canlı |
 | Kanıtla kapatma | Canlı, tek örnek |
 | Saatli kontrolde satır ayırma ve hafızaya yazma | Canlı; 31.12.2026 08.00 ve 09.00: 20 satırdan 10 hafıza kaydı, 1 bekleyen iş, 9 eleme |
-| Takvim, toplantı hazırlığı | Prova, uydurma takvimle |
+| Takvimi okuma | Canlı, 31.12.2026'dan beri |
+| Toplantı hazırlığı | Prova, uydurma takvimle; ilk gerçek toplantıda görülecek |
 | Çalışma başlangıcı bildirimi | Prova |
 | Hafıza kayıtlarını karşılaştırma, kararın uygulandığını izleme | Prova |
 | Saatli kontrolün önerisi | Canlıda bir öneri üretildi, değeri %62 bulunduğu için (sınır %70) gönderilmedi; gönderilen bir öneri henüz yok |
