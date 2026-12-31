@@ -30,6 +30,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from sentient.llm.provider import RequestTooLong
 from sentient.memory import prompts
 from sentient.memory import review as reviews
 from sentient.memory.facts import FactMemory, word_overlap
@@ -608,7 +609,7 @@ class UserModelService(Service):
 
     # ------------------------------------------------------------------ refresh
     async def _gather(
-        self, since: str | dict[str, str | None]
+        self, since: str | dict[str, str | None], most_notes: int | None = None
     ) -> tuple[dict[str, dict], dict[str, str], dict[str, str]]:
         """Evidence since the last refresh: aliases (m1, f12, s1) -> evidence dict, prompt sections, and the aliases
         that are outside material (from a chat that read outside content, ADR 0018) -> where it came from.
@@ -616,6 +617,7 @@ class UserModelService(Service):
         ``since`` is a watermark per kind (``REFRESH_MARKS``: what the last refresh read, ``store.db.next_watermark``),
         or one for all three. The marks after this read are left in ``self._read_marks`` for ``_refresh`` to save."""
         cfg, store = self.cfg, self.app.store
+        most_notes = cfg.recent_notes if most_notes is None else most_notes
         marks = since if isinstance(since, dict) else dict.fromkeys(REFRESH_MARKS, since)
         self._read_marks = dict(marks)
         evidence: dict[str, dict] = {}
@@ -675,11 +677,11 @@ class UserModelService(Service):
             sections["summaries"] = "\n".join(lines)
         self._read_notes = []
         folders = getattr(self.app, "folders", None)
-        if cfg.recent_notes and self.user_name and folders is not None:
+        if most_notes and self.user_name and folders is not None:
             await store.execute("CREATE TABLE IF NOT EXISTS user_model_notes(hash TEXT PRIMARY KEY, at TEXT NOT NULL)")
             read = {r["hash"] for r in await store.fetchall("SELECT hash FROM user_model_notes")}
             topics = [t.format(name=self.user_name) for t in NOTE_TOPICS.values()]
-            found = await folders.about(self.user_name, topics, cfg.recent_notes, read)
+            found = await folders.about(self.user_name, topics, most_notes, read)
             self._read_notes = [p["hash"] for p in found]
             lines = []
             for i, p in enumerate((p for p in found if p["text"]), 1):
@@ -708,7 +710,7 @@ class UserModelService(Service):
         async with self._lock:
             return await self._refresh(counts, trigger, now or self.clock())
 
-    async def _refresh(self, counts: dict, trigger: str, now: datetime) -> dict:
+    async def _refresh(self, counts: dict, trigger: str, now: datetime, most_notes: int | None = None) -> dict:
         cfg, store = self.cfg, self.app.store
         await ensure_memory_schema(store)
         # what the last refresh read, per kind; an older build saved only the refresh time ("newer than", #236)
@@ -718,7 +720,7 @@ class UserModelService(Service):
             mark = await store.get_meta(key)
             since[kind] = last if mark is None else mark  # "" (saved): nothing of this kind read yet
         await store.set_meta("user_model.turns_since_refresh", "0")
-        evidence, sections, outside = await self._gather(since)
+        evidence, sections, outside = await self._gather(since, most_notes)
         if not evidence:
             return counts
         outside_refs = [evidence[a] for a in outside]
@@ -753,6 +755,9 @@ class UserModelService(Service):
                 ],
             )
         except Exception as exc:
+            if getattr(exc, "code", "") == RequestTooLong.code and len(self._read_notes) > 1:
+                # refused before anything was sent: what is known grew, so fewer notes fit; the others wait for next time
+                return await self._refresh(counts, trigger, now, len(self._read_notes) // 2)
             log.warning("user model refresh failed: %s", exc)
             return counts
 

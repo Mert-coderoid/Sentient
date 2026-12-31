@@ -310,3 +310,26 @@ async def test_a_failed_refresh_reads_the_notes_again(app, monkeypatch):
     await app.user_model.refresh()
     await app.user_model.refresh()
     assert seen == [set(), set()]
+
+
+async def test_a_profile_that_grew_reads_fewer_notes_instead_of_failing(app, monkeypatch):
+    from sentient.llm.provider import RequestTooLong
+
+    app.config.user_model.recent_notes = 8
+    notes = [{"hash": f"h{i}", "file": f"/n/{i}.md", "from": "n", "day": "", "text": f"Maya sails boat {i}."} for i in range(8)]
+    sizes = []
+
+    async def about(name, topics, limit, read):
+        return [n for n in notes if n["hash"] not in read][:limit]
+
+    async def three_fit(role, messages, **k):
+        sizes.append(messages[1]["content"].count("sails boat"))
+        if sizes[-1] > 3:
+            raise RequestTooLong("too long")
+        return {"operations": [], "summary": "Maya sails."}
+    monkeypatch.setattr(app.folders, "about", about)
+    monkeypatch.setattr(app.llm, "complete_json", three_fit)
+    await app.user_model.refresh()
+    assert sizes == [8, 4, 2]
+    read = {r["hash"] for r in await app.store.fetchall("SELECT hash FROM user_model_notes")}
+    assert read == {"h0", "h1"}  # the ones that waited are read next time
