@@ -117,6 +117,11 @@ class Workspace:
             self.soul.write_text(DEFAULT_SOUL.format(name=name, user=user), encoding="utf-8")
         if not self.user.exists():
             self.user.write_text(DEFAULT_USER.format(user=user, timezone=timezone), encoding="utf-8")
+        elif user != "the user":  # written before the name was known, and nothing added since
+            text = self.user.read_text(encoding="utf-8", errors="replace")
+            known = re.fullmatch(re.escape(DEFAULT_USER.format(user="the user", timezone="@")).replace("@", "(.*)"), text)
+            if known:
+                self.user.write_text(DEFAULT_USER.format(user=user, timezone=timezone), encoding="utf-8")
         if not self.memory.exists():
             self.memory.write_text(DEFAULT_MEMORY, encoding="utf-8")
 

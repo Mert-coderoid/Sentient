@@ -129,7 +129,8 @@ CREATE TABLE IF NOT EXISTS talk_places (
     anchor      TEXT NOT NULL,
     cwd         TEXT NOT NULL,
     before      TEXT NOT NULL,            -- the assistant's last words, shortened and without secrets
-    at          TEXT NOT NULL
+    at          TEXT NOT NULL,
+    work        TEXT NOT NULL DEFAULT ''  -- the project the work went into, when it isn't the session's folder
 );
 
 -- Each message the user typed there, once, and what became of it. Its words aren't kept here.

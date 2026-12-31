@@ -520,3 +520,50 @@ def test_a_search_shows_no_private_project_and_no_secret(projects, work):
     assert "lime" in found["found"][0]["text"] and key[:20] not in json.dumps(found) and len(found["found"][0]["text"]) <= talks.EXCERPT_CHARS + 2
     assert len(lookup(projects, work, "lime", private=True)["found"]) == 3
     assert len(lookup(projects, work, "lime", project="secret", private=True)["found"]) == 1
+
+
+# ---------------------------------------------------------------- which project it is about
+def edits(c: Claude, folder, n: int = 3, minutes: float = 0) -> None:
+    for i in range(n):
+        c.add(minutes, type="assistant", message={"content": [
+            {"type": "tool_use", "name": "Edit", "input": {"file_path": f"{folder}/f{i}.py"}}]})
+
+
+@pytest.fixture
+def two(work):
+    (work / "work/shed").mkdir()
+    return Projects([str(work / "work")], ["garden", "shed"], [])
+
+
+def test_words_belong_to_the_project_the_work_went_into(two, work):
+    c = Claude(work)
+    c.user("paint it red")
+    edits(c, work / "work/shed")
+    c.user("no, make it blue", 1)
+    out, places = follow(two, work)
+    assert [(s.text, s.project) for s in out.said] == [("paint it red", "garden"), ("no, make it blue", "shed")]
+    c.user("and a lock", 2)  # nothing was edited since: still the shed, also in a later look
+    out, places = follow(two, work, places)
+    assert [s.project for s in out.said] == ["shed"]
+    edits(c, work / "work/garden", minutes=3)
+    c.user("water it", 4)
+    assert [s.project for s in follow(two, work, places)[0].said] == ["garden"]
+
+
+def test_a_little_or_mixed_work_changes_nothing(two, work):
+    c = Claude(work)
+    edits(c, work / "work/shed", 2)
+    c.user("one")
+    edits(c, work / "work/shed", 3)
+    edits(c, work / "work/garden", 3)
+    c.user("two", 1)
+    assert [s.project for s in follow(two, work)[0].said] == ["garden", "garden"]
+
+
+def test_work_in_a_project_that_is_not_shared_keeps_the_words_back(projects, work):
+    c = Claude(work)
+    edits(c, work / "work/secret")
+    c.user("rename the customer")
+    c.user("again", 1)
+    said = follow(projects, work)[0].said
+    assert [(s.text, bool(s.sifted)) for s in said] == [("", True), ("", True)]

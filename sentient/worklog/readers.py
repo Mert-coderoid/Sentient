@@ -4,6 +4,7 @@ taken for "nothing happened"."""
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import json
 import os
@@ -20,6 +21,7 @@ from sentient.integrations.redact import hide_secrets
 
 GIT_TIMEOUT_S = 20
 HERDR_TIMEOUT_S = 10
+MENTION_WORDS, MENTION_LETTERS = 400, 3
 TAIL_BYTES = 1_000_000  # the end of a transcript holds the last exchange; whole files reach hundreds of megabytes
 
 _HIDDEN = "[hidden]"
@@ -47,6 +49,18 @@ _PRIVATE += [
     _RANDOM,
     # the password after a sign-in name: `name@host` / `password`
     re.compile(rf"(?<={re.escape(_HIDDEN)})`?\s*/\s*`?[^\s`]{{6,}}`?"),
+]
+_KEY_BLOCK = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)")
+_IN_OUTPUT = [
+    *_PRIVATE[1:3],
+    re.compile(r"\b(?:passwor[dt]|parola|şifre|sifre|kennwort|pin|puk|otp|tan)\w{0,3}\s*[:=]\s*\S+", re.IGNORECASE),
+    # the value after a name for a secret, as settings files, JSON and logs write it; a plain count of tokens stays
+    re.compile(r"\b[\w.-]*(?:passw|pwd|passphrase|token|secret|api_?key|private_?key|credential)[\w-]*[\"']?\s*[:=]\s*(?!\d+(?:[.,]\d+)?(?!\w))"
+               r"(?:\"[^\"\n]*\"|'[^'\n]*'|\S+)", re.IGNORECASE),
+    re.compile(r"\b(?:Bearer|Basic)\s+[\w.~+/=-]{12,}"),
+    re.compile(r"\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*"),
+    re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,}(?: ?[A-Z0-9]{1,4})?\b"),
+    _RANDOM,
 ]
 _SECRET_NAME = re.compile(r"(?:export\s+)?(\w*(?:PASS|PWD|TOKEN|KEY|SECRET|PIN)\w*)\s*=\s*(.+)", re.IGNORECASE)
 # a mail quoted or drafted in other text: from its header, "... wrote:" or greeting on
@@ -109,6 +123,18 @@ def hide(text: str) -> str:
     return text
 
 
+def hide_in_output(text: str, secret_files: list[str]) -> str:
+    """What a command printed, without secrets, bank numbers and mails. Dates, sizes, addresses of computers and phone-like
+    numbers stay: listings and logs are full of them, and hiding them would leave nothing to work with."""
+    learn_secrets(secret_files)
+    for value in _known:
+        text = text.replace(value, _HIDDEN)
+    text = hide_secrets(_MAIL.sub("[mail]", _KEY_BLOCK.sub(_HIDDEN, text)))
+    for pattern in _IN_OUTPUT:
+        text = pattern.sub(_HIDDEN, text)
+    return text
+
+
 def clean(text: str, limit: int) -> str:
     """One line of ``hide``. Of a long text the start and the end stay: the answer usually stands at the start and the
     question at the end."""
@@ -157,6 +183,20 @@ class Projects:
         """The project a folder right under a root belongs to. One a model may not hear about never gets a shared name."""
         project = self.named(folder)
         return folder if self.is_shared(project) and not self.is_shared(folder) else project
+
+    def mentioned(self, text: str) -> list[str]:
+        """The projects a text names: by a folder's name or another name the settings know, also with an ending on it
+        ("Birdhousede"). A name inside a longer word doesn't count."""
+        words = [_letters(w) for w in re.findall(r"\w+", text)][:MENTION_WORDS]
+        runs = {"".join(words[i:i + n]) for i in range(len(words)) for n in (1, 2, 3)}
+        out: list[str] = []
+        for folder in self.folders:
+            project = self.named(folder)
+            for name in {_letters(folder), *(_letters(n) for n in self._same.get(project, []) if "*" not in n)}:
+                if len(name) >= MENTION_LETTERS and project not in out and any(
+                        r == name or (len(name) >= 6 and r.startswith(name) and len(r) - len(name) <= 4) for r in runs):
+                    out.append(project)
+        return out
 
     def look_alikes(self) -> list[tuple[str, str]]:
         """``(folder, project)`` where a folder's name holds a whole other one and the settings don't say whether they
@@ -250,6 +290,31 @@ def commits(projects: Projects, since: datetime, limit: int) -> tuple[list[dict]
             found.setdefault((project, subject), {"project": project, "at": _iso(float(at)), "commit": sha[:8], "subject": clean(subject, 200)})
     items = sorted(found.values(), key=lambda c: c["at"], reverse=True)
     return items[:limit], len(held), failed
+
+
+def last_worked(projects: Projects, folder: str) -> dict[str, dict[str, str]]:
+    """When each project a model may hear about was last worked on, by source: ``{project: {"git": day, "sessions": day}}``.
+    What can't be read is left out: this only says where to look."""
+    out: dict[str, dict[str, str]] = {}
+
+    def saw(project: str, source: str, stamp: float) -> None:
+        if projects.is_shared(project):
+            day = datetime.fromtimestamp(stamp, UTC).astimezone().date().isoformat()
+            by = out.setdefault(project, {})
+            by[source] = max(day, by.get(source, ""))
+
+    for project, path in projects.repositories():
+        git = ["git", "-C", str(path)]
+        with contextlib.suppress(Unavailable, ValueError):
+            me = _run([*git, "config", "--default", "", "user.email"], GIT_TIMEOUT_S).strip()
+            if me and projects.is_shared(project):
+                saw(project, "git", float(_run([*git, "log", "-1", "--branches", "HEAD", "-F", f"--author={me}", "--format=%ct"], GIT_TIMEOUT_S)))
+    base = Path(folder).expanduser() if folder else None
+    for path in base.glob("*/*.jsonl") if base and base.is_dir() else ():
+        with contextlib.suppress(OSError):
+            for said in _last_words(path).values():
+                saw(projects.of(said["cwd"]), "sessions", said["at"].timestamp())
+    return out
 
 
 def _has_commits(git: list[str]) -> bool:

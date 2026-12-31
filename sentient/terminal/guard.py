@@ -190,6 +190,71 @@ def blocked_reason(command: str) -> str | None:
 _NOT_PLAIN = re.compile(r"[;&|<>`$(){}\n\r]|(?:^|\s)--?(?:output|exec|ext-diff|textconv)\b", re.IGNORECASE)
 
 
+_SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish"}
+_RUNS_ANOTHER = {"xargs", "sudo", "doas", "env", "nohup", "time", "exec", "command", "nice", "ionice", "setsid", "timeout", "stdbuf", "watch"}
+
+
+def _verbs(command: str, depth: int = 0) -> list[list[str]]:
+    """The words of each command that runs, from its program's name on: also behind sudo, xargs or ``bash -c``."""
+    out: list[list[str]] = []
+    for seg in _split(command):
+        words = _tokens(seg)
+        while words and re.fullmatch(r"\w+=.*", words[0]):
+            words = words[1:]
+        if not words:
+            continue
+        words = [os.path.basename(words[0]), *words[1:]]
+        out.append(words)
+        if words[0] in _SHELLS and depth < 3:
+            for w in words[1:]:
+                if not w.startswith("-"):
+                    out += _verbs(w, depth + 1)
+        elif words[0] in _RUNS_ANOTHER:  # what it starts comes after its own options and their values
+            for i in range(1, len(words)):
+                out += _verbs(" ".join(w if re.fullmatch(r"[^\s\"']+", w) else "'" + w.replace("'", "") + "'" for w in words[i:]), depth + 1) if depth < 3 else []
+    return out
+
+
+def never_reason(command: str, never: Iterable[str]) -> str | None:
+    """The entry of ``never`` that ``command`` runs: its first word is the program, the others occur among its words."""
+    entries = [w for raw in never if (w := str(raw or "").split())]
+    for words in _verbs(command):
+        for entry in entries:
+            if words[0] == entry[0] and all(e in words[1:] for e in entry[1:]):
+                return " ".join(entry)
+    return None
+
+
+_READS = {"ls", "dir", "pwd", "cat", "head", "tail", "less", "grep", "rg", "wc", "stat", "file", "du", "df", "free", "uptime", "ps", "id",
+          "whoami", "uname", "date", "echo", "which", "tree", "diff", "sort", "uniq", "cut", "jq", "cd", "journalctl", "true", "lsblk", "ip", "ss"}
+_NET = {"curl", "wget", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "telnet", "ftp", "gh"}
+_INSTALLS = {"pacman", "yay", "paru", "apt", "apt-get", "dnf", "brew", "flatpak", "snap", "pip", "pip3", "pipx", "npm", "pnpm", "yarn", "npx", "uv", "uvx", "cargo", "make"}
+_GIT_READS = {"status", "log", "diff", "show", "branch", "remote", "rev-parse", "ls-files", "blame", "describe"}
+
+
+def reach(command: str) -> str:
+    """What a command can do, in plain words and from the command alone: the model's own words may be wrong."""
+    found: dict[str, None] = {}
+    if re.search(r">", command):
+        found["writes files"] = None
+    for name, *rest in _verbs(command):
+        sub = next((w for w in rest if not w.startswith("-")), "")
+        if name in _DELETE_VERBS or (name == "find" and "-delete" in rest):
+            found["deletes files"] = None
+        elif name in _NET or (name == "git" and sub in {"push", "pull", "fetch", "clone"}):
+            found["uses the network"] = None
+        elif name in _INSTALLS:
+            found["can install or start other programs"] = None
+        elif name in {"systemctl", "service", "kill", "pkill", "killall", "docker", "podman"}:
+            reads = sub in {"status", "is-active", "is-enabled", "is-failed", "show", "list-units", "list-timers", "cat", "ps", "logs", "images"} or not sub
+            found["looks at services" if reads else "changes running programs or services"] = None
+        elif name == "herdr":
+            found["looks at coding agents" if sub == "agent" and {"list", "get", "read", "wait"} & set(rest) else "gives a coding agent instructions"] = None
+        elif not (name in _READS or (name == "git" and sub in _GIT_READS) or (name == "find" and not {"-exec", "-execdir", "-ok", "-fprint"} & set(rest))):
+            found["can change files"] = None
+    return ", ".join(found) or "only reads"
+
+
 def _norm(text: str) -> str:
     text = " ".join(text.split())
     return text.lower() if IS_WINDOWS else text

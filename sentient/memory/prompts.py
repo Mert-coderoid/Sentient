@@ -241,6 +241,18 @@ New or changed facts:
 Conversation summaries:
 {summaries}"""
 
+# added when a refresh reads passages of the user's notes
+USER_MODEL_NOTES = """
+
+Passages about {name} from their own notes (n), with project and day, {name}'s or a helper's words:
+{notes}
+
+For these passages:
+- Only what {name} did, said, decided or is counts. What a client or colleague wants is theirs, never {name}'s preference.
+- A proposal of a helper is not {name}'s decision. A single instruction is no lasting preference: a preference needs two passages.
+- What holds for one project names that project in the statement. Work, employer, skills and life situation go to context.
+- Prefer the newer day where two passages disagree. Confidence at most 0.6 when only notes support it."""
+
 USER_MODEL_ANSWER_SYSTEM = """You asked {name} a question to check something you believed about them. Decide what the answer means.
 Reply with JSON only: {{"verdict": "confirm" | "retire" | "rewrite", "statement": "<the corrected belief in one third-person sentence, for rewrite>", "fact": "<one third-person fact about {name} learned from the answer>"}}
 - confirm: the belief is right. retire: it is wrong and nothing replaces it. rewrite: it is partly right or changed."""

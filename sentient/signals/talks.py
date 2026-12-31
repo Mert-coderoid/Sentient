@@ -13,6 +13,7 @@ import json
 import re
 import subprocess
 import unicodedata
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -29,8 +30,10 @@ EXCERPT_CHARS = 400
 SHORT_WORDS = 12         # a message this short says little without what it answers
 ANCHOR_BYTES = 200
 UNPACK_TIMEOUT_S = 60
+WORK_STEPS, WORK_SHARE = 3, 0.8
 _STEP = 4_000_000
 _PASTED = re.compile(r"<pasted_content\b[^>]*>.*?</pasted_content\b[^>]*>", re.DOTALL)
+_CD = re.compile(r"(?:^|[;&|]\s*)cd\s+[\"']?([~/][^\s\"';&|]*)")
 _MARKS = re.compile(r"\[(?:pasted|mail|hidden|image[^\]]*)\]", re.IGNORECASE)
 
 
@@ -46,6 +49,7 @@ class Place:
     anchor: str = ""   # what stands right before ``offset``
     cwd: str = ""
     before: str = ""   # the assistant's last words so far
+    work: str = ""     # the project the assistant's work went into, when it isn't the session's own folder
 
 
 @dataclass
@@ -146,9 +150,9 @@ def _follow(projects: Projects, source: str, path: Path, place: Place, start: da
     said: list[Said] = []
     with _open(path) as handle:
         size = handle.seek(0, io.SEEK_END)
-        offset, cwd, before, spoken = place.offset, place.cwd, place.before, ""
+        offset, cwd, before, spoken, work, touched = place.offset, place.cwd, place.before, "", place.work, Counter()
         if not offset or offset > size or _anchor(handle, offset) != place.anchor:
-            offset, before = _since(handle, size, start), ""
+            offset, before, work = _since(handle, size, start), "", ""
         handle.seek(offset)
         for raw in handle:
             if not raw.endswith(b"\n"):
@@ -158,16 +162,28 @@ def _follow(projects: Projects, source: str, path: Path, place: Place, start: da
                 cwd = e.get("cwd") or cwd
                 if "spoken" in e:
                     spoken = e["spoken"]
+                touched.update(p for t in e.get("touched", ()) if (p := projects.of(Path(t).expanduser())))
                 if "id" not in e or datetime.fromisoformat(e["at"]) < start:
                     continue
                 if spoken:
                     before, spoken = last_words(spoken), ""
-                said.append(_said(projects, source, place.session, str(path), cwd, e, before))
+                work, touched = worked_on(touched, projects.of(cwd) if cwd else "", work), Counter()
+                said.append(_said(projects, source, place.session, str(path), cwd, e, before, work))
         if spoken:
             before = last_words(spoken)
         project = projects.of(cwd) if cwd else ""
         # what a private project is about isn't written down
-        return said, replace(place, offset=offset, anchor=_anchor(handle, offset), cwd=cwd, before=before if projects.is_shared(project) else "")
+        return said, replace(place, offset=offset, anchor=_anchor(handle, offset), cwd=cwd, before=before if projects.is_shared(project) else "",
+                             work=worked_on(touched, project, work))
+
+
+def worked_on(touched: Counter, own: str, known: str) -> str:
+    """The project nearly all of the assistant's work since the last message went into: a session opened in one folder
+    can be about another. Too little to tell keeps what was ``known``; "" is the session's ``own`` folder."""
+    if touched.total() < WORK_STEPS:
+        return known
+    most, n = touched.most_common(1)[0]
+    return most if most != own and n >= WORK_SHARE * touched.total() else ""
 
 
 def _since(handle: BinaryIO, size: int, start: datetime) -> int:
@@ -189,11 +205,12 @@ def _since(handle: BinaryIO, size: int, start: datetime) -> int:
     return 0
 
 
-def _said(projects: Projects, source: str, session: str, path: str, cwd: str, e: dict, before: str) -> Said:
+def _said(projects: Projects, source: str, session: str, path: str, cwd: str, e: dict, before: str, work: str = "") -> Said:
     text, before = _PASTED.sub("[pasted]", e["text"]).strip(), last_words(e["before"]) if e.get("before") else before
-    project = projects.of(cwd) if cwd else ""
+    own = projects.of(cwd) if cwd else ""
+    project = work or own
     out = Said(e["id"], session, source, project, datetime.fromisoformat(e["at"]).astimezone(UTC).isoformat(), "", "", path, way=e.get("way", "typed"))
-    if not projects.is_shared(project) or projects.mentions_private(e["text"], before):
+    if not projects.is_shared(own) or not projects.is_shared(project) or projects.mentions_private(e["text"], before):
         return replace(out, project="", sifted="private")
     if re.match(r"/[\w:-]+(\s|$)|!\s*\S", text) or re.match(r"<[a-z-]+>", text):
         return replace(out, sifted="command")
@@ -225,7 +242,8 @@ def _load(raw: bytes) -> dict:
 
 def _claude(raw: bytes) -> Iterator[dict]:
     speaks, types = b'"type":"text"' in raw, b'"human"' in raw or b'"answers"' in raw
-    if not (speaks or types):
+    works = b'"tool_use"' in raw and (b'"file_path"' in raw or b'"command"' in raw)
+    if not (speaks or types or works):
         return
     d = _load(raw)
     if any(d.get(k) for k in ("isSidechain", "isMeta", "isCompactSummary")) or not d.get("timestamp"):
@@ -234,6 +252,8 @@ def _claude(raw: bytes) -> Iterator[dict]:
     if d.get("type") == "assistant":
         if text := _text([b for b in message.get("content") or [] if isinstance(b, dict) and b.get("type") == "text"]).strip():
             yield about | {"spoken": text}
+        if works:
+            yield about | {"touched": _touched(message.get("content") or [])}
     elif d.get("type") == "attachment":  # typed while the assistant was at work
         a = d.get("attachment") or {}
         if a.get("type") == "queued_command" and (a.get("origin") or {}).get("kind") == "human" and not a.get("isMeta"):
@@ -246,6 +266,13 @@ def _claude(raw: bytes) -> Iterator[dict]:
             for i, (question, answer) in enumerate(result["answers"].items()):
                 chosen = ", ".join(map(str, answer)) if isinstance(answer, list) else str(answer)
                 yield about | {"id": f"{d['uuid']}:{i}", "text": chosen, "before": str(question), "way": "choice"}
+
+
+def _touched(content: list) -> list[str]:
+    """The files the assistant wrote and the folders it ran commands in."""
+    used = [(b.get("name"), b.get("input") or {}) for b in content if isinstance(b, dict) and b.get("type") == "tool_use"]
+    return [str(i["file_path"]) for name, i in used if name in ("Edit", "Write") and i.get("file_path")] + [
+        m[1] for name, i in used if name == "Bash" and (m := _CD.search(str(i.get("command") or "")))]
 
 
 def _codex(raw: bytes) -> Iterator[dict]:

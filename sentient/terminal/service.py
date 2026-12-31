@@ -22,8 +22,9 @@ from sentient.sandbox import backends, fence
 from sentient.services import Service
 from sentient.store.db import new_id, now_iso
 from sentient.terminal import guard
-from sentient.tools.base import Risk, ToolContext, is_unprompted
+from sentient.tools.base import Risk, ToolContext, is_unprompted, said_yes
 from sentient.tools.rules import rule_for, unprompted_message
+from sentient.worklog import readers
 
 log = logging.getLogger(__name__)
 
@@ -138,7 +139,7 @@ class TerminalService(Service):
             self._shell_checked = True
         return self._shell
 
-    def check(self, command: str, cwd: str | None, ctx: ToolContext | None) -> Check:
+    def check(self, command: str, cwd: str | None, ctx: ToolContext | None, purpose: str = "", effect: str = "") -> Check:
         """Every rule that does not depend on who can be asked, in order. Never runs anything."""
         cfg = self.app.config.terminal
         command = str(command or "").strip()
@@ -161,19 +162,29 @@ class TerminalService(Service):
             chk.error = (f"Sentient never runs commands that {what}, so this one was not run. "
                          "This is built in and can't be changed in Settings.")
             return chk
+        if never := guard.never_reason(command, cfg.never_commands):
+            chk.error = (f"The user set that {never} is never run, not even with their yes. Tell them the command, so they can "
+                         "run it themselves.")
+            return chk
         folder = guard.resolve_folder(cwd, cfg.allowed_folders, cfg.default_folder)
         if folder.error:
             chk.error = folder.error
             return chk
         chk.folder = folder.path
         chk.allow_listed = guard.is_allow_listed(command, cfg.allowed_commands)
+        if cfg.always_ask and not chk.allow_listed and not (str(purpose or "").strip() and str(effect or "").strip()):
+            chk.error = "Say in purpose what this command is for and in effect what it changes: the user reads both before they say yes."
         return chk
+
+    def _check_call(self, arguments: dict, ctx: ToolContext) -> Check:
+        a = arguments
+        return self.check(a.get("command") or "", a.get("cwd"), ctx, a.get("purpose") or "", a.get("effect") or "")
 
     def risk_for(self, arguments: dict, ctx: ToolContext) -> Risk:
         """``exec``, except: a command that never needs asking is ``read``, and a call the terminal refuses anyway
         (turned off, blocked, outside the allowed folders) is ``read`` too, since it runs nothing and the user
         should not be asked to approve a refusal. Work nobody asked for stays ``exec`` so ADR 0017 refuses it."""
-        chk = self.check(arguments.get("command") or "", arguments.get("cwd"), ctx)
+        chk = self._check_call(arguments, ctx)
         if chk.unprompted:
             return Risk.exec
         if chk.error or chk.allow_listed:
@@ -182,7 +193,7 @@ class TerminalService(Service):
 
     def describe(self, arguments: dict, ctx: ToolContext) -> dict:
         """Approval wording: the folder the command runs in (its end, when it is long; the card shows the command)."""
-        chk = self.check(arguments.get("command") or "", arguments.get("cwd"), ctx)
+        chk = self._check_call(arguments, ctx)
         folder = str(chk.folder) if chk.folder else None
         if folder and len(folder) > TARGET_CHARS:
             folder = "..." + folder[-(TARGET_CHARS - 3):]
@@ -193,6 +204,8 @@ class TerminalService(Service):
         if getattr(ctx, "channel", None) not in UNATTENDED_CHANNELS or chk.allow_listed:
             return None
         approvals = self.app.config.tools.approvals
+        if self.app.config.terminal.always_ask:
+            return "Commands on this computer need the user's yes, and tasks and helpers can't ask. Run it from a chat instead."
         tool = self.app.registry.get(TOOL_NAME)
         if approvals.mode == "off" or (tool is not None and rule_for(approvals.rules, tool) == "allow"):
             return None
@@ -201,18 +214,31 @@ class TerminalService(Service):
                 f"asking in {guard.SETTINGS}.")
 
     # ------------------------------------------------------------------ running
-    async def run(self, command: str, cwd: str | None, ctx: ToolContext) -> dict:
+    async def _shown(self, text: str) -> str:
+        """Output as the model may read it. What can't be checked isn't shown."""
+        if not self.app.config.terminal.hide_secrets or not text:
+            return text
+        try:
+            return await asyncio.to_thread(readers.hide_in_output, text, self.app.config.worklog.secret_files)
+        except readers.Unavailable as exc:
+            return f"[the output is held back: {exc}]"
+
+    async def run(self, command: str, cwd: str | None, ctx: ToolContext, purpose: str = "", effect: str = "") -> dict:
         """Check and run one command. Returns a TerminalResult (docs/API.md section 18)."""
         started = time.perf_counter()
-        chk = self.check(command, cwd, ctx)
+        chk = self.check(command, cwd, ctx, purpose, effect)
         shell = self.shell()
         refusal = chk.error or self._unattended_refusal(chk, ctx)
+        if not refusal and not chk.allow_listed and self.app.config.terminal.always_ask and not said_yes(
+                ctx, TOOL_NAME, {"command": command, "cwd": cwd, "purpose": purpose, "effect": effect}):
+            refusal = "The user didn't say yes to this command, so it was not run."
         if not refusal and shell is None:
             refusal = "No command shell was found on this computer, so the command could not run."
         argv: list[str] = []
         if not refusal:
             try:
-                argv = await fence.fenced(self.app, guard.shell_argv(shell, chk.command), chk.folder, keep=[paths.files_dir()])
+                argv = await fence.fenced(self.app, guard.shell_argv(shell, chk.command), chk.folder, keep=[paths.files_dir()],
+                                          only_reads=chk.allow_listed)
             except fence.NoFence as exc:
                 refusal = str(exc)
         result: dict[str, Any] = {
@@ -267,7 +293,8 @@ class TerminalService(Service):
                 # nothing the command started outlives it, even outside its process group
                 await asyncio.shield(asyncio.to_thread(guard.kill_marked, run_id))
 
-        stdout, stderr = streams["stdout"].text(), streams["stderr"].text()
+        # before anything is cut or saved: a cut could hide half a key's pattern, and the saved file can be read again
+        stdout, stderr = await self._shown(streams["stdout"].text()), await self._shown(streams["stderr"].text())
         result["stdout"], cut_out = _trim(stdout, cfg.max_output_chars)
         result["stderr"], cut_err = _trim(stderr, cfg.max_output_chars)
         if outcome is not None:

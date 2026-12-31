@@ -22,7 +22,15 @@ from sentient.gateway.app import create_app
 from sentient.llm.events import ApprovalRequest, ToolProgress, ToolResultEvent
 from sentient.sandbox.policy import BridgePolicy
 from sentient.terminal.tool import terminal_run
-from sentient.tools.base import Risk, ToolContext, ToolPlugin, bind_call, effective_risk, tool
+from sentient.tools.base import (
+    Risk,
+    ToolContext,
+    ToolPlugin,
+    bind_call,
+    effective_risk,
+    note_yes,
+    tool,
+)
 from sentient.tools.rules import brings_untrusted, sends_out
 from tests.conftest import FakeProvider, tool_call
 from tests.sandbox.conftest import pid_alive
@@ -87,7 +95,7 @@ async def test_turning_it_on_offers_the_tool(config, isolated_home):
         while app.registry.is_hidden("terminal") and time.monotonic() < deadline:
             await asyncio.sleep(0.02)
         schema = next(s for s in app.registry.openai_schemas() if s["function"]["name"] == TOOL)
-        assert set(schema["function"]["parameters"]["properties"]) == {"command", "cwd"}
+        assert set(schema["function"]["parameters"]["properties"]) == {"command", "cwd", "purpose", "effect"}
         assert app.registry.get(TOOL).risk == Risk.exec
     finally:
         await app.stop()
@@ -435,3 +443,58 @@ async def test_command_output_counts_as_outside_content(make, project, config):
     assert sends_out(app.registry.get(TOOL), Risk.exec) and not sends_out(app.registry.get(TOOL), Risk.read)
     asked, _ = await _turn(app, "go", decision="deny")
     assert len(asked) == 1 and asked[0].untrusted and "Terminal" in asked[0].untrusted
+
+
+# ---------------------------------------------------------------- only with a yes to exactly this command
+def context(app: SentientApp) -> ToolContext:
+    return ToolContext(store=app.store, config=app.config, llm=app.llm, session_id="s", channel="desktop", extra={"app": app})
+
+
+async def test_always_ask_needs_the_yes_whatever_else_is_set(make, project, config):
+    config.terminal.always_ask = True
+    config.tools.approvals.mode = "off"
+    call = tool_call("terminal_run", command="echo hi > made.txt", purpose="test", effect="makes a file")
+    app = await make([[call], "done"])
+    asked, events = await _turn(app, "go")
+    assert not (project / "made.txt").exists()  # nobody was asked, so nothing ran
+    assert "didn't say yes" in _result(events)["error"] and not asked
+    refused = await app.terminal.run("echo hi > made.txt", None, context(app), "test", "makes a file")
+    assert "didn't say yes" in refused["error"] and not (project / "made.txt").exists()
+
+
+async def test_always_ask_runs_once_per_yes_and_wants_the_reason(make, project, config):
+    config.terminal.always_ask = True
+    good = {"command": "echo hi >> made.txt", "purpose": "to test", "effect": "adds a line"}
+    app = await make([[tool_call("terminal_run", command="echo hi >> made.txt")], [tool_call("terminal_run", **good)], "done"])
+    asked, events = await _turn(app, "go")
+    assert len(asked) == 1 and asked[0].arguments["purpose"] == "to test"
+    assert "Say in purpose" in _result(events)["error"]
+    assert (project / "made.txt").read_text() == "hi\n"
+    ctx = context(app)
+    note_yes(ctx, "terminal_run", good)
+    assert (await app.terminal.run(good["command"], None, ctx, good["purpose"], good["effect"]))["ok"]
+    assert "didn't say yes" in (await app.terminal.run(good["command"], None, ctx, good["purpose"], good["effect"]))["error"]
+
+
+async def test_a_ruled_out_command_is_refused_without_asking(make, config):
+    config.terminal.never_commands = ["git push"]
+    app = await make([[tool_call("terminal_run", command="git push origin x")], "done"])
+    asked, events = await _turn(app, "go")
+    assert not asked
+    assert "never run" in _result(events)["error"]
+
+
+async def test_secrets_in_output_never_reach_the_model_or_the_saved_file(make, project, config, tmp_path):
+    (tmp_path / "keys.env").write_text("SHOP=plainword1\nSHOP_PASSWORD=correct-horse-battery\n")
+    config.terminal.hide_secrets, config.worklog.secret_files = True, [str(tmp_path / "keys.env")]
+    (project / "log.txt").write_text("size 30982144 2026-12-31 10:00 host 10.0.0.5\nuses correct-horse-battery\nDB_PASSWORD=hunter22\n"
+                                     '{"apiKey": "abc123def"}\n-----BEGIN PRIVATE KEY-----\nMIIabc\n-----END PRIVATE KEY-----\ntokens: 4739\n' + "x\n" * 9000)
+    app = await make()
+    out = await app.terminal.run("cat log.txt", None, context(app))
+    saved = (paths.files_dir() / out["output_file"]).read_text()
+    for text in (out["stdout"], saved):
+        assert not [s for s in ("horse", "hunter22", "abc123def", "MIIabc") if s in text]
+    assert "size 30982144 2026-12-31 10:00 host 10.0.0.5" in saved and "tokens: 4739" in saved
+    config.worklog.secret_files = [str(tmp_path / "gone.env")]
+    out = await app.terminal.run("cat log.txt", None, context(app))
+    assert "held back" in out["stdout"] and "size" not in out["stdout"]

@@ -175,3 +175,26 @@ def test_listed_runs_turn_off_git_fsmonitor_and_every_run_is_marked(monkeypatch)
     assert (env["GIT_CONFIG_KEY_1"], env["GIT_CONFIG_VALUE_1"]) == ("core.fsmonitor", "false")
     plain = guard.command_env(run_id="abc123")
     assert plain["GIT_CONFIG_COUNT"] == "1" and "GIT_CONFIG_KEY_1" not in plain
+
+
+@pytest.mark.parametrize("command", [
+    "git push", "git -C /x push origin main", "cd a && git push", "bash -c 'git push'", "echo x | xargs git push", "sudo ls", "timeout 5 ssh host",
+    "FOO=1 ssh host", "/usr/bin/ssh host", "echo $(ssh host)",
+])
+def test_commands_the_user_ruled_out(command):
+    assert guard.never_reason(command, ["git push", "ssh", "sudo"])
+
+
+@pytest.mark.parametrize("command", ["git commit -m 'push it'", "git status", "grep ssh notes.md", "ls sudo"])
+def test_ordinary_commands_are_not_ruled_out(command):
+    assert guard.never_reason(command, ["git push", "ssh", "sudo"]) is None
+
+
+@pytest.mark.parametrize(("command", "says"), [
+    ("ls -la && df -h", "only reads"), ("rm notes.md", "deletes files"), ("find . -name x -delete", "deletes files"), ("curl https://a.b", "uses the network"),
+    ("systemctl --user status x", "looks at services"), ("systemctl --user restart x", "changes running programs or services"),
+    ("cat a > b", "writes files"), ("python3 x.py", "can change files"), ("npm test", "can install or start other programs"),
+    ("herdr agent list", "looks at coding agents"), ("herdr agent prompt p 'do it'", "gives a coding agent instructions"),
+])
+def test_what_a_command_can_do_is_read_from_the_command(command, says):
+    assert says in guard.reach(command)

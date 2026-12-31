@@ -34,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import inspect
+import json
 import logging
 import typing
 from collections.abc import Awaitable, Callable, Iterable
@@ -316,6 +317,25 @@ async def describe_call(tool: Tool, arguments: dict, ctx: ToolContext, risk: Ris
             if value.get(key):
                 out[key] = mask(str(value[key]))[:120]  # before the cut: half a card number isn't recognised (#575)
     return out
+
+
+def note_yes(ctx: ToolContext, tool: str, arguments: dict) -> None:
+    """The user said yes to this very call. Kept with the run, for tools that run on nothing less (``said_yes``)."""
+    ctx.extra.setdefault("said_yes", set()).add(_call_key(tool, arguments))
+
+
+def said_yes(ctx: Any, tool: str, arguments: dict) -> bool:
+    """Whether the user approved exactly this call in this run. Used up: the same call again needs another yes."""
+    given = (getattr(ctx, "extra", None) or {}).get("said_yes") or set()
+    key = _call_key(tool, arguments)
+    if key not in given:
+        return False
+    given.discard(key)
+    return True
+
+
+def _call_key(tool: str, arguments: dict) -> str:
+    return json.dumps([tool, {k: v for k, v in (arguments or {}).items() if v not in (None, "")}], sort_keys=True, default=str)
 
 
 def approval_reason(wording: dict, risk: Risk) -> str:

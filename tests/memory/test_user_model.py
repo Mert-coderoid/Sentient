@@ -275,3 +275,38 @@ async def test_user_model_ask_tool(app):
     prompt = app.fake.text_calls[-1]["messages"][1]["content"]
     assert "window seats" in prompt and "Which seat" in prompt
     assert app.registry.get("user_model_ask").risk == Risk.read
+
+
+async def test_notes_about_the_user_are_evidence_once(app, monkeypatch):
+    app.config.user_model.recent_notes = 5
+    asked = []
+
+    async def about(name, topics, limit, read):
+        asked.append((name, limit, set(read)))
+        return [] if read else [{"hash": "h1", "file": "/n/garden/journal.md", "from": "garden", "day": "2026-05-01", "text": "Maya is an engineer."},
+                                {"hash": "h2", "file": "/n/x.md", "from": "x", "day": "", "text": ""}]
+    monkeypatch.setattr(app.folders, "about", about)
+    app.fake.json_replies.append({"operations": [{"op": "add", "dimension": "context", "statement": "Maya works as an engineer.",
+                                                  "confidence": 0.6, "evidence": ["n1", "n2"]}], "summary": "Maya is an engineer."})
+    assert (await app.user_model.refresh())["added"] == 1
+    [ins] = (await app.user_model.get_state())["insights"]
+    assert [(e["kind"], e["ref"], e["at"]) for e in ins["evidence"]] == [("note", "/n/garden/journal.md", "2026-05-01")]
+    await app.user_model.refresh()  # both are read, nothing else is new: no second model call
+    assert asked[1][2] == {"h1", "h2"} and not app.fake.json_replies
+
+
+async def test_a_failed_refresh_reads_the_notes_again(app, monkeypatch):
+    app.config.user_model.recent_notes = 5
+    seen = []
+
+    async def about(name, topics, limit, read):
+        seen.append(set(read))
+        return [{"hash": "h1", "file": "/n/a.md", "from": "a", "day": "", "text": "Maya sails."}]
+
+    async def fails(*a, **k):
+        raise RuntimeError("limit reached")
+    monkeypatch.setattr(app.folders, "about", about)
+    monkeypatch.setattr(app.llm, "complete_json", fails)
+    await app.user_model.refresh()
+    await app.user_model.refresh()
+    assert seen == [set(), set()]

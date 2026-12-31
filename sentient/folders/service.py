@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -46,7 +47,7 @@ from sentient.folders.private import Rules, Without
 from sentient.folders.scan import MARKDOWN, Ignore, is_obsidian, obsidian_excluded, supported, walk
 from sentient.memory import scopes as memory_scopes
 from sentient.memory.forget import forget as forget_learned
-from sentient.memory.vectors import VecTable, pack
+from sentient.memory.vectors import VecTable, cosine, pack, unpack
 from sentient.services import Service
 from sentient.store.db import new_id, now_iso
 
@@ -70,6 +71,8 @@ _STOP = frozenset({
 })
 
 
+ABOUT_CHARS = 360  # of one note entry about the user
+ABOUT_SIMILARITY = 0.4  # bge-m3: below this an entry only names the user
 STRONG_MARGIN = 0.15  # a piece this much above folders.prompt_min_similarity goes in without sharing the words
 
 
@@ -807,6 +810,49 @@ class FolderService(Service):
             if len(out) >= cfg.prompt_notes:
                 break
         return out
+
+    async def about(self, name: str, topics: list[str], limit: int, read: set[str]) -> list[dict]:
+        """Passages that name the user, those nearest to ``topics`` first and each topic in turn: ``[{hash, file, from,
+        day, text}]``. ``read``: hashes to leave out. Only folders read in personal chats, no clipped page, without secrets.
+        ``text`` is "" when nothing may be shown. Runs on this computer apart from embedding the topics."""
+        if limit <= 0 or not name.strip() or not await self._vec_ready():
+            return []
+        folders = {r["id"]: r for r in await self._rows() if in_scope(r, memory_scopes.PERSONAL)}
+        word = re.compile(rf"\b{re.escape(name)}\b", re.IGNORECASE)
+        pieces: dict[int, dict] = {}
+        for r in await self.app.store.fetchall(
+                "SELECT c.id, c.folder_id, c.heading, c.text, f.rel, v.embedding FROM folder_fts x JOIN folder_chunks c ON c.id = x.rowid"
+                " JOIN folder_files f ON f.id = c.file_id JOIN folder_vec v ON v.rowid = c.id WHERE folder_fts MATCH ? AND f.clipped IS NULL",
+                ('text : "' + name.replace('"', "") + '"',)):
+            passage = notes_mod.passage(r["text"], word, ABOUT_CHARS)
+            digest = hashlib.sha256(passage.encode()).hexdigest()[:16]
+            if r["folder_id"] in folders and passage and digest not in read:
+                pieces[r["id"]] = {"hash": digest, "file": str(Path(folders[r["folder_id"]]["path"]) / r["rel"]), "from": folders[r["folder_id"]]["name"],
+                                   "day": notes_mod.heading_day(r["heading"] or "") or "", "text": r["text"], "vec": unpack(r["embedding"])}
+        if not pieces:
+            return []
+        wanted = await self.app.llm.embed(topics)
+
+        def rank() -> list[list[int]]:
+            return [[i for s, i in sorted(((cosine(t, p["vec"]), i) for i, p in pieces.items()), reverse=True) if s >= ABOUT_SIMILARITY]
+                    for t in wanted]
+
+        ranked, taken, seen = [iter(r) for r in await asyncio.to_thread(rank)], [], set()
+        while ranked and len(taken) < limit:
+            for r in list(ranked):
+                best = next((i for i in r if pieces[i]["hash"] not in seen), None)
+                if best is None:
+                    ranked.remove(r)
+                elif len(taken) < limit:
+                    seen.add(pieces[best]["hash"])
+                    taken.append(pieces[best])
+        work = self.app.worklog.projects() if self.app.config.worklog.enabled else None
+        for p in taken:
+            project = work.of(p["file"]) if work else ""
+            kept_back = project and (not work.is_shared(project) or work.mentions_private(p["text"]))
+            # secrets and mails go from the whole piece first: a sentence alone no longer shows that it is from a mail
+            p["text"] = "" if kept_back else notes_mod.passage(self.app.worklog.hide(p["file"], p["text"]), word, ABOUT_CHARS)
+        return [{k: v for k, v in p.items() if k != "vec"} for p in taken]
 
     def _result(self, folder: dict, c: dict, sim: float | None) -> dict:
         abs_path = str(Path(folder["path"]) / c["rel"])

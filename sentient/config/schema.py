@@ -1142,7 +1142,8 @@ class TerminalConfig(BaseModel):
     )
     allowed_folders: list[str] = Field(
         default_factory=list,
-        description="Folders commands may start in (and the folders inside them). Nothing runs until you add one.",
+        description="Folders commands may start in (and the folders inside them). Nothing runs until you add one. "
+        "A command can still read elsewhere: what it may change and see is set below.",
     )
     default_folder: str = Field(
         "",
@@ -1157,6 +1158,25 @@ class TerminalConfig(BaseModel):
         default_factory=list,
         description="Folders that commands and scripts find empty, even when you allowed the command: keys, mail, browser "
         "profiles. Needs bubblewrap (Linux); without it nothing runs. Sentient's own data is hidden wherever bubblewrap is.",
+    )
+    write_folders: list[str] = Field(
+        default_factory=list,
+        description="The only folders commands and scripts can change, besides /tmp. Everything else is read-only for them. "
+        "Empty: every folder you can change yourself. Needs bubblewrap (Linux); without it nothing runs.",
+    )
+    never_commands: list[str] = Field(
+        default_factory=list,
+        description="Commands that are refused even with your yes, for example git push or ssh. More words must all occur.",
+    )
+    always_ask: bool = Field(
+        False,
+        description="A command outside the list above runs only after your yes to exactly this command, whatever the approval "
+        "settings say, and only when it comes with its purpose and effect.",
+    )
+    hide_secrets: bool = Field(
+        False,
+        description="Hide passwords, keys, sign-in codes, bank numbers and mails in what a command prints before the model "
+        "reads it. If your secret files can't be read, the output isn't shown to it at all.",
     )
     timeout_s: int = Field(180, ge=5, le=3600, description="A command is stopped after this long.")
     max_output_chars: int = Field(
@@ -1354,6 +1374,11 @@ class UserModelConfig(BaseModel):
     recent_messages: int = Field(30, ge=0, le=200, description="Recent user messages read per refresh.")
     recent_facts: int = Field(25, ge=0, le=200, description="New or changed facts read per refresh.")
     recent_summaries: int = Field(5, ge=0, le=50, description="Conversation summaries read per refresh.")
+    recent_notes: int = Field(
+        0, ge=0, le=60,
+        description="Passages of your own notes in added folders that name you, read per refresh: what you did and decided "
+        "before Sentient. Each is read once, those that say most about you first. 0 reads none.",
+    )
 
 
 class DreamingConfig(BaseModel):

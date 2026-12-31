@@ -368,3 +368,22 @@ async def test_named_tools_come_before_folder_search_when_room_is_short(app, vau
     app.config.chat.max_tools_local = 6
     names = await ToolSelector(app.agent).select("use file_list please", model="ollama_chat/qwen3:8b")
     assert "file_list" in names and len(names) <= 6
+
+
+async def test_passages_about_the_user_are_read_once_without_secrets(app, tmp_path):
+    d = tmp_path / "vault2"
+    d.mkdir()
+    (d / "log.md").write_text(
+        "## 2026-05-01\n- Maya is an engineer at Kestrel.\n- The pump was replaced.\n\n## 2026-05-02\n- Bob likes red.\n", encoding="utf-8")
+    (d / "clip.md").write_text("---\nsource: https://example.com\n---\nMaya in a web page.\n", encoding="utf-8")
+    app.llm.embed = lambda texts, **k: _same(texts)
+    await app.folders.add(str(d))
+    await app.folders.idle()
+    [p] = await app.folders.about("Maya", ["work of Maya", "plans of Maya"], 5, set())
+    assert p["text"] == "Maya is an engineer at Kestrel." and p["day"] == "2026-05-01" and p["from"] == "vault2"
+    assert await app.folders.about("Maya", ["work of Maya"], 5, {p["hash"]}) == []
+    assert await app.folders.about("Zoe", ["work"], 5, set()) == []
+
+
+async def _same(texts):
+    return [[1.0, 0.0, 0.0] for _ in texts]

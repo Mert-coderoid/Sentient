@@ -204,6 +204,18 @@ _ISO_DAY = re.compile(r"\b(20\d\d)-(\d\d)-(\d\d)\b")
 _DOTTED_DAY = re.compile(r"\b(\d{1,2})\.(\d{1,2})\.(20\d\d)\b")
 
 
+def passage(text: str, word: re.Pattern, chars: int) -> str:
+    """The sentences and list items of ``text`` with ``word`` in them, up to ``chars``: of a long note entry only what
+    is about that word."""
+    parts = re.split(r"\n\s*(?=[-*#|>]|\d+[.)]\s)|\n{2,}|(?<=[.!?])\s+(?=[A-ZÄÖÜÇĞİŞ„\"'*])", text)
+    out = ""
+    for part in (" ".join(p.split()).lstrip("-*#> ") for p in parts if word.search(p)):
+        if len(out) + len(part) + 3 > chars:
+            return out or part[:chars]
+        out += (" … " if out else "") + part
+    return out
+
+
 def heading_day(heading: str) -> str | None:
     """The date in a piece's heading path, as ISO: the innermost heading that has one (a journal's entry)."""
     for part in reversed(heading.split(" > ")):

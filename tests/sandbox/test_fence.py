@@ -88,3 +88,27 @@ async def test_only_the_outermost_is_named(app, tmp_path):
     names = await fence.hidden(app)
     assert Path(tmp_path / "keys").resolve() in names and all(p.exists() for p in names)
     assert not any(q in p.parents for p in names for q in names)
+
+
+async def test_only_the_named_folders_can_be_changed(app, tmp_path):
+    work, other = tmp_path / "work", tmp_path / "other"
+    other.mkdir()
+    app.config.terminal.write_folders = [str(work)]
+    # pytest's own folder is under /tmp, which stays writable, so the check needs a folder outside it
+    home = Path.home() / ".cache"
+    seen = await run(app, f"echo a > new.txt; touch '{home}/sentient-fence-test' || echo refused")
+    assert (work / "new.txt").read_text() == "a\n" and "refused" in seen["stdout"] and not (home / "sentient-fence-test").exists()
+
+
+async def test_a_command_nobody_was_asked_about_changes_nothing(app, tmp_path):
+    app.config.terminal.allowed_commands = ["touch", "curl", "ls"]
+    assert not (await run(app, "touch new.txt"))["ok"] and not (tmp_path / "work/new.txt").exists()
+    assert (await run(app, "ls client"))["ok"]
+    assert not (await run(app, "curl -s -m 3 http://127.0.0.1:7777"))["ok"]
+
+
+async def test_without_bubblewrap_write_limits_run_nothing(app, monkeypatch):
+    app.config.terminal.hidden_folders, app.config.terminal.write_folders = [], [str(Path.home())]
+    monkeypatch.setattr(fence, "_bwrap", lambda: None)
+    out = await run(app, "echo hi")
+    assert not out["ok"] and "bubblewrap" in out["error"]

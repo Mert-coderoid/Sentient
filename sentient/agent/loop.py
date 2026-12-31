@@ -114,6 +114,7 @@ from sentient.tools.base import (
     describe_call,
     effective_risk,
     is_unprompted,
+    note_yes,
     without_memory_tools,
 )
 from sentient.tools.builtin.time_tool import resolve_tz
@@ -844,16 +845,27 @@ class Agent:
         return text, (insights if text and isinstance(insights, list) else [])
 
     async def _recall(self, user_text: str, scope: str | None = None) -> list[dict]:
-        """Facts for the prompt: in the chat's scope plus always (#155)."""
+        """Facts for the prompt: in the chat's scope plus always (#155), and those of a project the message names."""
         if self.memory is None or self.config.memory.facts_top_k <= 0 or not user_text.strip():
             return []
         try:
-            return await self.memory.recall(user_text, scopes=memory_scopes.recall_scopes(scope))
+            return await self.memory.recall(user_text, scopes=memory_scopes.with_named(self.app, scope, user_text))
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             log.warning("recall failed: %s", exc)
             return []
+
+    async def _work_overview(self) -> str:
+        """Where the user's work can be looked up, while that is turned on. Never breaks a turn."""
+        work = getattr(self.app, "worklog", None) if self.app is not None else None
+        try:
+            return await work.overview() if work is not None else ""
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.warning("overview of the user's work skipped: %s", exc)
+            return ""
 
     async def _prompt_notes(self, user_text: str, scope: str | None = None) -> list[dict]:
         """Short pieces of the user's notes that clearly match the message (#354), while a folder is added and
@@ -900,12 +912,12 @@ class Agent:
         scope = memory_scopes.of_session(self.config, session)
         personal = memory_scopes.is_personal(scope)
         if reads_memory:
-            facts, (user_context, insights), notes = await asyncio.gather(
+            facts, (user_context, insights), notes, overview = await asyncio.gather(
                 self._recall(user_text, scope), self._user_model_context(user_text, scope),
-                self._prompt_notes(user_text, scope),
+                self._prompt_notes(user_text, scope), self._work_overview(),
             )
         else:
-            facts, user_context, insights, notes = [], "", [], []
+            facts, user_context, insights, notes, overview = [], "", [], [], ""
         sources = MemorySources()
         sources.add_facts(facts)
         sources.add_insights(insights)
@@ -934,6 +946,8 @@ class Agent:
             read_only_apps=self._read_only_apps(),
             mark_outside_content=self.config.chat.mark_outside_content,
         )
+        if overview:
+            prompt += "\n\n" + overview
         if session and (earlier := await self._earlier(session)):
             prompt += "\n\n## Earlier in this conversation\n" + earlier
         if reads_memory and not personal:
@@ -1754,6 +1768,8 @@ class Agent:
         }
         if decision not in grant_rules.ALLOWING:
             p.outcome = ({"error": DECLINED, "declined": True}, True, 0)
+        else:
+            note_yes(ctx, p.tc.name, p.tc.arguments)
 
     async def _asks_now(self, p: _CallPlan, ctx: ToolContext) -> bool:
         """True when a call that waited in its undo window without the user's yes must ask before it runs (#365): its

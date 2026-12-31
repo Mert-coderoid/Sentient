@@ -456,3 +456,43 @@ def test_journals_are_found_whatever_their_case_and_place(root, projects):
 def test_a_mail_pasted_with_its_formatting_is_hidden():
     pasted = '<font color="#1f">From: Ann</font><br>\n<div>To: Mia</div>\n<p>the secret offer</p>'
     assert "offer" not in readers.hide(pasted) and readers.hide("use <name> here") == "use <name> here"
+
+
+# ---------------------------------------------------------------- where a chat is told to look
+def test_projects_named_in_a_text(root):
+    for name in ("Birdhouse", "ABC-Garage-Gmbh", "garden", "Acorn"):
+        (root / name).mkdir()
+    p = readers.Projects([str(root)], ["*"], [], {"ABC-Garage-Gmbh": ["ABC"]})
+    assert p.mentioned("Birdhousede en son nerede kaldık?") == ["Birdhouse"]
+    assert p.mentioned("was ist bei ABC Garage GmbH offen") == ["ABC-Garage-Gmbh"]
+    assert p.mentioned("ABC'de durum ne, and the garden?") == ["ABC-Garage-Gmbh", "garden"]
+    assert p.mentioned("a gardenparty, the abcgarden too") == []
+
+
+async def test_the_overview_names_shared_projects_only(app, root, tmp_path):
+    repo(root, "garden", "plan the beds")
+    repo(root, "acme-shop", "secret launch")
+    transcript(tmp_path / "claude", "s1", said("user", "hello", root / "blog-one"))
+    (root / "blog-one").mkdir()
+    app.config.signals.clients = ["Blog"]
+    text = await app.worklog.overview()
+    assert "- garden: " in text and "(git)" in text
+    assert "- blog-one (work for others): " in text and "(sessions)" in text
+    assert "acme" not in text and "work_recent" in text
+    app.config.worklog.enabled = False
+    assert await app.worklog.overview() == ""
+
+
+async def test_the_overview_is_read_once_and_never_breaks_a_chat(app, root, monkeypatch):
+    repo(root, "garden", "one")
+    calls = []
+    real = readers.last_worked
+    monkeypatch.setattr(readers, "last_worked", lambda *a: calls.append(1) or real(*a))
+    await app.worklog.overview()
+    await app.worklog.overview()
+    assert len(calls) == 1
+
+    async def broken():
+        raise RuntimeError("no")
+    monkeypatch.setattr(app.worklog, "overview", broken)
+    assert await app.agent._work_overview() == ""

@@ -50,6 +50,18 @@ def _fts_query(text: str, joiner: str) -> str:
     return joiner.join(f'"{t}"' for t in tokens[:12])
 
 
+def _app(ctx: ToolContext):
+    return (getattr(ctx, "extra", None) or {}).get("app")
+
+
+async def _kept_elsewhere(ctx: ToolContext, scopes: list[str]) -> str:
+    """The other scopes that hold memories, by name. An empty answer alone reads as if nothing were known."""
+    if (app := _app(ctx)) is None:
+        return ""
+    known = [s for s in await memory_scopes.list_scopes(app) if s["count"] and s["name"] not in scopes]
+    return ", ".join(s["label"] for s in sorted(known, key=lambda s: -s["count"])[:8])
+
+
 @tool("memory_recall", risk=Risk.read)
 async def memory_recall(ctx: ToolContext, query: str, limit: int = 8, everywhere: bool = False) -> list[dict]:
     """Search what you remember about the user. Use when a question depends on personal
@@ -59,9 +71,11 @@ async def memory_recall(ctx: ToolContext, query: str, limit: int = 8, everywhere
     if ctx.memory is None or await _memory_closed(ctx):
         return []
     scope = await memory_scopes.for_context(ctx)
-    facts = await ctx.memory.recall(
-        query, top_k=limit, scopes=None if everywhere else memory_scopes.recall_scopes(scope)
-    )
+    scopes = None if everywhere else memory_scopes.with_named(_app(ctx), scope, query)
+    facts = await ctx.memory.recall(query, top_k=limit, scopes=scopes)
+    if not facts and scopes is not None and (elsewhere := await _kept_elsewhere(ctx, scopes)):
+        return [{"note": f"Nothing here matches. More is kept for {elsewhere}: search with everywhere=true when the "
+                         "question may be about one of them."}]
     return [
         {"id": f["id"], "fact": f["content"], "topics": f["topics"], "similarity": f["similarity"]}
         | ({"kept_for": memory_scopes.label(f.get("scope"))} if scope and f.get("scope") not in (scope, memory_scopes.ALWAYS) else {})

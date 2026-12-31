@@ -15,7 +15,9 @@ DESCRIPTION = (
     "`command`: the exact command line. `cwd`: the folder to run in, absolute or relative to the default folder; "
     "leave it empty for the default folder. Each call is a new shell, so `cd` does not carry over: pass `cwd`. "
     "Commands can't answer questions, so use flags that don't ask (for example `git commit -m`, `npm init -y`). "
-    "The user approves each command unless it is on their list of commands that never need asking."
+    "The user approves each command unless it is on their list of commands that never need asking. They read this on "
+    "their phone before they say yes, so always give `purpose` (one sentence: what for) and `effect` (one sentence: what "
+    "changes on the computer, or that nothing does), both in the user's language."
 )
 
 
@@ -40,11 +42,11 @@ def _describe(arguments: dict, ctx: ToolContext) -> dict | None:
     TOOL_NAME, risk=Risk.exec, description=DESCRIPTION, risk_fn=_risk, describe_fn=_describe, allow_for_chat=False,
     untrusted_output=True,
 )
-async def terminal_run(ctx: ToolContext, command: str, cwd: str | None = None) -> dict:
+async def terminal_run(ctx: ToolContext, command: str, cwd: str | None = None, purpose: str = "", effect: str = "") -> dict:
     svc = _service(ctx)
     if svc is None:
         return {"ok": False, "error": "Running commands on this computer is not available right now."}
-    return await svc.run(command, cwd, ctx)
+    return await svc.run(command, cwd, ctx, purpose, effect)
 
 
 class TerminalPlugin(ToolPlugin):

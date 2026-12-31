@@ -38,18 +38,27 @@ async def hidden(app: Any) -> list[Path]:
     return [p for p in real if not any(q in p.parents for q in real)]
 
 
-async def fenced(app: Any, argv: list[str], cwd: Path, keep: Iterable[Path] = ()) -> list[str]:
-    """``argv`` without sight of the hidden folders, except ``keep`` inside them."""
-    bwrap = _bwrap()
+async def fenced(app: Any, argv: list[str], cwd: Path, keep: Iterable[Path] = (), *, only_reads: bool = False) -> list[str]:
+    """``argv`` without sight of the hidden folders, except ``keep`` inside them, and able to change only what
+    ``terminal.write_folders`` names. ``only_reads``: a command nobody was asked about changes nothing and has no network."""
+    cfg, bwrap = app.config.terminal, _bwrap()
     if bwrap is None:
-        if app.config.terminal.hidden_folders:
-            raise NoFence("Some folders are hidden from commands in the settings, and that needs the program bubblewrap, which "
+        if cfg.hidden_folders or cfg.write_folders:
+            raise NoFence("The settings keep commands out of some folders, and that needs the program bubblewrap, which "
                           "isn't installed. So nothing was run.")
         return argv
-    out = [bwrap, "--dev-bind", "/", "/"]
+    keep = [p for p in keep if p.exists()]
+    if only_reads:
+        out, keep = [bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-net"], []
+    elif cfg.write_folders:
+        out = [bwrap, "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--bind", "/tmp", "/tmp"]
+        for p in (Path(f).expanduser().resolve() for f in cfg.write_folders if f.strip()):
+            if p.is_dir():
+                out += ["--bind", str(p), str(p)]
+    else:
+        out = [bwrap, "--dev-bind", "/", "/"]
     for p in await hidden(app):
         out += ["--tmpfs", str(p)] if p.is_dir() else ["--ro-bind", "/dev/null", str(p)]
     for p in keep:
-        if p.exists():
-            out += ["--bind", str(p.resolve()), str(p.resolve())]
+        out += ["--bind", str(p.resolve()), str(p.resolve())]
     return [*out, "--chdir", str(cwd), "--", *argv]

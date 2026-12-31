@@ -19,6 +19,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 from sentient.llm.locality import runs_here
+from sentient.memory import scopes as memory_scopes
 from sentient.memory.vectors import cosine, pack, unpack
 from sentient.signals import attachments, talks
 from sentient.signals.dates import named_days
@@ -414,8 +415,8 @@ class Ledger:
                     "day": at.astimezone(self.zone).date().isoformat(), "before": before if not i else ""})
             await self.store.execute("INSERT INTO talk_messages(id, session, source, at, mark, way, sifted) VALUES(?,?,?,?,?,?,?)",
                                      (s.id, s.session, s.source, s.at, s.mark, s.way, sifted))
-        await self._many("INSERT OR REPLACE INTO talk_places(session, path, size, stamp, offset, anchor, cwd, before, at) VALUES(?,?,?,?,?,?,?,?,?)",
-                         [(p.session, p.path, p.size, p.stamp, p.offset, p.anchor, p.cwd, p.before, self.now.isoformat()) for p in talk.places])
+        await self._many("INSERT OR REPLACE INTO talk_places(session, path, size, stamp, offset, anchor, cwd, before, at, work) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                         [(p.session, p.path, p.size, p.stamp, p.offset, p.anchor, p.cwd, p.before, self.now.isoformat(), p.work) for p in talk.places])
 
     async def _became(self, step: str, *messages: str | None) -> None:
         await self._many(f"UPDATE talk_messages SET {step}_at = COALESCE({step}_at, ?) WHERE id = ?", [(self.now.isoformat(), m) for m in messages if m])
@@ -571,7 +572,8 @@ class Ledger:
             await self._count("note_lines_kept" if kind else "note_lines_dropped")
 
     async def _learn(self, line: dict, words: str, kind: str) -> None:
-        """Keep a decision, rule, preference or possession as a memory, in the user's own words and with its day."""
+        """Keep a decision, rule, preference or possession as a memory, in the user's own words and with its day. What was
+        said about a project holds for that project; only what the user owns is about them wherever they said it."""
         memory = self.app.memory
         if memory is None or "[hidden]" in words or "[mail]" in words:
             return
@@ -581,7 +583,7 @@ class Ledger:
         if kind in ("rejected", "problem", "need", "solution", *ANSWERED):
             words = say(self.app.config.assistant.language, f"kept_{kind}", words=words)
         saved = await memory.remember(f"{line['project']}: {words}", source=f"folder:{folder['id']}" if folder else line["source"],
-                                      use_llm=False, scope=folder["scope"] if folder else None, ref=ref)
+                                      use_llm=False, scope=None if kind == "owns" else await memory_scopes.resolve(self.app, line["project"]), ref=ref)
         if saved.get("id") is not None:
             await self._link(saved["id"], line.get("also", []))
         if saved["action"] != "ADD":

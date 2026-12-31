@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from sentient.terminal.guard import reach
 from sentient.tools.sensitive import mask, mask_in, shorten
 
 MAX_BODY = 4000
@@ -121,6 +122,9 @@ def build(
     """The preview of one call, or None when its arguments say nothing a person would read (a plain look-up).
     ``to``: who the call goes to when its arguments don't say, worked out in code (a reply's thread headers, #144)."""
     args = dict(arguments or {})
+    if name == "terminal_run":  # read from the command itself, next to what the model says about it
+        return {"kind": "command", "title": "What this command can do", "body": None,
+                "fields": [{"label": "", "value": r} for r in reach(str(args.get("command") or "")).split(", ")]}
     kind = "purchase" if purchase else action_kind(name, args)
     if kind != "purchase" and action_kind(name) == "action" and (inner := inner_call(args)) is not None:
         args = dict(inner[1] or {})  # a tool that runs another one: show what that one gets

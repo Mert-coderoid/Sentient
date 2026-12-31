@@ -403,3 +403,21 @@ def test_a_bad_scope_changes_nothing_else(client):
     r = client.patch(f"/api/sessions/{sid}", json={"title": "Renamed", "memory_scope": "always"})
     assert r.status_code == 422
     assert next(s for s in client.get("/api/sessions").json() if s["id"] == sid)["title"] != "Renamed"
+
+
+async def test_naming_a_project_brings_what_is_kept_for_it(app, tmp_path):
+    (tmp_path / "Atlas").mkdir()
+    app.config.worklog.enabled, app.config.worklog.roots, app.config.worklog.shared_projects = True, [str(tmp_path)], ["*"]
+    assert scopes.with_named(app, "personal", "What did we decide for Atlas?") == [*scopes.recall_scopes("personal"), "Atlas"]
+    assert scopes.with_named(app, "personal", "How is the weather?") == scopes.recall_scopes("personal")
+    app.config.worklog.enabled = False
+    assert scopes.with_named(app, "personal", "What did we decide for Atlas?") == scopes.recall_scopes("personal")
+
+
+async def test_an_empty_answer_says_where_more_is_kept(app):
+    session = await app.store.create_session(channel="desktop", memory_scope="personal")
+    ctx, recall = app.agent.tool_context(session, "desktop"), app.registry.get("memory_recall")
+    assert await recall.call(ctx, {"query": "onboarding flow"}) == []
+    await _put(app.memory, ATLAS, "Atlas")
+    [hint] = await recall.call(ctx, {"query": "onboarding flow"})
+    assert "Atlas" in hint["note"] and ATLAS not in hint["note"]

@@ -54,6 +54,16 @@ def recall_scopes(scope: str | None) -> list[str] | None:
     return [ALWAYS] if scope == ALWAYS else [scope, ALWAYS]
 
 
+def with_named(app: Any, scope: str | None, text: str) -> list[str] | None:
+    """:func:`recall_scopes`, and the scopes of the projects ``text`` names: who asks about a project by name wants what
+    is kept for it, whichever chat they are in."""
+    own = recall_scopes(scope)
+    work = getattr(app, "worklog", None)
+    if own is None or work is None or not app.config.worklog.enabled:
+        return own
+    return list(dict.fromkeys([*own, *(normalize(p) or p for p in work.projects().mentioned(text))]))
+
+
 def is_personal(scope: str | None) -> bool:
     return scope is None or normalize(scope, PERSONAL) == PERSONAL
 

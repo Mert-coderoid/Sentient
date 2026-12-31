@@ -54,6 +54,13 @@ SUMMARY_MAX_WORDS = 180
 REFRESH_MARKS = {
     "messages": "user_model.messages_mark", "facts": "user_model.facts_mark", "summaries": "user_model.summaries_mark",
 }
+# what each kind of insight is looked for with in the user's notes (searched by meaning on this computer)
+NOTE_TOPICS = {
+    "context": "{name}'s profession, employer, skills, career, where {name} lives", "goals": "what {name} wants to reach, plans",
+    "relationships": "family, colleagues and clients of {name} and their roles", "preferences": "{name} prefers it this way",
+    "work_style": "how {name} works, decides and wants to be reported to", "dislikes": "{name} rejected it, was annoyed, corrected it",
+    "values": "a principle {name} insists on", "routines": "{name}'s working hours and habits", "communication": "how {name} writes to others",
+}
 _COLUMNS = "rid, id, dimension, statement, confidence, status, source, evidence, created_at, updated_at, review"
 
 _DIMENSION_ALIASES = {
@@ -613,7 +620,7 @@ class UserModelService(Service):
         self._read_marks = dict(marks)
         evidence: dict[str, dict] = {}
         outside: dict[str, str] = {}
-        sections = {"messages": "", "facts": "", "summaries": ""}
+        sections = {"messages": "", "facts": "", "summaries": "", "notes": ""}
         if cfg.recent_messages:
             mark = marks.get("messages")
             after, params = after_watermark(mark, "m.created_at", "m.id")  # same-tick rows are not skipped (#236)
@@ -666,6 +673,19 @@ class UserModelService(Service):
                     outside[f"s{i}"] = r["untrusted"]
                 lines.append(f"- s{i}: {text}")
             sections["summaries"] = "\n".join(lines)
+        self._read_notes = []
+        folders = getattr(self.app, "folders", None)
+        if cfg.recent_notes and self.user_name and folders is not None:
+            await store.execute("CREATE TABLE IF NOT EXISTS user_model_notes(hash TEXT PRIMARY KEY, at TEXT NOT NULL)")
+            read = {r["hash"] for r in await store.fetchall("SELECT hash FROM user_model_notes")}
+            topics = [t.format(name=self.user_name) for t in NOTE_TOPICS.values()]
+            found = await folders.about(self.user_name, topics, cfg.recent_notes, read)
+            self._read_notes = [p["hash"] for p in found]
+            lines = []
+            for i, p in enumerate((p for p in found if p["text"]), 1):
+                evidence[f"n{i}"] = {"kind": "note", "ref": p["file"], "quote": p["text"][:160], "at": p["day"]}
+                lines.append(f"- n{i} [{p['from']}{', ' + p['day'] if p['day'] else ''}]: {p['text']}")
+            sections["notes"] = "\n".join(lines)
         return evidence, sections, outside
 
     @staticmethod
@@ -728,7 +748,7 @@ class UserModelService(Service):
                             messages=sections["messages"] or "(none)",
                             facts=sections["facts"] or "(none)",
                             summaries=sections["summaries"] or "(none)",
-                        ),
+                        ) + (prompts.USER_MODEL_NOTES.format(name=name, notes=sections["notes"]) if sections["notes"] else ""),
                     },
                 ],
             )
@@ -851,6 +871,8 @@ class UserModelService(Service):
         if summary_changed:
             await store.set_meta("user_model.summary", new_summary)
         await store.set_meta("user_model.last_refresh_at", now.isoformat())
+        for h in self._read_notes:
+            await store.execute("INSERT OR IGNORE INTO user_model_notes(hash, at) VALUES(?, ?)", (h, now.isoformat()))
         for kind, key in REFRESH_MARKS.items():  # the next refresh starts after what this one read, not at its time
             await store.set_meta(key, str(self._read_marks.get(kind) or ""))  # also "": a later fact is never skipped
         if summary_changed or changed_ids or counts["questions"]:

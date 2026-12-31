@@ -243,9 +243,38 @@ export function ApprovalCard({
       </div>
       {command ? (
         // plain text, never Markdown: the user must see exactly what will run
-        <pre className="selectable mx-4 mt-3 max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-border bg-surface px-3 py-2 font-mono text-[12px] leading-relaxed text-fg">
-          {command.replace(/\s+$/, '')}
-        </pre>
+        <div className="mx-4 mt-3 space-y-2">
+          <pre className="selectable max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-border bg-surface px-3 py-2 font-mono text-[12px] leading-relaxed text-fg">
+            {command.replace(/\s+$/, '')}
+          </pre>
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
+            {typeof args.purpose === 'string' && args.purpose && (
+              <>
+                <dt className="text-fg-subtle">What for</dt>
+                <dd className="selectable min-w-0 break-words text-fg">{args.purpose}</dd>
+              </>
+            )}
+            {typeof args.effect === 'string' && args.effect && (
+              <>
+                <dt className="text-fg-subtle">What it changes</dt>
+                <dd className="selectable min-w-0 break-words text-fg">{args.effect}</dd>
+              </>
+            )}
+            {!!approval.preview?.fields.length && (
+              <>
+                {/* read from the command by rules: the two lines above are the model's own words */}
+                <dt className="text-fg-subtle">Seen in the command</dt>
+                <dd className="flex min-w-0 flex-wrap gap-1.5">
+                  {approval.preview.fields.map((f) => (
+                    <Badge key={f.value} size="xs" tone={f.value.startsWith('only') || f.value.startsWith('looks') ? 'neutral' : 'warning'}>
+                      {f.value}
+                    </Badge>
+                  ))}
+                </dd>
+              </>
+            )}
+          </dl>
+        </div>
       ) : code ? (
         <div className="mx-4 mt-3 max-h-56 overflow-auto [&_.md-code]:bg-surface">
           <Markdown>{'```python\n' + code.replace(/\s+$/, '') + '\n```'}</Markdown>

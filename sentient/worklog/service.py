@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -15,6 +17,8 @@ from sentient.folders.notes import heading_day
 from sentient.services import Service
 from sentient.tools.builtin.time_tool import resolve_tz
 from sentient.worklog import readers
+
+log = logging.getLogger(__name__)
 
 PLUGIN_ID = "worklog"
 KINDS = ("commits", "sessions", "open_agents", "notes", "joplin", "tasks")
@@ -27,10 +31,18 @@ STANDS_OUT = 0.1
 NEAREST, ENOUGH = 20, 8
 RELATED_CHARS = 500
 RELATED_MAX = 6
+OVERVIEW_EVERY_S = 1800
+OVERVIEW_PROJECTS = 40
+OVERVIEW_WAIT_S = 4.0  # reading every repository and transcript takes about a second; a chat never waits longer
 
 
 class WorkLogService(Service):
     name = "worklog"
+
+    def __init__(self, app: Any):
+        super().__init__(app)
+        self._worked: tuple[float, dict[str, dict[str, str]]] | None = None
+        self._looking: asyncio.Task | None = None
 
     @property
     def cfg(self) -> Any:
@@ -48,6 +60,57 @@ class WorkLogService(Service):
         cfg = self.cfg
         readers.learn_secrets(cfg.secret_files)
         return readers.Projects(cfg.roots, cfg.shared_projects, cfg.private_words, cfg.same_project)
+
+    async def _last_worked(self) -> dict[str, dict[str, str]]:
+        """When each project was last worked on. Kept for half an hour; an older answer serves while a new one is read."""
+        if self._looking is None and (self._worked is None or time.monotonic() - self._worked[0] > OVERVIEW_EVERY_S):
+            async def look() -> None:
+                try:
+                    found = await asyncio.to_thread(readers.last_worked, self.projects(), self.cfg.claude_code_dir)
+                    self._worked = (time.monotonic(), found)
+                except readers.Unavailable as exc:
+                    log.info("the projects couldn't be listed: %s", exc)
+                finally:
+                    self._looking = None
+            self._looking = asyncio.create_task(look(), name="worklog:overview")
+        if self._worked is None and self._looking is not None:
+            await asyncio.wait({self._looking}, timeout=OVERVIEW_WAIT_S)
+        return self._worked[1] if self._worked else {}
+
+    async def overview(self) -> str:
+        """What there is to look things up in, for the prompt of a chat: without it a model that remembers little about
+        the user says it knows little, although their work stands one tool call away. No model call."""
+        if not self.cfg.enabled:
+            return ""
+        projects, worked = self.projects(), {k: dict(v) for k, v in (await self._last_worked()).items()}
+        for r in await self.app.store.fetchall(
+                "SELECT d.path, f.rel, f.mtime_ns FROM folder_files f JOIN folders d ON d.id = f.folder_id"):
+            project = projects.of(Path(r["path"]) / r["rel"])
+            if projects.is_shared(project):
+                day = datetime.fromtimestamp(r["mtime_ns"] / 1e9, UTC).astimezone().date().isoformat()
+                by = worked.setdefault(project, {})
+                by["journal"] = max(day, by.get("journal", ""))
+        config = self.app.config
+        others = {letters for c in config.signals.clients if (letters := readers._letters(c))}
+        newest = sorted(worked, key=lambda p: (max(worked[p].values()), p), reverse=True)[:OVERVIEW_PROJECTS]
+        lines = [f"- {p}{' (work for others)' if any(o in readers._letters(p) for o in others) else ''}: {max(worked[p].values())} ({', '.join(sorted(worked[p]))})" for p in newest]
+        local = [name for name, on in (("mails", config.signals.enabled and config.signals.mail_account), ("meeting texts", config.meetings.enabled),
+                                       ("phone messages and calls", config.handset.enabled)) if on]
+        return "\n".join([
+            "## Where to look things up about the user",
+            "Memories hold only part of what is known. Before you say you don't know something about the user, their work, a "
+            "project, a person or a decision, look it up:",
+            "- work_recent: commits, coding sessions, notes and tasks of the last 14 days, all projects or one",
+            "- sessions_search: what the user typed and was answered in coding sessions of any age, by words",
+            "- folder_search: their project journals and notes, by meaning, of any age",
+            *(["- open_duties: what is open, who waits for whom, and since when"] if config.signals.enabled else []),
+            "- memory_recall with everywhere=true: decisions and rules kept for one project",
+            "A client's wish is not the user's own preference, a rule given for one project holds for that project, and a "
+            "proposal of a coding assistant is no decision of the user. Say which source and day an answer rests on, and "
+            "what is a conclusion of yours.",
+            *([f"Kept from you on purpose, readable for the user in this app: {', '.join(local)}. Say so when the answer may stand there."] if local else []),
+            *(["", "Projects by the day of the last work (sources):", *lines] if lines else []),
+        ])
 
     def hide(self, file: str, text: str) -> str:
         """A note of one of the user's projects without secrets, contact details and mails. Other notes stay as they are."""
