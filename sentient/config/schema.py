@@ -1629,6 +1629,10 @@ class SignalsConfig(BaseModel):
     )
     mail_config: str = Field("~/.config/himalaya/config.toml", description="Himalaya's settings file, for the mail account.")
     mail_account: str = Field("", description="Name of the Himalaya account to watch (read only). Empty: don't look at mail.")
+    more_mail_accounts: list[str] = Field(
+        default_factory=list, description="More Himalaya accounts to watch the same way, for example a private Gmail address. "
+        "They stay on this computer like the first one.",
+    )
     judge_model: str = Field(
         "", description="A small Ollama model on this computer that reads what is new in conversations and notes: what is "
         "still open, for whom, and what is worth remembering, for example qwen3:4b-instruct. Empty: they are not read.",

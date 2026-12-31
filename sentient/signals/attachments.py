@@ -62,7 +62,7 @@ async def attach(app: Any, c: Conversation, now: datetime) -> None:
 
 async def _read_mail(app: Any, m: Any, now: datetime) -> None:
     store, count, stamp = app.store, app.signals.count, now.isoformat()
-    raw = await asyncio.to_thread(app.signals._mailbox.whole, m.place, MAX_MAIL)
+    raw = await asyncio.to_thread(app.signals.whole_mail, m, MAX_MAIL)
     if raw is None:
         await count("files_skipped:big_mail", 1, now)
     complete = True
