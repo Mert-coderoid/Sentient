@@ -213,7 +213,7 @@ Servis masaüstü oturumu açılmadan başlar (`loginctl enable-linger`, `defaul
 | Toplantı hazırlığı | Prova, uydurma takvimle; ilk gerçek toplantıda görülecek |
 | Telefon bildirimleri ve cevapsız aramalar | Prova, uydurma KDE Connect ve simüle saatle; gerçek bildirim henüz okunmadı |
 | Yazışmadan iş çıkarma | Prova: 12 uydurma yazışmanın 12'si yerel modelle doğru okundu; gerçek yazışma henüz yok |
-| Toplantı notundan iş çıkarma | Prova: uydurma notlarda 14 maddenin 14'ü bulundu (12'sinin türü doğru), hiçbiri yanlışlıkla kullanıcıya yazılmadı. Gerçek notlardan 140 satırda karar başlığı altındaki 8 satırın 8'i, görev başlığı altındaki 6 satırın 3'ü yakalandı; tür ayrımı zayıf, „değişen istek“ fazla sık seçiliyor |
+| Toplantı notundan iş çıkarma | Prova: uydurma notlarda 14 maddenin 14'ü bulundu (12'sinin türü doğru), hiçbiri yanlışlıkla kullanıcıya yazılmadı. Gerçek notlardan 140 satırda karar başlığı altındaki 8 satırın 8'i, görev başlığı altındaki 6 satırın 3'ü yakalandı; görev başlığı altındaki satır artık „değişen istek“ sayılmıyor (13 zor uydurma satırda 11'den 13'e); gerçek notlarda yeniden ölçülmedi |
 | Kullanıcıyı tanıyan sohbet | Prova: canlı verinin kopyasında 8 soru için bağlam ve araçlar kuruldu, istek 5.300–6.800 token (önce 4.739). Yeni ayarla Claude'dan gerçek cevap henüz alınmadı |
 | Uzun sohbetin sınıra sığması | Prova: reddedilen gerçek sohbet, kayıtlı araç çağrılarıyla yeniden oynatıldı; dört çağrının dördü 15.000'in altında ve cevapla bitti. Dokuz uydurma senaryo da sığdı. Claude'dan gerçek cevap henüz alınmadı |
 | Claude Code notlarında arama | Canlı dizinde 86 not; kopyada altı aramadan üçünde doğru not ilk sırada, izinli olmayan projenin notu hiç çıkmadı |
@@ -222,6 +222,10 @@ Servis masaüstü oturumu açılmadan başlar (`loginctl enable-linger`, `defaul
 | Oturum açılmadan başlama | Prova: kasasız ve ekransız bir ortamda 2 saniyede açıldı; gerçek yeniden başlatma yapılmadı |
 | Çalışma başlangıcı bildirimi | Prova |
 | Hafıza kayıtlarını karşılaştırma, kararın uygulandığını izleme | Prova |
+| „Açık işler“ sayfası | Canlı. 393 piksel genişlikte uydurma işlerle dokunarak denendi; gerçek telefonda henüz denenmedi |
+| Kodlama oturumu bitince haber | Prova, Herdr'in yerine geçen bir betikle: bitti, cevap bekliyor, hiç başlamadı ve durduruldu durumları. Gerçek bir oturumla henüz görülmedi |
+| İkinci posta hesabı (`signals.more_mail_accounts`) | Prova, uydurma iki hesapla; bağlı ikinci hesap yok |
+| ChatGPT dışa aktarımında arama (`worklog.chatgpt_export`) | Prova: 3.000 uydurma sohbette 3 saniye; gerçek dosya yok, sohbete açılması ayrıca `worklog.chatgpt_shared` ister |
 | Saatli kontrolün önerisi | Canlıda bir öneri üretildi, değeri %62 bulunduğu için (sınır %70) gönderilmedi; gönderilen bir öneri henüz yok |
 | Gece bakımı | Canlıda hatasız bitti (4 kayıt baktı); birleştirme ve çelişki çözme prova: uydurma kayıtlarla, yerel modelle (31.12.2026) |
 | Haftalık profil | `evolution.profile_own_words` açıkken kayıtlar kelimesi kelimesine yazılır, model çağrılmaz. Testle doğrulandı; canlıdaki ilk çalışması 06.01.2027 akşamı |
@@ -253,4 +257,4 @@ Her mesajdan sonra hafıza çıkarma, mail başına model çağrısı, otomatik 
 
 ### Sonraki aşama
 
-ChatGPT, WhatsApp, Gmail ve toplantı ses kayıtları henüz bağlı değildir.
+Gmail ve ChatGPT için kod hazır, hesap ve dosya bağlı değildir. Toplantı ses kayıtları bağlı değildir.
