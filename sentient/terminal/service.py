@@ -15,6 +15,7 @@ import json
 import logging
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +47,7 @@ BLOCKED_KINDS = [
 
 BEGINS_MS = 6_000  # a task that was taken shows as work within five seconds
 FOLLOWED_MS = 6 * 3_600_000
+FOLLOWED_META = "terminal.followed"
 
 
 async def _herdr(*args: str) -> dict | None:
@@ -128,6 +130,9 @@ class TerminalService(Service):
         super().__init__(app)
         self._running: dict[str, _Running] = {}
         self._followed: dict[str, asyncio.Task] = {}  # by coding agent
+        self._begun: dict[str, dict] = {}  # the same, as kept for the next start
+        self._saves: set[asyncio.Task] = set()
+        self._stopping = False
         self._shell: tuple[str, str] | None = None
         self._shell_checked = False
 
@@ -139,6 +144,8 @@ class TerminalService(Service):
             self.app.registry.register(TerminalPlugin())
         self._apply_enabled()
         self._loops.append(asyncio.create_task(self._watch_config(), name="terminal:config"))
+        self._stopping = False
+        await self._follow_again()
 
     def _apply_enabled(self) -> None:
         if self.app.registry.plugin(PLUGIN_ID) is not None:
@@ -152,6 +159,7 @@ class TerminalService(Service):
                     self._apply_enabled()
 
     async def stop(self) -> None:
+        self._stopping = True
         for task in self._followed.values():
             task.cancel()
         await asyncio.gather(*self._followed.values(), return_exceptions=True)
@@ -350,29 +358,44 @@ class TerminalService(Service):
             result["output_file"] = await asyncio.to_thread(self._save_output, run_id, chk, shell[0], stdout, stderr)
         result["duration_ms"] = int((time.perf_counter() - started) * 1000)
         if not refusal and (agent := guard.handed_to(chk.command)):
-            self._follow(agent, ctx.session_id)
+            await self._follow(agent, ctx.session_id)
         return result
 
     # ------------------------------------------------------------------ a task given to a coding agent
-    def _follow(self, agent: str, session_id: str | None) -> None:
+    async def _follow(self, agent: str, session_id: str | None, since: str = "") -> None:
+        """``since``: when it was begun before a restart; a task that ended meanwhile is told right away."""
         if (before := self._followed.get(agent)) is not None:
             before.cancel()  # its new task is the one to hear about
-        task = self._followed[agent] = asyncio.create_task(self._tell_when_done(agent, session_id), name=f"terminal:follow:{agent}")
+        self._begun[agent] = {"session_id": session_id, "since": since or now_iso()}
+        await self._keep_followed()
+        left = FOLLOWED_MS - int((datetime.now(UTC) - datetime.fromisoformat(self._begun[agent]["since"])).total_seconds() * 1000)
+        task = self._followed[agent] = asyncio.create_task(self._tell_when_done(agent, session_id, max(1, left), begun=bool(since)), name=f"terminal:follow:{agent}")
 
         def over(done: asyncio.Task) -> None:
             if self._followed.get(agent) is done:
                 del self._followed[agent]
+                if not self._stopping:
+                    del self._begun[agent]
+                    self._saves.add(save := asyncio.create_task(self._keep_followed()))
+                    save.add_done_callback(self._saves.discard)
             if not done.cancelled() and done.exception() is not None:
                 log.warning("could not follow a coding agent: %s", type(done.exception()).__name__)
 
         task.add_done_callback(over)
 
-    async def _tell_when_done(self, agent: str, session_id: str | None) -> None:
+    async def _keep_followed(self) -> None:
+        await self.app.store.set_meta(FOLLOWED_META, json.dumps(self._begun))
+
+    async def _follow_again(self) -> None:
+        for agent, task in json.loads(await self.app.store.get_meta(FOLLOWED_META) or "{}").items():
+            await self._follow(agent, task["session_id"], task["since"])
+
+    async def _tell_when_done(self, agent: str, session_id: str | None, left: int, begun: bool = False) -> None:
         """Herdr reports the change itself, so nothing is asked over and over and no model is called. A task that was
         done before the command returned is in the chat's answer already: only one still being worked on is followed."""
-        if await _herdr("wait", agent, "--until", "working", "--timeout", str(BEGINS_MS)) is None:
+        if not begun and await _herdr("wait", agent, "--until", "working", "--timeout", str(BEGINS_MS)) is None:
             return
-        if await _herdr("wait", agent, "--timeout", str(FOLLOWED_MS)) is None:
+        if await _herdr("wait", agent, "--timeout", str(left)) is None:
             return
         now = (await _herdr("get", agent) or {}).get("agent") or {}
         project = Path(now.get("cwd") or "").name or agent

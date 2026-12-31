@@ -58,7 +58,7 @@ def test_which_agent_got_a_task(command, agent):
 async def test_the_end_is_told_once_with_the_chat_it_came_from(make, herdr, state, event, kind):
     app = await make()
     herdr(state)
-    app.terminal._follow("w1:p2", "chat1")
+    await app.terminal._follow("w1:p2", "chat1")
     await followed(app)
     assert await told(app) == [(kind, {"event": event, "project": "garden", "session_id": "chat1"})]
     assert app.terminal._followed == {} and app.llm.calls == []
@@ -68,7 +68,7 @@ async def test_a_task_that_never_began_or_took_too_long_tells_nothing(make, herd
     app = await make()
     for answers in ({"begins": 1}, {"ends": 1}):
         herdr(**answers)
-        app.terminal._follow("w1:p2", "chat1")
+        await app.terminal._follow("w1:p2", "chat1")
         await followed(app)
     assert await told(app) == []
 
@@ -76,9 +76,9 @@ async def test_a_task_that_never_began_or_took_too_long_tells_nothing(make, herd
 async def test_a_new_task_for_the_same_agent_replaces_the_first(make, herdr):
     app = await make()
     herdr(works=0.3)
-    app.terminal._follow("w1:p2", "old")
+    await app.terminal._follow("w1:p2", "old")
     await asyncio.sleep(0.05)
-    app.terminal._follow("w1:p2", "new")
+    await app.terminal._follow("w1:p2", "new")
     await followed(app)
     assert [p["session_id"] for _, p in await told(app)] == ["new"]
 
@@ -86,7 +86,7 @@ async def test_a_new_task_for_the_same_agent_replaces_the_first(make, herdr):
 async def test_stop_everything_ends_the_following(make, herdr):
     app = await make()
     herdr(works=5)
-    app.terminal._follow("w1:p2", "chat1")
+    await app.terminal._follow("w1:p2", "chat1")
     await asyncio.sleep(0.1)
     await app.terminal.halt()
     await asyncio.wait_for(followed(app), 2)
@@ -106,3 +106,32 @@ async def test_only_a_command_that_ran_is_followed(make, herdr, project, config,
     await followed(app)
     assert [p["event"] for _, p in await told(app)] == ["agent_done"]
     assert log()[0].startswith("agent prompt garden")
+
+
+async def test_a_restart_goes_on_following_and_a_told_task_is_forgotten(make, herdr):
+    app = await make()
+    log = herdr(works=5)
+    await app.terminal._follow("w1:p2", "chat1")
+    await asyncio.sleep(0.1)
+    await app.stop()
+    assert await_free(log) == ["agent wait w1:p2 --until working --timeout 6000"]
+    herdr("blocked")
+    again = await make()
+    await followed(again)
+    assert [(p["event"], p["session_id"]) for _, p in await told(again)] == [("agent_waits", "chat1")]
+    await asyncio.sleep(0.05)
+    assert await again.store.get_meta(service.FOLLOWED_META) == "{}"
+    await again.stop()
+    assert (await make()).terminal._followed == {}
+
+
+def await_free(log) -> list[str]:
+    return [line for line in log() if "--until" in line]
+
+
+async def test_a_task_from_long_ago_is_dropped(make, herdr):
+    app = await make()
+    herdr(ends=1)  # Herdr says that the time is up
+    await app.terminal._follow("w1:p2", "chat1", since="2026-01-01T00:00:00+00:00")
+    await followed(app)
+    assert await told(app) == []

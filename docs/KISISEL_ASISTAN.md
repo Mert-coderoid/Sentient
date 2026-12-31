@@ -223,7 +223,7 @@ Servis masaüstü oturumu açılmadan başlar (`loginctl enable-linger`, `defaul
 | Çalışma başlangıcı bildirimi | Prova |
 | Hafıza kayıtlarını karşılaştırma, kararın uygulandığını izleme | Prova |
 | „Açık işler“ sayfası | Canlı. 393 piksel genişlikte uydurma işlerle dokunarak denendi; gerçek telefonda henüz denenmedi |
-| Kodlama oturumu bitince haber | Prova, Herdr'in yerine geçen bir betikle: bitti, cevap bekliyor, hiç başlamadı ve durduruldu durumları. Gerçek bir oturumla henüz görülmedi |
+| Kodlama oturumu bitince haber | Prova, Herdr'in yerine geçen bir betikle: bitti, cevap bekliyor, hiç başlamadı, durduruldu ve Sentient yeniden başladı durumları. Gerçek bir oturumla henüz görülmedi |
 | İkinci posta hesabı (`signals.more_mail_accounts`) | Prova, uydurma iki hesapla; bağlı ikinci hesap yok |
 | ChatGPT dışa aktarımında arama (`worklog.chatgpt_export`) | Prova: 3.000 uydurma sohbette 3 saniye; gerçek dosya yok, sohbete açılması ayrıca `worklog.chatgpt_shared` ister |
 | Saatli kontrolün önerisi | Canlıda bir öneri üretildi, değeri %62 bulunduğu için (sınır %70) gönderilmedi; gönderilen bir öneri henüz yok |
