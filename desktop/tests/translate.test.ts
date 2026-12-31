@@ -42,9 +42,18 @@ test('without a dictionary nothing is touched', () => {
 test('every value a translation names is in its English text', () => {
   const tr = JSON.parse(readFileSync(new URL('../src/i18n/tr.json', import.meta.url), 'utf8')) as Record<string, string>
   for (const [from, to] of Object.entries(tr)) {
-    const values = from.split('{}').length - 1
+    const values = from.split(/\{#?\}/).length - 1
     const named = [...to.matchAll(/\{(\d*)\}/g)]
     assert.ok(named.every((m, i) => (m[1] ? Number(m[1]) : i + 1) <= values), from)
     assert.ok(to.trim(), from)
   }
+})
+
+test('a time needs a digit, and repeat times read whole', () => {
+  setDictionary(JSON.parse(readFileSync(new URL('../src/i18n/tr.json', import.meta.url), 'utf8')))
+  assert.equal(translate('Every day at 21:00'), 'Her gün 21:00')
+  assert.equal(translate('Every Monday ve Thursday at 9:00'), 'Her pazartesi ve perşembe 9:00')
+  assert.equal(translate('Sunday at 18:30'), 'pazar 18:30')
+  assert.equal(translate('Sunday at the lake with Anika'), 'Sunday at the lake with Anika')
+  assert.equal(translate('Every client gets a call'), 'Every client gets a call')
 })

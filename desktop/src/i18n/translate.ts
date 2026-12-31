@@ -10,16 +10,16 @@ let known = new Map<string, string>()
 
 const squeeze = (s: string) => s.replace(/\s+/g, ' ').trim()
 
-/** `{}` in an English text is any value; its translation names them `{1}`, `{2}`, … or repeats `{}` in order. */
+/** `{}` in an English text is any value and `{#}` one that starts with a digit ("Sunday at {#}"); its translation names them `{1}`, `{2}`, … or repeats `{}` in order. */
 export function setDictionary(entries: Dictionary): void {
   exact = new Map()
   patterns = []
   known = new Map()
   for (const [from, to] of Object.entries(entries)) {
-    if (!from.includes('{}')) exact.set(from, to)
+    if (!/\{#?\}/.test(from)) exact.set(from, to)
     else {
-      const parts = from.split('{}').map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-      patterns.push({ match: new RegExp(`^${parts.join('(.*?)')}$`, 's'), to, letters: from.replace(/[^A-Za-z]/g, '').length, named: /^[A-Z].*: \{\}$/.test(from) })
+      const parts = from.split(/(\{#?\})/).map((p) => (p === '{}' ? '(.*?)' : p === '{#}' ? '(\\d.*?)' : p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+      patterns.push({ match: new RegExp(`^${parts.join('')}$`, 's'), to, letters: from.replace(/[^A-Za-z]/g, '').length, named: /^[A-Z].*: \{\}$/.test(from) })
     }
   }
   patterns.sort((a, b) => b.letters - a.letters)
