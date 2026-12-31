@@ -96,7 +96,7 @@ export function MeetingTextsPage() {
           ) : all.isError ? (
             <EmptyState icon={<IconCalendarEvent />} title="Couldn't load your meetings" description={errorMessage(all.error)} />
           ) : !told?.enabled ? (
-            <EmptyState icon={<IconCalendarEvent />} title="MeetingText texts are off" description="Turn them on in Settings, under Advanced." />
+            <EmptyState icon={<IconCalendarEvent />} title="Meeting texts are off" description="Turn them on in Settings, under Advanced." />
           ) : asked ? (
             found.isError ? (
               <EmptyState icon={<IconSearch />} title="Couldn't search" description={errorMessage(found.error)} />
