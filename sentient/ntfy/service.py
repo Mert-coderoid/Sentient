@@ -147,6 +147,9 @@ class NtfyService(Service):
                     event in ("approval_needed", "question"))
         if event == "reply_ready" and payload.get("session_id"):
             return say(language, "reply_ready"), f"/chat/{quote(str(payload['session_id']), safe='')}", False
+        if event in ("agent_done", "agent_waits"):
+            chat = f"/chat/{quote(str(payload['session_id']), safe='')}" if payload.get("session_id") else "/notifications"
+            return say(language, event, project=payload.get("project") or "?"), chat, event == "agent_waits"
         return None
 
     def _message(self, nid: str, text: str, answers: tuple[str, ...], priority: int | None = None) -> dict:

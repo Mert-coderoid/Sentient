@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import time
 from dataclasses import dataclass, field
@@ -41,6 +42,32 @@ BLOCKED_KINDS = [
     "delete a whole drive, system folder or home folder",
     "delete backups or change how the computer starts",
 ]
+
+
+BEGINS_MS = 6_000  # a task that was taken shows as work within five seconds
+FOLLOWED_MS = 6 * 3_600_000
+
+
+async def _herdr(*args: str) -> dict | None:
+    """What Herdr answers to ``herdr agent …``; None when it says no, isn't there or the time is up."""
+    try:
+        proc = await asyncio.create_subprocess_exec("herdr", "agent", *args, stdin=asyncio.subprocess.DEVNULL,
+                                                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    except OSError:
+        return None
+    try:
+        out, _ = await proc.communicate()
+    except asyncio.CancelledError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        await proc.wait()
+        raise
+    if proc.returncode:
+        return None
+    try:
+        return json.loads(out).get("result") or {}
+    except (ValueError, AttributeError):
+        return {}
 
 
 @dataclass
@@ -100,6 +127,7 @@ class TerminalService(Service):
     def __init__(self, app: Any):
         super().__init__(app)
         self._running: dict[str, _Running] = {}
+        self._followed: dict[str, asyncio.Task] = {}  # by coding agent
         self._shell: tuple[str, str] | None = None
         self._shell_checked = False
 
@@ -123,8 +151,16 @@ class TerminalService(Service):
                 if event.get("type") == "config.updated":
                     self._apply_enabled()
 
+    async def stop(self) -> None:
+        for task in self._followed.values():
+            task.cancel()
+        await asyncio.gather(*self._followed.values(), return_exceptions=True)
+        await super().stop()
+
     async def halt(self) -> int:
         """Stop everything: kill every running command (chat replies are cancelled first, which kills theirs)."""
+        for task in self._followed.values():
+            task.cancel()
         running = [r.task for r in self._running.values() if not r.task.done()]
         for task in running:
             task.cancel()
@@ -313,7 +349,38 @@ class TerminalService(Service):
         if cut_out or cut_err:
             result["output_file"] = await asyncio.to_thread(self._save_output, run_id, chk, shell[0], stdout, stderr)
         result["duration_ms"] = int((time.perf_counter() - started) * 1000)
+        if not refusal and (agent := guard.handed_to(chk.command)):
+            self._follow(agent, ctx.session_id)
         return result
+
+    # ------------------------------------------------------------------ a task given to a coding agent
+    def _follow(self, agent: str, session_id: str | None) -> None:
+        if (before := self._followed.get(agent)) is not None:
+            before.cancel()  # its new task is the one to hear about
+        task = self._followed[agent] = asyncio.create_task(self._tell_when_done(agent, session_id), name=f"terminal:follow:{agent}")
+
+        def over(done: asyncio.Task) -> None:
+            if self._followed.get(agent) is done:
+                del self._followed[agent]
+            if not done.cancelled() and done.exception() is not None:
+                log.warning("could not follow a coding agent: %s", type(done.exception()).__name__)
+
+        task.add_done_callback(over)
+
+    async def _tell_when_done(self, agent: str, session_id: str | None) -> None:
+        """Herdr reports the change itself, so nothing is asked over and over and no model is called. A task that was
+        done before the command returned is in the chat's answer already: only one still being worked on is followed."""
+        if await _herdr("wait", agent, "--until", "working", "--timeout", str(BEGINS_MS)) is None:
+            return
+        if await _herdr("wait", agent, "--timeout", str(FOLLOWED_MS)) is None:
+            return
+        now = (await _herdr("get", agent) or {}).get("agent") or {}
+        project = Path(now.get("cwd") or "").name or agent
+        waits = now.get("agent_status") == "blocked"
+        await self.app.notify(
+            "warning" if waits else "info",
+            f"The coding agent in {project} {'waits for your answer' if waits else 'has finished your task'}.",
+            title="Coding agent", payload={"event": "agent_waits" if waits else "agent_done", "project": project, "session_id": session_id or ""})
 
     def _save_output(self, run_id: str, chk: Check, shell: str, stdout: str, stderr: str) -> str | None:
         files_root = paths.files_dir()
