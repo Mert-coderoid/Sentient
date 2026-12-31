@@ -115,7 +115,7 @@ Mail metni, mail ekleri, mailden çıkan işler, tarayıcı geçmişi ve özel p
 | Gece bakımı | Canlıda hatasız bitti (4 kayıt baktı); birleştirecek ya da çözecek bir şey yoktu, o kısmı yalnız testte |
 | Haftalık profil | Test |
 | Kullanıcı cevabından öğrenme | Test |
-| Türkçe ve İngilizce görüntü okuma | Dil paketleri kurulunca denenecek |
+| Türkçe, İngilizce ve Almanca görüntü okuma | Paketler 31.12.2026'da kuruldu, örnek görüntüler okundu (Almancada bir harf yanlış); gerçek bir ekte henüz görülmedi |
 
 ### Bilinen zayıflıklar
 
