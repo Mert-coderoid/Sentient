@@ -230,3 +230,29 @@ async def test_a_long_search_result_is_never_cut_inside_an_entry(config):
     kept = json.loads(text.split("\n\n[Result")[0])
     assert len(text) <= 6000 and len(kept["results"]) >= 10 and kept["not_shown"]["results"] == 60 - len(kept["results"])
     assert mark_outside(text, "Notes").rstrip().endswith("narrower question.]")
+
+
+def test_numbers_with_a_fraction_are_content_and_only_the_search_score_goes():
+    rows = [
+        {"file": f"docs/bill{n}.md", "name": f"bill{n}.md", "amount": 1249.5 + n, "rate": 0.19, "hours": 7.25, "score": 8.5, "status": "open",
+         "title": f"reopen the shop {n}", "similarity": 0.61, "text": "word " * 120}
+        for n in range(12)
+    ]
+    kept = json.loads(excerpt(json.dumps({"results": rows}), 3000).split("\n\n[Result")[0])["results"]
+    assert kept[1]["amount"] == 1250.5 and [kept[0][k] for k in ("rate", "hours", "score")] == [0.19, 7.25, 8.5]
+    assert kept[0]["status"] == "open"  # a word that another field happens to contain still says something of its own
+    assert "similarity" not in kept[0] and "name" not in kept[0] and kept[0]["file"] == "docs/bill0.md"
+
+
+def test_the_same_entry_is_a_repeat_whatever_the_order_of_its_fields():
+    entry = {"file": "a.md", "text": "word " * 30, "amount": 12.5, "from": {"name": "Ada", "day": "2026-05-01"}, "similarity": 0.71}
+    turned = {**dict(reversed(entry.items())), "from": {"day": "2026-05-01", "name": "Ada"}, "similarity": 0.42}
+    first, last = without_repeats([json.dumps({"results": [entry]}), json.dumps({"hits": [turned], "more": False})])
+    assert json.loads(first) == {"results": [], "in_a_later_result": {"results": 1}} and json.loads(last)["hits"] == [turned]
+    whole = without_repeats([json.dumps({"file": entry}), json.dumps({"file": dict(reversed(entry.items()))})])
+    assert "repeated" in json.loads(whole[0])
+
+
+def test_entries_that_differ_only_in_a_number_are_both_sent():
+    bills = [json.dumps({"rows": [{"text": "monthly bill " * 10, "amount": amount}]}) for amount in (99.5, 120.75)]
+    assert without_repeats(bills) == bills
