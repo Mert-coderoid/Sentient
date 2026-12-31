@@ -218,3 +218,8 @@ async def test_work_that_begins_is_not_always_worth_a_word(app, local, monkeypat
         app.config.signals.work_notices_per_day = 0
     await app.signals.look(NOW)
     assert not [k for k, _ in await suggestions(app) if k.startswith("work:")]
+
+
+async def test_before_an_address_is_added_nothing_is_missing(app, local, chain):
+    app.config.signals.calendar = True
+    assert (await app.signals.look(NOW))["unavailable"] == {}

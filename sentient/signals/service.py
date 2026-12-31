@@ -98,10 +98,8 @@ def _hours(value: timedelta) -> float:
 
 
 def _calendar(now: datetime, zone: Any) -> Found:
-    found = calendar.addresses()
-    if not found:
-        raise Unavailable("No calendar was added yet: sentient calendar --add.")
-    return Found(meetings=calendar.read(found, now, zone))
+    found = calendar.addresses()  # none yet: nothing to read, and nothing is wrong
+    return Found(meetings=calendar.read(found, now, zone) if found else None)
 
 
 def _messages(projects: Projects, source: str, folder: str, places: dict[str, talks.Place], start: datetime) -> Found:
