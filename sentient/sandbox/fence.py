@@ -9,6 +9,8 @@ committed, so the user's yes stays the gate.
 
 from __future__ import annotations
 
+import asyncio
+import glob
 import logging
 import shutil
 import sys
@@ -29,9 +31,17 @@ def _bwrap() -> str | None:
     return shutil.which("bwrap") if sys.platform.startswith("linux") else None
 
 
+def _named(folders: Iterable[str]) -> list[Path]:
+    """The folders of the setting. One with ``*`` stands for every match, so a new project's folder is hidden too."""
+    out: list[Path] = []
+    for text in (str(Path(f.strip()).expanduser()) for f in folders if f.strip()):
+        out += [Path(p) for p in glob.glob(text, include_hidden=True)] if "*" in text else [Path(text)]
+    return out
+
+
 async def hidden(app: Any) -> list[Path]:
     """What is there now: folders and single files, the outermost only."""
-    found = [paths.home(), *(Path(f).expanduser() for f in app.config.terminal.hidden_folders if f.strip())]
+    found = [paths.home(), *await asyncio.to_thread(_named, app.config.terminal.hidden_folders)]
     if (texts := getattr(app, "meeting_texts", None)) is not None and texts.cfg.enabled:
         found += await texts.files()
     real = sorted({p.resolve() for p in found if p.exists()})

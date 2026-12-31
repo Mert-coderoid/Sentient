@@ -112,3 +112,11 @@ async def test_without_bubblewrap_write_limits_run_nothing(app, monkeypatch):
     monkeypatch.setattr(fence, "_bwrap", lambda: None)
     out = await run(app, "echo hi")
     assert not out["ok"] and "bubblewrap" in out["error"]
+
+
+async def test_a_pattern_hides_every_match_also_one_made_later(app, tmp_path):
+    app.config.terminal.hidden_folders = [str(tmp_path / "work/*/mails")]
+    for name in ("one", "two"):
+        (tmp_path / "work" / name / "mails").mkdir(parents=True)
+        (tmp_path / "work" / name / "mails/a.txt").write_text("private words")
+        assert "private" not in (await run(app, f"cat {name}/mails/a.txt"))["stdout"]
