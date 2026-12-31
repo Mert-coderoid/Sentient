@@ -53,7 +53,7 @@ from sentient.llm.hardware import HardwareProbe
 from sentient.llm.jobs import ModelJobs, as_kind
 from sentient.llm.provider import LiteLLMProvider, LLMProvider
 from sentient.llm.spending import Spending
-from sentient.meetings.service import MeetingService
+from sentient.meeting_texts.service import MeetingTextService
 from sentient.memory.dreaming import DreamingService
 from sentient.memory.facts import FactMemory
 from sentient.memory.usermodel import UserModelService
@@ -153,7 +153,7 @@ class SentientApp:
         self.dreaming = DreamingService(self)
         self.backups = BackupService(self)
         self.folders = FolderService(self)  # folders and Obsidian vaults as searchable notes (#176)
-        self.meeting_texts = MeetingService(self)  # texts of meetings, for the user's own screen only
+        self.meeting_texts = MeetingTextService(self)  # texts of meetings, for the user's own screen only
         self.handset = HandsetService(self)  # messages and missed calls of the phone, for the user's own screen only
         self.worklog = WorkLogService(self)  # commits, coding sessions and dated notes, read when asked
         self.ntfy = NtfyService(self)  # suggestions on the phone, with buttons that rate them

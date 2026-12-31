@@ -68,7 +68,7 @@ Kuralların ürettiği bildirim günde en çok 5'tir; çalışma başlangıcı b
 | Tarayıcı geçmişi | Yerel dosyadan | Hayır |
 | Google Takvim | Gizli iCal adresi, salt okunur | Yalnız saat ve başlık; özel etkinlik „dolu“ |
 | Birebir telefon yazışmaları | Telefonun bildirimlerinden, yerel modelle (`handset.duties`) | Hayır |
-| Toplantı notları | Yerel modelle, en yeni toplantıdan başlayarak (`meetings.points_days`) | Hayır |
+| Toplantı notları | Yerel modelle, en yeni toplantıdan başlayarak (`meeting_texts.points_days`) | Hayır |
 
 ## Model kullanımı
 
@@ -117,16 +117,16 @@ Mail metni, mail ekleri, mailden çıkan işler, tarayıcı geçmişi ve özel p
 
 ### Toplantı metinleri
 
-Toplantı metinleri proje klasörlerinde adından bulunur (`meetings.folder_names`, `meetings.file_words`), kopyaları ayıklanır ve „Toplantılar“ sayfasında doğal dille aranır. Sonuçta tarih, müşteri, proje ve özgün dosya görünür. Hiçbir ses kaydı işlenmez, hiçbir ücretli model çağrılmaz.
+Toplantı metinleri proje klasörlerinde adından bulunur (`meeting_texts.folder_names`, `meeting_texts.file_words`), kopyaları ayıklanır ve „Toplantılar“ sayfasında doğal dille aranır. Sonuçta tarih, müşteri, proje ve özgün dosya görünür. Hiçbir ses kaydı işlenmez, hiçbir ücretli model çağrılmaz.
 
 Metinlerin yerelde kalması dört ayrı şeye dayanır:
 
 1. Dizin ayrı bir dosyadadır (`~/.sentient/private/meetings.db`). `folder_search`, `folder_read`, `worklog.related()`, iş günlüğü, saatli kontrol ve MCP yalnız ana veritabanını okur.
-2. `meetings.enabled` açıkken olağan klasör dizini toplantı metinlerini almaz; proje sonradan klasör olarak eklense de.
+2. `meeting_texts.enabled` açıkken olağan klasör dizini toplantı metinlerini almaz; proje sonradan klasör olarak eklense de.
 3. Embedding modeli bu bilgisayarda değilse metin gönderilmez, arama yalnız kelimeyle sürer.
-4. Dizini sayfanın üç adresi ve yerel modelle çalışan iş defteri okur. Başka bir kod okumaya başlarsa `tests/meetings` kırmızı yanar.
+4. Dizini sayfanın üç adresi ve yerel modelle çalışan iş defteri okur. Başka bir kod okumaya başlarsa `tests/meeting_texts` kırmızı yanar.
 
-Notlardan görev, söz, karar, değişen istek ve açık soru çıkarılır (`meetings/points.py`). Model yalnız satır numarası, tür ve isim verir; metni o yazmaz. İsmin satırda ya da başlığında geçtiğini kod denetler. İsim yoksa görev kimseye yazılmaz, yalnız toplantının yanında görünür. Yalnız son 14 günün isimli görevleri deftere girer. Konuşma metinleri kimin konuştuğunu göstermediği için bu işte okunmaz.
+Notlardan görev, söz, karar, değişen istek ve açık soru çıkarılır (`meeting_texts/points.py`). Model yalnız satır numarası, tür ve isim verir; metni o yazmaz. İsmin satırda ya da başlığında geçtiğini kod denetler. İsim yoksa görev kimseye yazılmaz, yalnız toplantının yanında görünür. Yalnız son 14 günün isimli görevleri deftere girer. Konuşma metinleri kimin konuştuğunu göstermediği için bu işte okunmaz.
 
 Aramada notlar ve konuşma metinleri ayrı sıralanır. Aynı listede yarıştıklarında kısa notlar öne geçiyor, konuşma metni ilk 12'ye giremiyordu.
 

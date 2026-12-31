@@ -1,4 +1,4 @@
-"""REST routes for the user's meeting texts (owner: meetings). For the user's own screen: no tool and no MCP token gets
+"""REST routes for the user's meeting texts (owner: meeting_texts). For the user's own screen: no tool and no MCP token gets
 here."""
 
 from __future__ import annotations
@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from sentient.gateway.deps import AUTH, get_core
 
-router = APIRouter(prefix="/api/meetings", tags=["meetings"], dependencies=AUTH)
+router = APIRouter(prefix="/api/meeting-texts", tags=["meeting-texts"], dependencies=AUTH)
 
 
 class FindBody(BaseModel):

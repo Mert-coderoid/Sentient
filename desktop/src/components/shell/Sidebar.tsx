@@ -43,7 +43,7 @@ import {
 } from '@/components/ui'
 import { ChannelBadge } from '@/features/channels/meta'
 import { useHandset } from '@/features/handset/HandsetPage'
-import { useMeetings } from '@/features/meetings/MeetingsPage'
+import { useMeetingTexts } from '@/features/meeting-texts/MeetingTextsPage'
 import { TasksNavBadge } from '@/features/tasks/TasksNavBadge'
 import { SkillsNavBadge } from '@/features/skills/SkillsNavBadge'
 import { MemoryNavBadge } from '@/features/memory/MemoryNavBadge'
@@ -58,7 +58,7 @@ import { useUI } from '@/stores/ui'
 
 export const NAV: Array<{ to: string; label: string; icon: Icon; match: string }> = [
   { to: '/chat', label: 'Chat', icon: IconMessageCircle, match: '/chat' },
-  { to: '/meetings', label: 'Meetings', icon: IconCalendarEvent, match: '/meetings' },
+  { to: '/meeting-texts', label: 'Meeting texts', icon: IconCalendarEvent, match: '/meeting-texts' },
   { to: '/handset', label: 'Phone', icon: IconDeviceMobile, match: '/handset' },
   { to: '/tasks', label: 'Tasks', icon: IconListCheck, match: '/tasks' },
   { to: '/activity', label: 'Activity', icon: IconActivity, match: '/activity' },
@@ -76,7 +76,7 @@ export function Sidebar({ drawer = false }: { drawer?: boolean }) {
   const collapsed = useUI((s) => s.sidebarCollapsed) && !drawer
   const navigate = useNavigate()
   const location = useLocation()
-  const optional: Record<string, boolean | undefined> = { '/meetings': useMeetings().data?.enabled, '/handset': useHandset().data?.enabled }
+  const optional: Record<string, boolean | undefined> = { '/meeting-texts': useMeetingTexts().data?.enabled, '/handset': useHandset().data?.enabled }
 
   return (
     <motion.aside

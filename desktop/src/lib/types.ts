@@ -2270,7 +2270,7 @@ export interface Notification {
 }
 
 /** What the model on this computer picked out of a meeting's notes. */
-export interface MeetingPoint {
+export interface MeetingTextPoint {
   kind: 'task' | 'promise' | 'decision' | 'change' | 'question'
   text: string
   heading: string
@@ -2278,7 +2278,7 @@ export interface MeetingPoint {
   owner: 'me' | 'them' | 'unclear' | ''
 }
 
-export interface Meeting {
+export interface MeetingText {
   file: string
   name: string
   day: string | null
@@ -2289,13 +2289,13 @@ export interface Meeting {
   copies: string[]
 }
 
-export interface FoundMeeting extends Meeting {
+export interface FoundMeetingText extends MeetingText {
   passages: { text: string; heading: string | null }[]
 }
 
-export interface MeetingList {
+export interface MeetingTextList {
   enabled: boolean
-  meetings: Meeting[]
+  meetings: MeetingText[]
   projects: string[]
   pieces: number
   ready: number

@@ -4392,11 +4392,11 @@ microphone or camera they turn on or off to `app.sensors` (`sentient/sensors.py`
 
 For the user's own screen. The MCP token does not open these, and no tool calls them.
 
-- `GET /api/meetings` → `{enabled, meetings: [{file, name, day, spoken, projects, client, saved, copies}], projects, pieces, ready, problem}`.
+- `GET /api/meeting-texts` → `{enabled, meetings: [{file, name, day, spoken, projects, client, saved, copies}], projects, pieces, ready, problem}`.
   `day` is null when neither the file's name, a folder above it nor its first line says it; `saved` is when the file last changed.
-- `POST /api/meetings/search` `{query, project?, everywhere?}` → `{results: [meeting + {passages: [{text, heading}]}], within}`.
+- `POST /api/meeting-texts/search` `{query, project?, everywhere?}` → `{results: [meeting + {passages: [{text, heading}]}], within}`.
   `within`: the projects the question named, which it was narrowed to; `everywhere` turns that off.
-- `POST /api/meetings/text` `{file}` → `{text}`, or 404 when it isn't one of the meeting texts.
+- `POST /api/meeting-texts/text` `{file}` → `{text}`, or 404 when it isn't one of the meeting texts.
 
 ## 26. What the phone announced (owner: handset)
 

@@ -101,7 +101,7 @@ class WorkLogService(Service):
             name = f"{p}*" if any(o in readers._letters(p) for o in others) else p
             by_day.setdefault(day if day >= month_ago else "earlier", []).append(name)
         lines = [f"- {day}: {', '.join(names)}" for day, names in by_day.items()]
-        local = [name for name, on in (("mails", config.signals.enabled and config.signals.mail_account), ("meeting texts", config.meetings.enabled),
+        local = [name for name, on in (("mails", config.signals.enabled and config.signals.mail_account), ("meeting texts", config.meeting_texts.enabled),
                                        ("phone messages and calls", config.handset.enabled)) if on]
         return "\n".join([
             "## Where to look things up about the user",

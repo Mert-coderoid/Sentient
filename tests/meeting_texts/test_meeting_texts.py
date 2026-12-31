@@ -13,7 +13,7 @@ from sentient.config.schema import ProviderConfig
 from sentient.folders.private import Rules
 from sentient.gateway import mcp_token
 from sentient.gateway.app import create_app
-from sentient.meetings.files import Survey, day_in
+from sentient.meeting_texts.files import Survey, day_in
 from sentient.tools.base import ToolContext
 from tests.conftest import FakeProvider
 
@@ -43,7 +43,7 @@ def projects(tmp_path) -> Path:
 
 @pytest.fixture
 async def app(config, isolated_home, projects):
-    config.meetings.enabled = config.worklog.enabled = True
+    config.meeting_texts.enabled = config.worklog.enabled = True
     config.worklog.roots, config.worklog.shared_projects, config.signals.clients = [str(projects)], ["*"], ["Acme"]
     config.folders.prompt_notes = 3
     llm = FakeProvider()
@@ -173,9 +173,9 @@ def test_nothing_else_in_the_code_asks_for_meetings():
     """A new reader has to be put here by hand, after thinking about where the text would go."""
     root = Path(sentient.__file__).parent
     asks = {p.relative_to(root).as_posix() for p in root.rglob("*.py")
-            if re.search(r"\bmeeting_texts\b|\bmeetings\.db\b|import MeetingService", p.read_text(encoding="utf-8"))}
-    # sandbox/fence.py only wants their paths, to hide them from commands
-    assert asks == {"app.py", "gateway/routes/meetings.py", "meetings/service.py", "sandbox/fence.py", "signals/prepare.py", "signals/service.py"}
+            if re.search(r"(?<!config)(?<!sentient)\.meeting_texts\b|\"meeting_texts\"|\bmeetings\.db\b|import MeetingTextService", p.read_text(encoding="utf-8"))}
+    # sandbox/fence.py only wants their paths, to hide them from commands; config/schema.py names their settings
+    assert asks == {"app.py", "config/schema.py", "gateway/routes/meeting_texts.py", "meeting_texts/service.py", "sandbox/fence.py", "signals/prepare.py", "signals/service.py"}
     # signals has the model on this computer read notes; prepare() is for the user's own notice and command, and for the
     # private chat, which only that model answers
     asking = {p.relative_to(root).as_posix() for p in root.rglob("*.py") if re.search(r"signals\.prepare import .*\bprepare\b", p.read_text(encoding="utf-8"))}
@@ -190,10 +190,10 @@ async def test_only_the_users_own_screen_may_ask(app):
     key = {"Authorization": "Bearer test-token"}
     other = {"Authorization": f"Bearer {mcp_token.ensure_token()}"}
     ask = {"json": {"query": WORD}}
-    assert web.post("/api/meetings/search", headers=key, **ask).status_code == 200
-    assert web.post("/api/meetings/search", **ask).status_code == 401
-    assert web.post("/api/meetings/search", headers=other, **ask).status_code in (401, 403)
-    assert web.post("/api/meetings/text", headers=key, json={"file": "/etc/passwd"}).status_code == 404
+    assert web.post("/api/meeting-texts/search", headers=key, **ask).status_code == 200
+    assert web.post("/api/meeting-texts/search", **ask).status_code == 401
+    assert web.post("/api/meeting-texts/search", headers=other, **ask).status_code in (401, 403)
+    assert web.post("/api/meeting-texts/text", headers=key, json={"file": "/etc/passwd"}).status_code == 404
 
 
 async def test_the_index_is_a_file_only_the_user_can_open(app, isolated_home):
@@ -220,3 +220,12 @@ def test_two_meetings_of_one_day_stay_two(tmp_path):
         (tmp_path / name).write_text(text, encoding="utf-8")
     survey = Survey(Rules(["meetings"], [], []))
     assert survey.look([tmp_path], [], lambda p: "a") and len(survey.meetings) == 2 and not survey.look([tmp_path], [], lambda p: "a")
+
+
+def test_settings_saved_under_the_old_name_still_keep_meeting_texts_away_from_models():
+    from sentient.config.schema import SentientConfig
+
+    old = SentientConfig.model_validate({"meetings": {"enabled": True, "folder_names": ["talks*"], "points_days": 60}})
+    assert old.meeting_texts.enabled and old.meeting_texts.folder_names == ["talks*"] and old.meeting_texts.points_days == 60
+    new = SentientConfig.model_validate(old.model_dump(mode="json"))
+    assert new.meeting_texts == old.meeting_texts

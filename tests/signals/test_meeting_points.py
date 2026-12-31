@@ -6,7 +6,7 @@ from datetime import timedelta
 
 import pytest
 
-from sentient.meetings import points
+from sentient.meeting_texts import points
 from sentient.signals.prepare import prepare
 from tests.signals.test_signals import NOW, look, rows
 
@@ -30,7 +30,7 @@ def notes(app, local, tmp_path):
     folder = tmp_path / "work/garden-shop/meetings"
     folder.mkdir(parents=True)
     cfg = app.config
-    cfg.worklog.roots, cfg.meetings.enabled, cfg.meetings.points_days = [str(tmp_path / "work")], True, 60
+    cfg.worklog.roots, cfg.meeting_texts.enabled, cfg.meeting_texts.points_days = [str(tmp_path / "work")], True, 60
 
     def write(days: int, text: str = NOTES, name: str = "notes.md"):
         path = folder / f"{(NOW - timedelta(days=days)).date()}-{name}"

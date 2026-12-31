@@ -22,8 +22,8 @@ from sentient.folders.private import Rules
 from sentient.folders.scan import Ignore
 from sentient.folders.service import FolderError, FolderService, real_file
 from sentient.llm.locality import runs_here
-from sentient.meetings import points
-from sentient.meetings.files import MAX_CHARS, Meeting, Only, Survey
+from sentient.meeting_texts import points
+from sentient.meeting_texts.files import MAX_CHARS, Meeting, Only, Survey
 from sentient.store.db import Store
 from sentient.worklog.readers import Projects, _letters
 
@@ -86,8 +86,8 @@ def rules(cfg: Any) -> Rules:
     return Rules(cfg.folder_names, cfg.file_words, cfg.leave_out)
 
 
-class MeetingService(FolderService):
-    name = "meetings"
+class MeetingTextService(FolderService):
+    name = "meeting_texts"
 
     def __init__(self, app: Any):
         self.core = app
@@ -98,7 +98,7 @@ class MeetingService(FolderService):
 
     @property
     def cfg(self) -> Any:
-        return self.core.config.meetings
+        return self.core.config.meeting_texts
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> None:
@@ -111,7 +111,7 @@ class MeetingService(FolderService):
         await self.app.store.open()
         await self.app.store.db.executescript(POINTS)
         self._open = True
-        self._loops.append(asyncio.create_task(self._work(), name="meetings:worker"))
+        self._loops.append(asyncio.create_task(self._work(), name="meeting_texts:worker"))
         if self.core.enable_background:
             self.run_every(self.core.config.folders.rescan_minutes * 60, self.look, name="look", initial_delay=10)
 

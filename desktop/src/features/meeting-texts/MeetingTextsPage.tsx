@@ -5,33 +5,33 @@ import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { Badge, Button, Card, EmptyState, Input, PageHeader, Select, Skeleton, Spinner } from '@/components/ui'
 import { api, errorMessage } from '@/lib/api'
-import type { FoundMeeting, Meeting, MeetingPoint } from '@/lib/types'
+import type { FoundMeetingText, MeetingText, MeetingTextPoint } from '@/lib/types'
 import { cn, formatDay } from '@/lib/utils'
 
 const ALL = '__all'
 const FIRST = 4 // meetings of each kind shown at first
-const KINDS: Record<MeetingPoint['kind'], string> = { task: 'Task', promise: 'Promise', decision: 'Decision', change: 'Changed wish', question: 'Open question' }
+const KINDS: Record<MeetingTextPoint['kind'], string> = { task: 'Task', promise: 'Promise', decision: 'Decision', change: 'Changed wish', question: 'Open question' }
 const LONG = 280 // letters that no longer fit into the five lines shown at first
 const NEAR = 60 // letters of a passage that are looked up in the whole text
 
-export function useMeetings() {
+export function useMeetingTexts() {
   return useQuery({
-    queryKey: ['meetings'],
-    queryFn: () => api.meetings.list(),
+    queryKey: ['meeting-texts'],
+    queryFn: () => api.meetingTexts.list(),
     refetchInterval: (q) => (q.state.data?.enabled && q.state.data.ready < q.state.data.pieces ? 10_000 : false),
     staleTime: 60_000
   })
 }
 
-export function MeetingsPage() {
+export function MeetingTextsPage() {
   const [params, setParams] = useSearchParams()
   const [asked, setAsked] = useState<{ text: string; everywhere: boolean } | null>(null)
   const [text, setText] = useState('')
   const project = params.get('project') ?? ''
-  const all = useMeetings()
+  const all = useMeetingTexts()
   const found = useQuery({
-    queryKey: ['meetings', 'search', asked, project],
-    queryFn: () => api.meetings.find(asked!.text, project, asked!.everywhere),
+    queryKey: ['meeting-texts', 'search', asked, project],
+    queryFn: () => api.meetingTexts.find(asked!.text, project, asked!.everywhere),
     enabled: !!asked,
     placeholderData: keepPreviousData,
     gcTime: 0
@@ -96,7 +96,7 @@ export function MeetingsPage() {
           ) : all.isError ? (
             <EmptyState icon={<IconCalendarEvent />} title="Couldn't load your meetings" description={errorMessage(all.error)} />
           ) : !told?.enabled ? (
-            <EmptyState icon={<IconCalendarEvent />} title="Meeting texts are off" description="Turn them on in Settings, under Advanced." />
+            <EmptyState icon={<IconCalendarEvent />} title="MeetingText texts are off" description="Turn them on in Settings, under Advanced." />
           ) : asked ? (
             found.isError ? (
               <EmptyState icon={<IconSearch />} title="Couldn't search" description={errorMessage(found.error)} />
@@ -128,7 +128,7 @@ export function MeetingsPage() {
   )
 }
 
-function Kind({ spoken, meetings, dim }: { spoken: boolean; meetings: FoundMeeting[]; dim: boolean }) {
+function Kind({ spoken, meetings, dim }: { spoken: boolean; meetings: FoundMeetingText[]; dim: boolean }) {
   const [all, setAll] = useState(false)
   if (!meetings.length) return null
   return (
@@ -146,7 +146,7 @@ function Kind({ spoken, meetings, dim }: { spoken: boolean; meetings: FoundMeeti
   )
 }
 
-function Points({ points }: { points: MeetingPoint[] }) {
+function Points({ points }: { points: MeetingTextPoint[] }) {
   if (!points.length) return null
   return (
     <div className="mb-2 rounded-lg bg-hover px-3 py-2">
@@ -164,7 +164,7 @@ function Points({ points }: { points: MeetingPoint[] }) {
   )
 }
 
-function MeetingCard({ meeting, passages = [], dim }: { meeting: Meeting; passages?: FoundMeeting['passages']; dim?: boolean }) {
+function MeetingCard({ meeting, passages = [], dim }: { meeting: MeetingText; passages?: FoundMeetingText['passages']; dim?: boolean }) {
   const [near, setNear] = useState<string | null>(null) // the passage the whole text is opened at; '' for its start
   const [more, setMore] = useState(false)
   return (
@@ -222,7 +222,7 @@ function MeetingCard({ meeting, passages = [], dim }: { meeting: Meeting; passag
 }
 
 function WholeText({ file, near }: { file: string; near: string }) {
-  const whole = useQuery({ queryKey: ['meetings', 'text', file], queryFn: () => api.meetings.text(file), retry: false, gcTime: 0 })
+  const whole = useQuery({ queryKey: ['meeting-texts', 'text', file], queryFn: () => api.meetingTexts.text(file), retry: false, gcTime: 0 })
   const mark = useRef<HTMLElement>(null)
   useEffect(() => {
     mark.current?.scrollIntoView({ block: 'center' })

@@ -377,7 +377,7 @@ class FolderService(Service):
         patterns = list(self.app.config.folders.ignore) + json.loads(row.get("ignore") or "[]")
         if row.get("kind") == "obsidian":
             patterns += obsidian_excluded(root)
-        if (meetings := self.app.config.meetings).enabled:  # models read these folders, and never a meeting text
+        if (meetings := self.app.config.meeting_texts).enabled:  # models read these folders, and never a meeting text
             return Without(patterns, root, Rules(meetings.folder_names, meetings.file_words, meetings.leave_out))
         return Ignore(patterns)
 

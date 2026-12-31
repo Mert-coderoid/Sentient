@@ -377,7 +377,7 @@ class SignalService(Service):
             lanes: dict[str, Callable] = {
                 "mail": lambda: book.read_next("mail", here), "phone": lambda: book.read_next("phone", here), "claude_code": lambda: book.read_next("claude_code", here),
                 "links": book.link, "memory": book.compare, "notes": book.pick_lines, "talks": book.read_talk}
-            if self.app.config.meetings.enabled and self.app.config.meetings.points_days:
+            if self.app.config.meeting_texts.enabled and self.app.config.meeting_texts.points_days:
                 lanes["meetings"] = lambda: self._agreed(book, now)
             used = {name: await self._used(f"asked:{name}", now) for name in lanes}
             while left > 0 and lanes:

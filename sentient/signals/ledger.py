@@ -19,7 +19,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 from sentient.llm.locality import runs_here
-from sentient.meetings import points
+from sentient.meeting_texts import points
 from sentient.memory import scopes as memory_scopes
 from sentient.memory.vectors import cosine, pack, unpack
 from sentient.signals import attachments, talks

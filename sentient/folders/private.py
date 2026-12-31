@@ -1,5 +1,5 @@
 """Texts that ordinary folders leave out, because models read ordinary folders: the user's meetings (see
-``sentient.meetings``)."""
+``sentient.meeting_texts``)."""
 
 from __future__ import annotations
 

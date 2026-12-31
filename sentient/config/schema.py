@@ -1563,8 +1563,8 @@ class WorkLogConfig(BaseModel):
     )
 
 
-class MeetingsConfig(BaseModel):
-    """Texts of your meetings (owner: meetings), searched on this computer only. No model elsewhere ever reads them."""
+class MeetingTextsConfig(BaseModel):
+    """Texts of your meetings (owner: meeting_texts), searched on this computer only. No model elsewhere ever reads them."""
 
     enabled: bool = Field(
         False, description="Find the texts of your meetings in your project folders and make them searchable for you alone. "
@@ -1684,6 +1684,15 @@ class SignalsConfig(BaseModel):
 class SentientConfig(BaseModel):
     """Root configuration, persisted at ``~/.sentient/config.yaml``."""
 
+    @model_validator(mode="before")
+    @classmethod
+    def _meeting_texts_had_the_name_of_meetings(cls, data: Any) -> Any:
+        # Without this an older file would switch the meeting texts off, and ordinary folders would take them in for models.
+        old = data.get("meetings") if isinstance(data, dict) else None
+        if isinstance(old, dict) and "meeting_texts" not in data and (ours := old.keys() & MeetingTextsConfig.model_fields.keys()):
+            data = {**data, "meeting_texts": {k: old[k] for k in ours}, "meetings": {k: v for k, v in old.items() if k not in ours}}
+        return data
+
     assistant: AssistantConfig = Field(default_factory=AssistantConfig)
     models: ModelsConfig = Field(default_factory=ModelsConfig)
     gateway: GatewayConfig = Field(default_factory=GatewayConfig)
@@ -1710,6 +1719,6 @@ class SentientConfig(BaseModel):
     worklog: WorkLogConfig = Field(default_factory=WorkLogConfig)
     ntfy: NtfyConfig = Field(default_factory=NtfyConfig)
     signals: SignalsConfig = Field(default_factory=SignalsConfig)
-    meetings: MeetingsConfig = Field(default_factory=MeetingsConfig)
+    meeting_texts: MeetingTextsConfig = Field(default_factory=MeetingTextsConfig)
     handset: HandsetConfig = Field(default_factory=HandsetConfig)
     ui: UIConfig = Field(default_factory=UIConfig)

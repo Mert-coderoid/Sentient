@@ -109,11 +109,11 @@ import type {
   NotificationList,
   PrivateChat,
   PrivateMail,
-  FoundMeeting,
+  FoundMeetingText,
   Handset,
   HandsetMessage,
-  MeetingList,
-  MeetingPoint,
+  MeetingTextList,
+  MeetingTextPoint,
   OkResponse,
   PresetApplyResult,
   OllamaPullProgress,
@@ -767,10 +767,10 @@ export const api = {
   },
 
   /** Texts of the user's meetings: read on this computer, for this screen only. */
-  meetings: {
-    list: () => http.get<MeetingList>('/api/meetings'),
-    find: (query: string, project: string, everywhere: boolean) => http.post<{ results: FoundMeeting[]; within: string[] }>('/api/meetings/search', { query, project, everywhere }),
-    text: (file: string) => http.post<{ text: string; points: MeetingPoint[] }>('/api/meetings/text', { file })
+  meetingTexts: {
+    list: () => http.get<MeetingTextList>('/api/meeting-texts'),
+    find: (query: string, project: string, everywhere: boolean) => http.post<{ results: FoundMeetingText[]; within: string[] }>('/api/meeting-texts/search', { query, project, everywhere }),
+    text: (file: string) => http.post<{ text: string; points: MeetingTextPoint[] }>('/api/meeting-texts/text', { file })
   },
 
   proactivity: {
