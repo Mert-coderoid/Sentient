@@ -2264,6 +2264,19 @@ export interface Notification {
   created_at: ISODate
 }
 
+export interface PrivateChat {
+  notice: { id: string; message: string; created_at: ISODate }
+  messages: { id: number; role: 'user' | 'assistant'; text: string; at: ISODate }[]
+}
+
+export interface PrivateMail {
+  who: string
+  mine: boolean
+  at: ISODate
+  text: string
+  files: string[]
+}
+
 export interface NotificationList {
   notifications: Notification[]
   unread: number

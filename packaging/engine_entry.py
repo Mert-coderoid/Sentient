@@ -23,7 +23,7 @@ import sys
 # `sentient-engine.exe claude-code-tools <file>` for the Claude Code backend, and v3.0.0-beta.1's
 # first build turned that into `serve claude-code-tools` because it was missing here.
 _COMMANDS = {
-    "serve", "node", "doctor", "config", "version",
+    "serve", "phone", "node", "doctor", "config", "version",
     "claude-code-tools", "limits", "limits-init", "links", "closed", "calendar", "prep", "read", "sessions", "report", "backup", "restore", "selfcheck", "mcp", "bench",
 }
 

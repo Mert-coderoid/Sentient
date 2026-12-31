@@ -13,6 +13,7 @@ import imaplib
 import json
 import re
 import sqlite3
+import threading
 import time
 import tomllib
 from collections import Counter
@@ -169,6 +170,7 @@ _HEADERS = ("FROM TO CC SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES LIST-UNSU
 
 
 READ_MESSAGES = 6    # newest messages of a conversation that are read
+ONE_DAYS = 60         # how far back the conversation behind a notice is looked for
 FRESH_DAYS = 14      # a conversation that was silent for longer is not opened anew
 
 
@@ -179,6 +181,7 @@ class Mailbox:
     def __init__(self, config: str, account: str):
         self.config, self.account = config, account
         self.headers: dict[tuple[str, int, int], dict] = {}
+        self._reading = threading.Lock()  # a chat about a notice can ask while the rules look
 
     def _open(self) -> tuple[imaplib.IMAP4_SSL, str]:
         try:
@@ -193,6 +196,10 @@ class Mailbox:
     def threads(self, days: int, waiting: set[str] = frozenset()) -> tuple[list[dict], str]:
         """``(conversations, own address)`` with every mail of the last days that isn't in the bin, junk or drafts. The
         texts of old conversations are fetched only for those still ``waiting`` to be read."""
+        with self._reading:
+            return self._all_threads(days, waiting)
+
+    def _all_threads(self, days: int, waiting: set[str]) -> tuple[list[dict], str]:
         box, me = self._open()
         try:
             alive = set()
@@ -227,6 +234,26 @@ class Mailbox:
             with suppress(OSError, imaplib.IMAP4.error):
                 box.logout()
         return threads, me
+
+    def one(self, key: str, days: int = ONE_DAYS) -> tuple[dict | None, str]:
+        """``(the conversation with this key, own address)`` with the texts of its last mails."""
+        def find() -> dict | None:
+            return next((t for t in _threads(dict(self.headers)) if _mail_key(t) == key), None)
+
+        thread = find()
+        if thread is None:
+            self.threads(days)
+            thread = find()
+        box, me = self._open()
+        try:
+            for m in thread["messages"][-READ_MESSAGES:] if thread else []:
+                self._text(box, m)
+        except (OSError, imaplib.IMAP4.error, IndexError, ValueError) as exc:
+            raise Unavailable(f"The mailbox stopped answering ({type(exc).__name__}).") from None
+        finally:
+            with suppress(OSError, imaplib.IMAP4.error):
+                box.logout()
+        return thread, me
 
     def _text(self, box: imaplib.IMAP4_SSL, m: dict) -> None:
         if "body" in m:
@@ -376,6 +403,19 @@ def mail(client: Callable[[str], str], box: Mailbox, days: int, name: str, waiti
         found.events.append(Event(f"{_mail_key(thread)}:{_hash(last['message_id'])}", "mail", project, True, last["date"],
                                   f"{last['subject']}\n{last['body'].strip()[:1500]}", "told", address.lower(), last["from_me"]))
     return found
+
+
+def one_mail(box: Mailbox, key: str, name: str) -> Conversation | None:
+    """One conversation by its key, whatever its age. None when it isn't in the mailbox any more."""
+    thread, me = box.one(key)
+    if thread is None:
+        return None
+    read = [m for m in thread["messages"][-READ_MESSAGES:] if (m.get("body") or "").strip()]
+    messages = [Message(name if m["from_me"] else followups._name_of(m["from"], m["sender_email"])[1], m["from_me"], m["date"],
+                        f"{m['subject']}\n{m['body'].strip()}" if i == 0 else m["body"].strip(), _receivers(m, me, name),
+                        *((m["message_id"], m.get("place")) if _may_hold_files(m) else ()))
+                for i, m in enumerate(read)]
+    return Conversation(key, "mail", "", True, messages) if messages else None
 
 
 def _receivers(m: dict, me: str, name: str) -> str:

@@ -42,6 +42,27 @@ async def create_notification(request: Request, body: dict):
     return await get_core(request).notify("info", message, title=title, payload=payload)
 
 
+@router.get("/{notification_id}")
+async def one_notification(request: Request, notification_id: str):
+    """With ``chat``: the chat that was started about it, while that still exists."""
+    core = get_core(request)
+    note = await core.notifications.get(notification_id)
+    if note is None:
+        raise HTTPException(404, "not found")
+    chat = note["payload"].get("chat_session")
+    return note | {"chat": chat if chat and await core.store.get_session(chat) else None}
+
+
+@router.put("/{notification_id}/chat")
+async def remember_chat(request: Request, notification_id: str, body: dict):
+    core, session_id = get_core(request), str(body.get("session_id") or "")
+    note = await core.notifications.get(notification_id)
+    if note is None or not await core.store.get_session(session_id):
+        raise HTTPException(404, "not found")
+    await core.notifications.update_payload(notification_id, note["payload"] | {"chat_session": session_id})
+    return {"ok": True}
+
+
 @router.post("/{notification_id}/read")
 async def mark_read(request: Request, notification_id: str):
     svc = get_core(request).notifications

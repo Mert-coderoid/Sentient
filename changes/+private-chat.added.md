@@ -1,0 +1,1 @@
+**Talk about a private notice without its mail leaving the computer.** The model on this computer reads the conversation behind the notice and answers; the talk is kept apart from your chats, their search and your memories. Any other notice now always opens the same chat again.

@@ -181,6 +181,16 @@ CREATE TABLE IF NOT EXISTS signal_mail_files (
     PRIMARY KEY (mail, hash)
 );
 
+-- What the user and the model on this computer said about a private notice. Never read for anything else.
+CREATE TABLE IF NOT EXISTS private_talks (
+    id              INTEGER PRIMARY KEY,
+    notification_id TEXT NOT NULL,
+    role            TEXT NOT NULL,        -- user | assistant
+    text            TEXT NOT NULL,
+    at              TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_private_talks_notice ON private_talks(notification_id);
+
 CREATE TABLE IF NOT EXISTS signal_counts (
     day     TEXT NOT NULL,
     name    TEXT NOT NULL,

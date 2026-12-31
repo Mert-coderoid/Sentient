@@ -15,6 +15,7 @@ function useTitle(): string {
   const { pathname } = useLocation()
   if (pathname.startsWith('/settings')) return 'Settings'
   if (pathname.startsWith('/notifications')) return 'Notifications'
+  if (pathname.startsWith('/private/')) return 'Private chat'
   return NAV.find((n) => pathname.startsWith(n.match))?.label ?? 'Sentient'
 }
 

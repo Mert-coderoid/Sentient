@@ -8,8 +8,8 @@ import { Button, EmptyState, IconButton, Skeleton, Spinner } from '@/components/
 import { useBrowserView } from '@/features/browser/state'
 import { ChannelBadge } from '@/features/channels/meta'
 import { HelpersTray } from './HelpersTray'
-import { useNotifications } from '@/hooks/notifications'
-import { withNotice } from '@/lib/aboutNotice'
+import { useQuery } from '@tanstack/react-query'
+import { staysOnDevice, withNotice } from '@/lib/aboutNotice'
 import { AboutNoticeCard } from './AboutNoticeCard'
 import { useBootstrap, useConfig, useMessages, useRuleProposals, useSessions, useSetChatModel, useSetChatScope, useSideQuestion } from '@/hooks/core'
 import { qk } from '@/hooks/queryKeys'
@@ -65,6 +65,7 @@ function ChatView({
   const [pendingKey, setPendingKey] = useState<string | null>(initialPendingKey ?? null)
   const liveKey = sessionId ?? pendingKey
   const liveSession = useChat((s) => (liveKey ? s.live[liveKey] : undefined))
+  const { search } = useLocation()
   const resolvedId = useChat((s) => (pendingKey ? s.resolved[pendingKey.replace('pending:', '')] : undefined))
   // "Remembered: ... Undo" for memories saved from this chat (#234), also during a new chat's first reply
   useMemorySaveToasts(sessionId ?? resolvedId)
@@ -141,8 +142,11 @@ function ChatView({
 
   // A brand-new chat navigates to its session once the engine assigns an id.
   useEffect(() => {
-    if (!sessionId && resolvedId) navigate(`/chat/${resolvedId}`, { replace: true })
-  }, [sessionId, resolvedId, navigate])
+    if (sessionId || !resolvedId) return
+    const notice = new URLSearchParams(search).get('about')
+    if (notice) void api.notifications.rememberChat(notice, resolvedId).catch(() => undefined)
+    navigate(`/chat/${resolvedId}`, { replace: true })
+  }, [sessionId, resolvedId, navigate, search])
 
   const items: TimelineItem[] = useMemo(() => {
     const rows = messages.data ?? []
@@ -173,8 +177,12 @@ function ChatView({
 
   // ?about=<notice id>: a new chat about a notice, from its card or a tap on the phone
   const aboutId = new URLSearchParams(useLocation().search).get('about')
-  const notices = useNotifications()
-  const about = (!sessionId && aboutId && notices.data?.notifications.find((n) => n.id === aboutId)) || null
+  const notice = useQuery({ queryKey: ['notice', aboutId], queryFn: () => api.notifications.get(aboutId as string), enabled: !sessionId && !!aboutId, gcTime: 0 })
+  const about = (!sessionId && aboutId && notice.data) || null
+  useEffect(() => {
+    if (about && staysOnDevice(about)) navigate(`/private/${encodeURIComponent(about.id)}`, { replace: true })
+    else if (about?.chat) navigate(`/chat/${encodeURIComponent(about.chat)}`, { replace: true })
+  }, [about, navigate])
 
   const streaming = !!liveSession?.streaming
   const lastAssistantIndex = items.map((i) => i.kind).lastIndexOf('assistant')
@@ -196,6 +204,7 @@ function ChatView({
           return
         }
         useChat.getState().adopt(id, { incognito: newIncognito })
+        if (about) void api.notifications.rememberChat(about.id, id).catch(() => undefined)
         const now = new Date().toISOString()
         const row: Session = {
           id,

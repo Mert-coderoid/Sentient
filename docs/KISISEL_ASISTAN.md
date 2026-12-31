@@ -83,7 +83,17 @@ Mail metni, mail ekleri, mailden çıkan işler, tarayıcı geçmişi ve özel p
 | `sentient sessions "kelime"` | Eski Claude Code ve Codex oturumlarında arama |
 | `sentient read dosya` | Görüntü, tarama, Office dosyası ya da ses kaydındaki metin |
 | `sentient calendar` | Takvimi ekleme, denetleme, çıkarma |
+| `sentient phone` | Telefonu bağlama kodu; `--forget` bağlantıları keser |
 | `sentient closed`, `sentient links` | Kendi kapattığı ve bağladığı işler; yanlışları geri alma |
+
+## Telefondan kullanım
+
+Arayüz yalnız Tailscale ağından açılır (`tailscale serve --http=7777`); internete ve ev ağına açık değildir. Telefon bir kez, bilgisayarda çalıştırılan `sentient phone` komutunun gösterdiği 8 rakamlı kodla bağlanır. Kod 10 dakika geçerlidir ve bir kez kullanılır. Motorun kendi anahtarı ağdan kabul edilmez, bildirim adreslerinde anahtar ya da kod bulunmaz. `sentient phone --forget` bütün telefonların bağlantısını keser. Ayarlar: `gateway.phone_login`, `gateway.phone_url`.
+
+Bildirime dokununca:
+
+- **Paylaşılabilen bildirim** normal sohbette açılır. Aynı bildirim sonra hep aynı sohbete götürür.
+- **Özel bildirim** (posta, posta içeren hazırlık) özel sohbette açılır. Yerel model yazışmayı ve eklerinin metnini salt okunur açar, Türkçe cevaplar. Hiçbir ücretli model çağrılmaz; konuşma `private_talks` tablosunda 90 gün durur, sohbet geçmişine, aramaya, özetlere ve hafızaya girmez. Yalnız taslak yazar, göndermez.
 
 ## Bozulunca ne olur
 
@@ -115,6 +125,8 @@ Mail metni, mail ekleri, mailden çıkan işler, tarayıcı geçmişi ve özel p
 | Saatli kontrolün önerisi | Canlıda bir öneri üretildi, değeri %62 bulunduğu için (sınır %70) gönderilmedi; gönderilen bir öneri henüz yok |
 | Gece bakımı | Canlıda hatasız bitti (4 kayıt baktı); birleştirme ve çelişki çözme prova: uydurma kayıtlarla, yerel modelle (31.12.2026) |
 | Haftalık profil | `evolution.profile_own_words` açıkken kayıtlar kelimesi kelimesine yazılır, model çağrılmaz. Testle doğrulandı; canlıdaki ilk çalışması 06.01.2027 akşamı |
+| Tailscale üzerinden erişim ve kodla giriş | Canlı serviste telefon boyutundaki bir tarayıcıyla denendi; gerçek telefonda henüz denenmedi |
+| Özel posta sohbeti | Canlı serviste gerçek bir yazışmayla denendi: cevap Türkçe, sohbet tablosuna kayıt yok, ilk söz sayfa açıkken 1–2 saniye, soğukken 41 saniye |
 | Telefon ekranı | Uydurma verili kopyada, 393 piksel genişlikte ve dokunarak denendi: menü, sohbet, dosya ekleme, geçmiş, görev, hafıza, bildirim, ayarlar. Gerçek telefonda denenmedi |
 | Kullanıcı cevabından öğrenme | Prova, uydurma puanla 12 gün ileri: „Gereksiz“ ve „Zaten biliyorum“ denen iş yeniden söylenmedi, puansız olan 8. gün yeniden söylendi |
 | Türkçe, İngilizce ve Almanca görüntü okuma | Paketler 31.12.2026'da kuruldu, örnek görüntüler okundu (Almancada bir harf yanlış); gerçek bir ekte henüz görülmedi |
@@ -124,8 +136,9 @@ Mail metni, mail ekleri, mailden çıkan işler, tarayıcı geçmişi ve özel p
 - Yerel kanıt denetimi küçük bir modeldir. Doğru bir iddiayı eleyebilir, „gönder“ ile „gönderildi“ ayrımını her zaman yapamaz.
 - Bir cevap yarıda kesilirse sayılmaz, daha sonra yeniden sorulur.
 - Sonnet, bir kez yapılacak işi ya da başkasının isteğini „kural“ sanabilir. 31.12.2026'da 10 kaydın 2'si böyleydi; talimat düzeltildi, sonucu sonraki kontrolde görülecek.
-- Telefondaki bildirime dokununca sohbet açılması için `ntfy.open_url` gerekir; arayüz telefona açılmadığı için boş.
-- Yalnız bu bilgisayarda kalan bir bildirim (posta, takvim hazırlığı) hakkında sohbet açılınca model metni görmez, yalnız kullanıcı görür.
+- Özel sohbeti cevaplayan yerel model küçüktür: Türkçesi yer yer tutuktur, uzun yazışmanın yalnız son 6 mesajını ve yaklaşık 4.500 harfini okur. Cevap, aynı sayfadaki „Yazışmayı göster“ ile aslından denetlenir.
+- Arayüz çevirisi sözlükten gelir (`desktop/src/i18n/tr.json`); sözlükte olmayan metin İngilizce kalır.
+- HTTPS olmadığı için telefonda mikrofon ve kamera çalışmaz (bilerek ertelendi).
 - Hafıza kaydının projesi, konuşmanın yapıldığı klasörden gelir. Başka bir projenin klasöründe konuşulan konu o projenin adıyla yazılır.
 
 ### Bilerek kapalı olanlar

@@ -1,6 +1,7 @@
 """All REST routers. One module per feature package; each module is owned by that package.
 
 core, models, notifications, phone : core (composition root owner)
+private_chats               : signals package
 mcp                         : core (the MCP server's status and token endpoints, #443)
 tasks                       : tasks package
 integrations                : integrations package
@@ -37,6 +38,7 @@ from sentient.gateway.routes import (
     notifications,
     openai_api,
     phone,
+    private_chats,
     proactivity,
     reminders,
     sandbox,
@@ -56,6 +58,7 @@ ROUTERS = [
     mcp.router,
     notifications.router,
     phone.router,
+    private_chats.router,
     tasks.router,
     integrations.router,
     memory.router,

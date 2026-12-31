@@ -35,6 +35,7 @@ from sentient.signals import calendar, ledger, readers, talks
 from sentient.signals.judge import LocalModel, ModelAway, NotJudged, copies, translate
 from sentient.signals.ledger import Ledger, OutOfTurns
 from sentient.signals.prepare import Prepared, prepare, subject
+from sentient.signals.private_chat import PrivateChat
 from sentient.signals.readers import Event, Found, Mailbox, Signal
 from sentient.signals.texts import language_name, say
 from sentient.tools.builtin.time_tool import resolve_tz
@@ -121,6 +122,7 @@ class SignalService(Service):
         self._unsaid: dict[tuple[str, str], int] = {}
         self._failures: dict[str, int] = {}
         self._mailbox: Mailbox | None = None
+        self.private = PrivateChat(app)
         self._journals: dict[Path, tuple] = {}
         self._looking = asyncio.Lock()
 
@@ -228,9 +230,7 @@ class SignalService(Service):
             "git": (readers.repositories, (projects, tell, now, since("git", readers.NEW_DAYS))),
         }
         if cfg.mail_account:
-            if self._mailbox is None or (self._mailbox.config, self._mailbox.account) != (cfg.mail_config, cfg.mail_account):
-                self._mailbox = Mailbox(cfg.mail_config, cfg.mail_account)
-            jobs["mail"] = (readers.mail, (self._client(projects), self._mailbox, back("mail", self.app.config.proactivity.followups.max_age_days), me, set(waiting["mail"])))
+            jobs["mail"] = (readers.mail, (self._client(projects), self.mailbox(), back("mail", self.app.config.proactivity.followups.max_age_days), me, set(waiting["mail"])))
         if work.claude_code_dir:
             jobs["claude_code"] = (readers.coding, (projects, work.claude_code_dir, work.herdr, now, me, await self._open_keys("claude_code"), back("claude_code", 5)))
         if work.joplin_db:
@@ -305,6 +305,12 @@ class SignalService(Service):
     async def _timed(self, what: str, ms: int, now: datetime) -> None:
         await self.count(f"ms:{what}", ms, now)
         await self.count(f"runs:{what}", 1, now)
+
+    def mailbox(self) -> Mailbox:
+        cfg = self.cfg
+        if self._mailbox is None or (self._mailbox.config, self._mailbox.account) != (cfg.mail_config, cfg.mail_account):
+            self._mailbox = Mailbox(cfg.mail_config, cfg.mail_account)
+        return self._mailbox
 
     def _ollama(self) -> str:
         """The model server on this computer. An address elsewhere is refused: mail must not leave."""
