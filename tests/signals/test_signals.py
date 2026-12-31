@@ -74,6 +74,9 @@ def test_due_days(line, day):
     ("haftaya cuma", "2027-01-08"), ("bis morgen", "2026-12-31"), ("yarın gönderirim", "2026-12-31"), ("in 3 Tagen", "2027-01-02"),
     ("2 hafta içinde", "2027-01-13"), ("am Mittwoch", "2027-01-06"), ("bis 04.01.", "2027-01-04"), ("next week", "2027-01-08"),
     ("Guten Morgen", None), ("vor 3 Tagen", None), ("pazar araştırması", None),
+    # Turkish leaves the last dot out: only what follows tells a day from a version, a price or a time
+    ("05.01 saat 11:00'de görüşecek", "2027-01-05"), ("05.01'de gönderilecek", "2027-01-05"), ("Termin 05.01 10:00-11:00", "2027-01-05"),
+    ("sürüm 05.01 çıktı", None), ("Python 3.12'de çalışıyor", None), ("saat 10.01'de başlar", None), ("05.13'te", None), ("v10.01'de", None),
 ])
 def test_days_are_seen_from_the_day_they_were_written(text, day):
     assert list(named_days(text, date(2026, 12, 30))) == ([day] if day else [])  # a Wednesday
@@ -185,6 +188,17 @@ async def test_nothing_is_read_twice_and_the_day_has_a_limit(app, local):
     app.config.signals.judgements_per_day = 6
     await look(app, conversations=[talk(("Ann", "Another", 0), key="mail:x")])
     assert len(local.asked) == 6
+
+
+async def test_what_waits_at_night_leaves_questions_for_the_day(app, local):
+    app.config.proactivity.quiet_hours, app.config.signals.judgements_per_day = "22:00-08:00", 12  # two of them are kept for checks
+    talks = [talk(("Ann", f"Note {i}", i + 1), key=f"mail:{i}") for i in range(20)]
+    for _ in range(4):
+        await look(app, NOW.replace(hour=2), conversations=talks)
+    assert len(local.asked) == 5
+    for _ in range(4):
+        await look(app, conversations=[talk(("Ann", "Can you come today?", 0), key="mail:new"), *talks])
+    assert len(local.asked) == 10 and any("come today" in t for t in local.texts[5:])
 
 
 # ---------------------------------------------------------------- when something is over

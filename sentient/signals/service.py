@@ -321,7 +321,11 @@ class SignalService(Service):
         """Count one question to the local model, unless today's number is used up. ``reading`` leaves some of them for
         checking notices, or a day full of mail would silence the ones it leads to."""
         most = self.cfg.judgements_per_day
-        if await self._used("judged", now) >= (most - most // KEPT_FREE if reading else most):
+        if reading:
+            most -= most // KEPT_FREE
+            if self._now_local(now).hour < 12 and self.app.proactivity._quiet(now):
+                most //= 2  # the night works on what piled up: what comes in by day needs its turn too
+        if await self._used("judged", now) >= most:
             return False
         await self.count("judged", 1, now)
         return True
@@ -968,6 +972,7 @@ class SignalService(Service):
             "open_signals": (await store.fetchone("SELECT COUNT(*) AS n FROM signals WHERE closed_at IS NULL"))["n"],
             # only an answer says whether one was any good
             "suggestions": dict(made), "dropped": dict(dropped), "feedback": feedback, "unanswered": unanswered["n"],
+            "pressed_on_phone": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("pressed:")},
             "missed": [dict(r) for r in missed],
             "models": await asyncio.to_thread(CallLimits(limits).usage, first.isoformat()) if limits.enabled else [],
             "resources": _use(samples),

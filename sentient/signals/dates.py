@@ -17,7 +17,9 @@ _NAMES = "|".join(sorted(_MONTHS, key=len, reverse=True))
 _DATE = re.compile(
     r"(?<![\d.-])(?:(?P<y>20\d\d)-(?P<m>\d\d)-(?P<d>\d\d)"
     r"|(?P<d2>\d{1,2})\.\s?(?P<m2>\d{1,2})\.(?:\s?(?P<y2>20\d\d|\d\d)(?![\d.]))?"
-    rf"|(?P<d3>\d{{1,2}})\.?\s(?P<name>{_NAMES})\b\.?(?:\s(?P<y3>20\d\d))?)(?![\d-])",
+    rf"|(?P<d3>\d{{1,2}})\.?\s(?P<name>{_NAMES})\b\.?(?:\s(?P<y3>20\d\d))?"
+    # without its last dot a day looks like a version or a price: a case ending or a time of day has to follow
+    r"|(?<!\w)(?<!saat )(?P<d4>\d\d)\.(?P<m4>0[1-9]|1[0-2])(?=['\u2019][^\W\d]|,?\s(?:saat\s|um\s)?\d{1,2}:\d\d))(?![\d-])",
     re.IGNORECASE,
 )
 # a day alone is mostly history; one of these words next to it makes it something to be ready for
@@ -31,8 +33,8 @@ _DONE = re.compile(r"\b(done|finished|cancell?ed|erledigt|abgesagt|verschoben|bi
 
 def _day(m: re.Match, today: date) -> date | None:
     year = m["y"] or m["y2"] or m["y3"]
-    month = _MONTHS[m["name"].lower()] if m["name"] else int(m["m"] or m["m2"])
-    day = int(m["d"] or m["d2"] or m["d3"])
+    month = _MONTHS[m["name"].lower()] if m["name"] else int(m["m"] or m["m2"] or m["m4"])
+    day = int(m["d"] or m["d2"] or m["d3"] or m["d4"])
     try:
         if year:
             return date(int(year) + (2000 if len(year) == 2 else 0), month, day)

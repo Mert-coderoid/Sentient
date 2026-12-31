@@ -65,6 +65,10 @@ Kendiliğinden Haiku çağırabilen yerler: 6 saatte bir **yeni Sentient sohbeti
 
 Aylık 30 dolarlık sınır bütün çağrıları kapsar. Harcama defteri okunamazsa çağrı yapılmaz (`llm/limits.py`). Başka ücretli sağlayıcıya geçiş yoktur.
 
+Günlük 4 Sonnet hakkının tamamı planlıdır: 09.00, 14.00 ve 19.00 kontrolleri ile günde en çok bir acil kontrol. Deneme kurulumları (`environment: test` ya da `dev`) aynı toplamdan sayılır ama canlının payına dokunamaz: `daily_test_automatic_calls` ve `monthly_test_usd` ayarları 0'dır, yani deneme kurulumu ücretli çağrı yapamaz. Bir deneme gerekirse bu iki ayar bilerek açılır; toplam sınır yine değişmez.
+
+Yerel modelin günde 60 sorusunun 10'u bildirim denetimine, kalan 50'nin en az yarısı gündüze ayrılır (`signals/service.py`, `_allowed`). Böylece gece biriken eski kayıtlar gündüz gelen mailin sırasını tüketemez.
+
 ## Dışarı gitmeyenler
 
 Mail metni, mail ekleri, mailden çıkan işler, tarayıcı geçmişi ve özel projeler yerelde kalır. Oturuma yapıştırılmış mail metni de mail kayıtlarıyla karşılaştırılıp ayıklanır. Şifre, anahtar, doğrulama kodu ve banka bilgisi her çıkışta süzülür. Şifre listesi okunamazsa hiçbir şey okunmaz ve gönderilmez.
@@ -99,16 +103,17 @@ Mail metni, mail ekleri, mailden çıkan işler, tarayıcı geçmişi ve özel p
 | İşlev | Durum |
 |---|---|
 | Mail, günlük, oturum, Git, görev okuma ve iş çıkarma | Canlı |
-| Telefona bildirim ve düğmeler | Canlı; bildirim gitti, henüz bir cevap verilmedi |
+| Telefona bildirim ve düğmeler | Canlı; 31.12.2026 sabahı „Detaylar“ ve „Değerlendir“ basışları ulaştı, değerlendirmenin kendisi henüz gelmedi |
 | Mail eklerini okuma, tekrarı ve logoyu atlama | Canlı |
 | Harcama sınırı ve sınır dolunca durma | Canlı |
 | Kanıtla kapatma | Canlı, tek örnek |
-| Saatli kontrolde satır ayırma ve hafızaya yazma | Prova |
+| Saatli kontrolde satır ayırma ve hafızaya yazma | Canlı; 31.12.2026 08.00 ve 09.00: 20 satırdan 10 hafıza kaydı, 1 bekleyen iş, 9 eleme |
 | Takvim, toplantı hazırlığı | Prova, uydurma takvimle |
 | Çalışma başlangıcı bildirimi | Prova |
 | Hafıza kayıtlarını karşılaştırma, kararın uygulandığını izleme | Prova |
-| Saatli kontrolün önerisi | Prova; ilk denemede kanıt denetimi eledi, düzeltilen hâli ücretli modelle henüz denenmedi |
-| Gece bakımı, haftalık profil | Test; hafıza boş olduğu için hiç çalışmadı |
+| Saatli kontrolün önerisi | Canlıda bir öneri üretildi, değeri %62 bulunduğu için (sınır %70) gönderilmedi; gönderilen bir öneri henüz yok |
+| Gece bakımı | Canlıda hatasız bitti (4 kayıt baktı); birleştirecek ya da çözecek bir şey yoktu, o kısmı yalnız testte |
+| Haftalık profil | Test |
 | Kullanıcı cevabından öğrenme | Test |
 | Türkçe ve İngilizce görüntü okuma | Dil paketleri kurulunca denenecek |
 
@@ -116,7 +121,8 @@ Mail metni, mail ekleri, mailden çıkan işler, tarayıcı geçmişi ve özel p
 
 - Yerel kanıt denetimi küçük bir modeldir. Doğru bir iddiayı eleyebilir, „gönder“ ile „gönderildi“ ayrımını her zaman yapamaz.
 - Bir cevap yarıda kesilirse sayılmaz, daha sonra yeniden sorulur.
-- Deneme çağrıları da günlük otomatik çağrı sınırından düşer. Deneme yapılan gün bir saatli kontrol eksik kalabilir.
+- Sonnet, bir kez yapılacak işi ya da başkasının isteğini „kural“ sanabilir. 31.12.2026'da 10 kaydın 2'si böyleydi; talimat düzeltildi, sonucu sonraki kontrolde görülecek.
+- Hafıza kaydının projesi, konuşmanın yapıldığı klasörden gelir. Başka bir projenin klasöründe konuşulan konu o projenin adıyla yazılır.
 
 ### Bilerek kapalı olanlar
 

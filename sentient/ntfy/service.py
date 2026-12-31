@@ -39,7 +39,7 @@ PUT_OFF = {"day": 1, "days": 3, "week": 7}
 PAIR = {"same": True, "apart": False}
 CLOSING = {"yes": True, "notyet": False}
 ASKS_ON = ("more", "postpone", "rate")  # these lead to other buttons
-QUIET = 2  # priority of what only answers a button
+QUIET = 2  # priority of what only confirms an answer
 MAX_AGE = timedelta(hours=12)
 LOOK_EVERY_S = 60
 RETRY_S = 15
@@ -165,6 +165,8 @@ class NtfyService(Service):
         if not await self.app.store.fetchone("SELECT 1 FROM ntfy_sent WHERE notification_id = ?", (nid,)):
             return False
         about, what = await self.app.signals.about(nid)
+        if answer in ASKS_ON:  # no answer yet: shows when somebody gives up halfway
+            await self.app.signals.count(f"pressed:{answer}")
         try:
             if about == "duty" and answer in ("done", "dropped", "open", "postpone", "rate", *PUT_OFF):
                 return await self._on_duty(nid, what, answer)
@@ -191,7 +193,8 @@ class NtfyService(Service):
         signals = self.app.signals
         text = (await self.app.proactivity.details(nid)).split("\n")[0]
         if answer in ("postpone", "rate"):
-            await self._publish(self._message(nid, text, tuple(PUT_OFF) if answer == "postpone" else DUTY_RATE, QUIET))
+            # as loud as the notice itself: Android moves a quieter one out of sight before it is answered
+            await self._publish(self._message(nid, text, tuple(PUT_OFF) if answer == "postpone" else DUTY_RATE))
             return True
         day = None
         if answer in PUT_OFF:

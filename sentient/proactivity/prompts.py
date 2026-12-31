@@ -215,7 +215,8 @@ user turned down), "problem" (it keeps going wrong), "need" (the user will need 
 helps elsewhere). An order for that moment is nothing to keep, and no "todo" unless it was put off. answers is what the
 assistant had said before: its proposal, never the user's opinion. Only if the line clearly accepts or refuses it, use
 "agreed" or "declined" and copy as words the sentence of answers that says to what.
-An idea or question is no decision, and a request of somebody is no promise of the user. If you have nothing to suggest,
+An idea or question is no decision. What somebody else wants is no rule and no promise of the user, and an order to
+build, change or check something is over once it is done, so it is no rule either. If you have nothing to suggest,
 answer {"actionable": false, "notes": [...]} instead of NO_REPLY.
 """
 

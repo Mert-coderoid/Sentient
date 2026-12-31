@@ -165,7 +165,10 @@ async def test_a_duty_is_done_or_dropped_from_the_phone_and_can_be_taken_back(ap
 async def test_a_rating_leaves_the_duty_as_it_is(app):
     post = respx.post("http://127.0.0.1:2586").respond(200)
     nid = await notice(app)
+    first = json.loads(post.calls[-1].request.content)["priority"]
     assert await app.ntfy.on_reply(f"s:{nid} rate") and buttons(post) == ["useful", "useless", "known"]
+    assert json.loads(post.calls[-1].request.content)["priority"] == first  # a quieter one moves out of sight before it is answered
+    assert (await app.signals.report(1))["pressed_on_phone"] == {"rate": 1}  # asked to rate, no rating yet
     assert await app.ntfy.on_reply(f"s:{nid} useless")
     assert (await duty(app))["closed_as"] is None and await app.proactivity.preference_scores() == {"signal_waiting_on_you": -1}
     assert await app.ntfy.on_reply(f"s:{nid} done")  # the notice is gone, its duty can still be answered
