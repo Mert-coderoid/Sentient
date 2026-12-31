@@ -58,3 +58,15 @@ test('a time needs a digit, and repeat times read whole', () => {
   assert.equal(translate('Sunday at the lake with Anika'), 'Sunday at the lake with Anika')
   assert.equal(translate('Every client gets a call'), 'Every client gets a call')
 })
+
+test('the ready-made questions are sent in the language of the window', () => {
+  const words = JSON.parse(readFileSync(new URL('../src/i18n/tr.json', import.meta.url), 'utf8')) as Record<string, string>
+  for (const [file, name] of [['chat/EmptyChat.tsx', 'SUGGESTIONS'], ['tasks/TasksPage.tsx', 'STARTERS']]) {
+    const source = readFileSync(new URL(`../src/features/${file}`, import.meta.url), 'utf8')
+    const list = source.slice(source.indexOf(`const ${name}`))
+    const prompts = [...list.slice(0, list.indexOf('\n]')).matchAll(/prompt: (['"])(.*?)\1(?=,?\s)/g)].map((m) => m[2].trim())
+    assert.ok(prompts.length >= 4, file)
+    for (const p of prompts) assert.ok(words[p], `${file}: ${p}`)
+    assert.match(source, /translate\(s\.prompt\)/)
+  }
+})

@@ -34,6 +34,7 @@ import { needsAttention } from '@/features/tasks/meta'
 import { TaskComposer } from '@/features/tasks/TaskComposer'
 import { TaskToolbar } from '@/features/tasks/TaskToolbar'
 import { useTasks } from '@/hooks/tasks'
+import { translate } from '@/i18n/translate'
 import { errorMessage, isNotImplemented } from '@/lib/api'
 import type { Task } from '@/lib/types'
 import { cn } from '@/lib/utils'
@@ -259,7 +260,7 @@ function FirstTask() {
           <button
             key={s.title}
             type="button"
-            onClick={() => window.dispatchEvent(new CustomEvent('sentient:new-task', { detail: s.prompt }))}
+            onClick={() => window.dispatchEvent(new CustomEvent('sentient:new-task', { detail: translate(s.prompt) }))}
             className="group flex gap-3 rounded-xl border border-border bg-surface p-3.5 transition-colors hover:border-border-strong hover:bg-elevated"
           >
             <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent-text">

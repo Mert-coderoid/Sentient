@@ -1,6 +1,7 @@
 import { IconBrain, IconCalendarEvent, IconSunrise, IconUserHeart, type Icon } from '@tabler/icons-react'
 import { motion } from 'motion/react'
 import { Logo } from '@/components/brand/Logo'
+import { translate } from '@/i18n/translate'
 import { greeting } from '@/lib/utils'
 
 export interface Suggestion {
@@ -68,7 +69,7 @@ export function EmptyChat({ userName, onPick }: { userName?: string; onPick: (s:
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.14 + i * 0.04 }}
-            onClick={() => onPick(s)}
+            onClick={() => onPick({ ...s, prompt: translate(s.prompt) })}
             className="group flex items-start gap-3 rounded-xl border border-border bg-bg/40 p-3.5 text-left transition-colors hover:border-border-strong hover:bg-elevated"
           >
             <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-surface text-fg-muted transition-colors group-hover:text-accent-text">
