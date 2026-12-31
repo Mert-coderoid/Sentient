@@ -58,6 +58,7 @@ from sentient.agent import incognito as incognito_outputs
 from sentient.agent import undo as undo_rules
 from sentient.agent.approvals import ApprovalBroker
 from sentient.agent.chat_rules import WAIT_S, pending_asks, standing_text
+from sentient.agent.fit import fit
 from sentient.agent.prompt import build_system_prompt, frame_api_request, mark_outside
 from sentient.agent.sources import AnswerSources
 from sentient.agent.toolselect import ToolSelector, is_local_model
@@ -1413,6 +1414,10 @@ class Agent:
         else (ADR 0022). Its usage is counted under ``source``. ``private``: the turn may not use what Sentient
         knows about the user (``ToolContext.memory_allowed`` is False), so Claude Code's own account details stay
         out of the answer too (#533)."""
+        limits = self.config.models.limits
+        paid = limits.models.get(model or self.llm.model_for(role)) if limits.enabled else None
+        if paid is not None:
+            messages = fit(messages, tools, paid.max_input_tokens, limits.bytes_per_token)
         with claude_code.attended(attended), claude_code.private(private), usage_source(source):
             async for chunk in self.llm.stream(role, messages, tools, model=model):
                 yield chunk

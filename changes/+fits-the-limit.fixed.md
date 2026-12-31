@@ -1,0 +1,1 @@
+With `models.limits` on, a chat no longer stops with "this request is too long" after a few look-ups: older tool results are shortened and then the oldest turns left out, so each call stays inside `max_input_tokens`.
