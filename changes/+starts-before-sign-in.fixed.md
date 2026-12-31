@@ -1,0 +1,1 @@
+On Linux the engine can start before anyone signed in to the desktop: it never waits for a password window nobody sees, finds the keychain once it opens, and until then says that the keys are locked instead of calling them wrong.

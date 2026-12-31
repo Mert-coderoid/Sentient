@@ -49,6 +49,12 @@ class LocalOnlyRefused(ModelRefused):
     code = "local_only"
 
 
+class KeychainClosed(ModelRefused):
+    """The engine runs, but nobody is signed in to the desktop yet, so the keychain with the key is closed."""
+
+    code = "keychain_closed"
+
+
 class BudgetReached(ModelRefused):
     """This month's model budget is used up, so a paid cloud model was not called (#148)."""
 
@@ -326,6 +332,9 @@ class LiteLLMProvider:
             key = secrets.get_secret(prefix, pc.api_key_env)
             if key:
                 kwargs["api_key"] = key
+            elif pc.api_key_env and secrets.waiting():
+                raise KeychainClosed("The keys on this computer stay locked until you sign in to its desktop, so nothing was sent. "
+                                     "What needs no paid model keeps working.")
         return kwargs
 
     async def _call_kwargs(self, model: str, role: str) -> dict:

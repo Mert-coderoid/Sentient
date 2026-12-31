@@ -17,10 +17,14 @@ deliberate real test), any other word gives the service ``sentient-<word>``.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import re
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 from sentient import paths
@@ -31,6 +35,7 @@ DEFAULT_NAMESPACE = "default"
 # Windows Credential Manager holds about 1280 characters per entry.
 CHUNK = 1000
 MAX_CHUNKS = 32
+LOOK_AGAIN_S = 30.0
 
 
 def _norm(path: Path) -> str:
@@ -74,13 +79,63 @@ def describe() -> str:
     return f"keychain service '{svc}' (only this data folder's secrets)"
 
 
+_looked_again = 0.0
+
+
 def _keyring():
     try:
         import keyring
 
-        return keyring
+        _look_again(keyring)
+        return None if _shut() else keyring
     except Exception:  # pragma: no cover - keyring missing/unusable backend
         return None
+
+
+def _look_again(keyring) -> None:
+    """The keychain's program is chosen once per process. Started before the user signed in to the desktop there is none
+    yet, so look again now and then, or the keys would stay out of reach until a restart."""
+    global _looked_again
+    if type(keyring.get_keyring()).__module__ != "keyring.backends.fail" or time.monotonic() - _looked_again < LOOK_AGAIN_S:
+        return
+    _looked_again = time.monotonic()
+    keyring.core.init_backend()
+
+
+def _shut() -> bool:
+    """A locked keychain while nobody is signed in to the desktop. Reading it would open a password window that nobody
+    sees and wait for it, with the whole engine standing still."""
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        import secretstorage
+        from secretstorage.collection import Collection
+    except ImportError:
+        return False
+    try:
+        with contextlib.closing(secretstorage.dbus_init()) as bus:
+            locked = Collection(bus, "/org/freedesktop/secrets/aliases/default").is_locked()
+    except Exception:
+        return False  # no such keychain: the lookup itself says so
+    return locked and not _desktop()
+
+
+def waiting() -> bool:
+    """No key can be read now, but one may once the user signs in to the desktop."""
+    if not sys.platform.startswith("linux") or _desktop():
+        return False
+    try:
+        import keyring
+    except ImportError:
+        return False
+    return type(keyring.get_keyring()).__module__ == "keyring.backends.fail" or _shut()
+
+
+def _desktop() -> bool:
+    try:
+        return subprocess.run(["systemctl", "--user", "is-active", "--quiet", "graphical-session.target"], timeout=3).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return True  # can't tell: ask as before
 
 
 def get_secret(name: str, env_var: str | None = None) -> str | None:
