@@ -113,6 +113,7 @@ import type {
   Handset,
   HandsetMessage,
   MeetingList,
+  MeetingPoint,
   OkResponse,
   PresetApplyResult,
   OllamaPullProgress,
@@ -769,7 +770,7 @@ export const api = {
   meetings: {
     list: () => http.get<MeetingList>('/api/meetings'),
     find: (query: string, project: string, everywhere: boolean) => http.post<{ results: FoundMeeting[]; within: string[] }>('/api/meetings/search', { query, project, everywhere }),
-    text: (file: string) => http.post<{ text: string }>('/api/meetings/text', { file })
+    text: (file: string) => http.post<{ text: string; points: MeetingPoint[] }>('/api/meetings/text', { file })
   },
 
   proactivity: {

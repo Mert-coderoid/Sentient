@@ -9,9 +9,10 @@ computer. Ordinary folders leave meeting texts out while this is on (``Without``
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -21,6 +22,7 @@ from sentient.folders.private import Rules
 from sentient.folders.scan import Ignore
 from sentient.folders.service import FolderError, FolderService, real_file
 from sentient.llm.locality import runs_here
+from sentient.meetings import points
 from sentient.meetings.files import MAX_CHARS, Meeting, Only, Survey
 from sentient.store.db import Store
 from sentient.worklog.readers import Projects, _letters
@@ -28,7 +30,18 @@ from sentient.worklog.readers import Projects, _letters
 log = logging.getLogger(__name__)
 
 UNKNOWN = "-"  # the scope of a folder that belongs to no project
-RESULTS = 12
+RESULTS = 12   # notes, and as many transcripts
+PASSAGES = 2   # of one file, so that twenty passages are of ten files or more
+POINTS = """
+CREATE TABLE IF NOT EXISTS meeting_read (
+    file TEXT NOT NULL, part TEXT NOT NULL, at TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (file, part)
+);
+CREATE TABLE IF NOT EXISTS meeting_points (
+    file TEXT NOT NULL, part TEXT NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, heading TEXT NOT NULL,
+    who TEXT NOT NULL, owner TEXT NOT NULL, project TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY (file, part, n)
+);
+"""
+READ_AGAIN = 3  # unusable answers about one part, then it is left out
 
 
 class NotLocal(RuntimeError):
@@ -96,6 +109,7 @@ class MeetingService(FolderService):
         file.parent.chmod(0o700)
         file.touch(mode=0o600)
         await self.app.store.open()
+        await self.app.store.db.executescript(POINTS)
         self._open = True
         self._loops.append(asyncio.create_task(self._work(), name="meetings:worker"))
         if self.core.enable_background:
@@ -194,14 +208,24 @@ class MeetingService(FolderService):
         return out
 
     async def find(self, query: str, project: str = "", everywhere: bool = False) -> dict:
-        """The meetings that best match, best first, each with the passages that matched."""
+        """The meetings that best match, each with the passages that matched: notes first, then what was said, best first
+        in each. They are ranked apart, because short notes on a matter always beat an hour of talk about it."""
         if not self._open:
             return {"results": [], "within": []}
         if self._survey is None:
             await self.look()
         within = [project] if project else [] if everywhere else self.named(query)
-        lists = [(await self._search(query, limit=20, scope=p))[0].get("results", []) for p in within or [None]]
         known = {str(m.path): m for m in self._meetings()}
+        ids = {f"{r['path']}/{r['rel']}": r["id"] for r in await self.app.store.fetchall(
+            "SELECT f.id, f.rel, d.path FROM folder_files f JOIN folders d ON d.id = f.folder_id")}
+        results = []
+        for spoken in (False, True):
+            files = {ids[p] for p, m in known.items() if m.spoken is spoken and p in ids}
+            lists = [(await self._search(query, limit=20, scope=p, files=files, per_file=PASSAGES))[0].get("results", []) for p in within or [None]] if files else [[]]
+            results += self._best(lists, known, bool(within))
+        return {"results": results, "within": within}
+
+    def _best(self, lists: list[list[dict]], known: dict[str, Meeting], within: bool) -> list[dict]:
         out: dict[Path, dict] = {}
         # the best of each project in turn, because the scores of two searches don't compare
         for piece in (one[i] for i in range(max(map(len, lists))) for one in lists if i < len(one)):
@@ -212,7 +236,48 @@ class MeetingService(FolderService):
             item = out.setdefault(m.group, {**self._shown(one), "passages": []})
             if (passage := {"text": piece["text"], "heading": piece.get("heading")}) not in item["passages"]:
                 item["passages"].append(passage)
-        return {"results": list(out.values())[:RESULTS], "within": within}
+        return list(out.values())[:RESULTS]
+
+    # ------------------------------------------------------------------ what was agreed
+    async def unread(self, today: date) -> tuple[Meeting, str, list[points.NoteLine]] | None:
+        """The next stretch of meeting notes the local model hasn't read: the newest meeting first."""
+        if not self._open or not self.cfg.points_days or self._survey is None:
+            return None
+        first = (today - timedelta(days=self.cfg.points_days)).isoformat()
+        done = {(r["file"], r["part"]) for r in await self.app.store.fetchall("SELECT file, part FROM meeting_read WHERE tries = 0 OR tries >= ?", (READ_AGAIN,))}
+        for m in self._meetings():  # newest first
+            if m.path != m.group or m.spoken or not m.day or not first <= m.day <= today.isoformat():
+                continue
+            here = {self._part(p): p for p in points.parts(points.lines(await self.text(str(m.path)) or ""))}
+            known = [r["part"] for r in await self.app.store.fetchall("SELECT part FROM meeting_read WHERE file = ?", (str(m.path),))]
+            for gone in set(known) - here.keys():  # the notes were changed: what stood there no longer counts
+                for table in ("meeting_read", "meeting_points"):
+                    await self.app.store.execute(f"DELETE FROM {table} WHERE file = ? AND part = ?", (str(m.path), gone))
+            if new := next((k for k in here if (str(m.path), k) not in done), None):
+                return m, new, here[new]
+        return None
+
+    @staticmethod
+    def _part(lines: list[points.NoteLine]) -> str:
+        return hashlib.sha256("\n".join(f"{n.heading}|{n.text}" for n in lines).encode()).hexdigest()[:16]
+
+    async def keep_points(self, m: Meeting, part: str, found: list[points.Point] | None) -> None:
+        """``None``: the model gave no usable answer, so it is asked again another time."""
+        store = self.app.store
+        await store.execute("INSERT INTO meeting_read(file, part, at, tries) VALUES(?, ?, ?, ?) ON CONFLICT(file, part) DO UPDATE SET at = excluded.at,"
+                            " tries = CASE WHEN excluded.tries = 0 THEN 0 ELSE tries + 1 END",
+                            (str(m.path), part, datetime.now(UTC).isoformat(), int(found is None)))
+        for n, p in enumerate(found or []):
+            await store.execute("INSERT OR REPLACE INTO meeting_points(file, part, n, kind, text, heading, who, owner, project, day) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                                (str(m.path), part, n, p.kind, p.text, p.heading, p.who, p.owner, m.project, m.day))
+
+    async def agreed(self, *, file: str = "", project: str = "", since: str = "") -> list[dict]:
+        """What was picked out of one meeting, or of a project's meetings since a day. For the user's own eyes."""
+        if not self._open or not (file or project):
+            return []
+        where, value = ("file = ?", file) if file else ("project = ?", project)
+        rows = await self.app.store.fetchall(f"SELECT * FROM meeting_points WHERE {where} AND day >= ? ORDER BY day DESC, file, rowid", (value, since))
+        return [points.as_dict(r) | {"day": r["day"], "file": r["file"]} for r in rows]
 
     async def text(self, file: str) -> str | None:
         """The whole text of one meeting file, read now. None when it isn't one."""

@@ -1,0 +1,105 @@
+"""Tasks and decisions out of meeting notes: read on this computer, inside the day's questions, and nobody's duty without a name."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+
+from sentient.meetings import points
+from sentient.signals.prepare import prepare
+from tests.signals.test_signals import NOW, look, rows
+
+NOTES = """# Shop call
+
+## Decisions
+- We keep the blue label for all boxes
+
+## Next steps
+- [ ] Mia sends the price list by 2026-09-21
+- [ ] Tom orders the new shelves
+- [ ] Somebody checks the delivery address
+- [x] Mia booked the meeting room
+
+| a | b |
+"""
+
+
+@pytest.fixture
+def notes(app, local, tmp_path):
+    folder = tmp_path / "work/garden-shop/meetings"
+    folder.mkdir(parents=True)
+    cfg = app.config
+    cfg.worklog.roots, cfg.meetings.enabled, cfg.meetings.points_days = [str(tmp_path / "work")], True, 60
+
+    def write(days: int, text: str = NOTES, name: str = "notes.md"):
+        path = folder / f"{(NOW - timedelta(days=days)).date()}-{name}"
+        path.write_text(text)
+        return path
+
+    return write
+
+
+async def ready(app) -> None:
+    await app.meeting_texts.start()
+    await app.meeting_texts.look()
+
+
+def said(line: int, kind: str, who: str = "") -> dict:
+    return {"line": line, "kind": kind, "who": who}
+
+
+def test_lines_keep_their_heading_and_what_is_done_is_left_out():
+    found = points.lines(NOTES)
+    assert [(n.heading, n.text.split()[0]) for n in found] == [("Decisions", "We"), ("Next steps", "Mia"), ("Next steps", "Tom"), ("Next steps", "Somebody")]
+
+
+@pytest.mark.parametrize(("text", "heading", "who", "owner"), [
+    ("Mia sends the list", "", "Mia", "me"), ("Mia Gardener sends the list", "", "Mia Gardener", "me"), ("Tom orders it", "", "Tom", "them"),
+    ("orders the shelves", "Tom", "Tom", "them"), ("orders the shelves", "", "Tom", "unclear"), ("we send the list", "", "we", "unclear"),
+    ("I will send the list", "", "", "unclear"), ("Mia and Tom send the list", "", "Mia and Tom", "unclear"),
+])
+def test_a_duty_needs_a_name_that_stands_there(text, heading, who, owner):
+    assert points.point("task", points.NoteLine(text, heading), who, "Mia Gardener").owner == owner
+
+
+async def test_named_tasks_become_private_duties_and_the_rest_is_only_shown(app, local, notes):
+    file = notes(2)
+    await ready(app)
+    local.kinds = [said(1, "decision"), said(2, "task", "Mia"), said(3, "task", "Tom"), said(4, "task", "Somebody else")]
+    await look(app)
+    found = {r["kind"]: r for r in await rows(app)}
+    assert set(found) == {"todo", "waiting_on_them"} and all(r["private"] and r["source"] == "meeting" for r in found.values())
+    assert found["todo"]["due_at"] == "2026-09-21" and found["waiting_on_them"]["person"] == "Tom"
+    assert [p["owner"] for p in await app.meeting_texts.agreed(file=str(file))] == ["", "me", "them", "unclear"]
+    assert await app.signals.shared() == []
+    asked = len(local.asked)
+    await look(app)
+    assert "lines" not in local.asked[asked:]  # read once
+    about = await prepare(app, "garden-shop", now=NOW)
+    assert [d["text"] for d in about.decided] == ["We keep the blue label for all boxes"] and len(about.mine) == 1
+
+
+async def test_an_old_meeting_opens_no_duty_and_a_transcript_is_not_read(app, local, notes):
+    notes(30)
+    notes(1, "We will send it tomorrow I promise you that", "transcript.txt")
+    await ready(app)
+    local.kinds = [said(2, "task", "Mia")]
+    await look(app)
+    assert await rows(app) == [] and local.asked.count("lines") == 1
+    assert len(await app.meeting_texts.agreed(project="garden-shop")) == 1
+
+
+async def test_changed_notes_are_read_again_and_a_used_up_day_waits(app, local, notes):
+    app.config.signals.judgements_per_day = 0
+    file = notes(2)
+    await ready(app)
+    await look(app)
+    assert not local.asked
+    app.config.signals.judgements_per_day = 60
+    local.kinds = [said(1, "decision")]
+    await look(app)
+    file.write_text(NOTES.replace("blue", "green"))
+    await app.meeting_texts.look()
+    await look(app)
+    assert [p["text"] for p in await app.meeting_texts.agreed(file=str(file))] == ["We keep the green label for all boxes"]

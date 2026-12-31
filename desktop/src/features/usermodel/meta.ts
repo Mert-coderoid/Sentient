@@ -9,6 +9,7 @@ import {
   IconMessage,
   IconMessageChatbot,
   IconMessages,
+  IconNotes,
   IconSparkles,
   IconTransfer,
   IconTarget,
@@ -67,6 +68,7 @@ export const EVIDENCE_META: Record<string, { label: string; icon: Icon }> = {
   fact: { label: 'Something I remember', icon: IconBrain },
   summary: { label: 'From a past conversation', icon: IconMessages },
   feedback: { label: 'Your feedback', icon: IconThumbUp },
+  note: { label: 'From your project notes', icon: IconNotes },
   import: { label: 'Brought over from Hermes', icon: IconTransfer }
 }
 

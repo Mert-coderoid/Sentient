@@ -19,6 +19,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 from sentient.llm.locality import runs_here
+from sentient.meetings import points
 from sentient.memory import scopes as memory_scopes
 from sentient.memory.vectors import cosine, pack, unpack
 from sentient.signals import attachments, talks
@@ -147,7 +148,7 @@ class Ledger:
         is taken off, unless the source couldn't be read."""
         here = {c.key: c for c in conversations}
         for c in conversations:
-            if not await self.seen(c.key, c.mark):
+            if not c.busy and not await self.seen(c.key, c.mark):
                 await self._wait(c.key, c.source, c.mark, c.messages[-1].at)
         lines, files = set(), {note.path for note in notes}
         for note in notes:
@@ -190,7 +191,7 @@ class Ledger:
         """Read one waiting conversation of ``source``: the newest, which may be urgent, and the longest waiting by turns."""
         picked = await self.store.fetchone("SELECT COALESCE(SUM(n), 0) AS n FROM signal_counts WHERE name = ?", (f"read:{source}",))
         rows = await self._next(f"source = '{source}' AND item IS NULL", 500, newest=picked["n"] % 2 == 0)
-        c = next((conversations[r["key"]] for r in rows if r["key"] in conversations), None)
+        c = next((conversations[r["key"]] for r in rows if r["key"] in conversations and not conversations[r["key"]].busy), None)
         if c is None:
             return False
         try:
@@ -253,7 +254,7 @@ class Ledger:
         days: dict[str, str] = {}
         for m in c.messages:
             days |= named_days(m.text, datetime.fromisoformat(m.at).astimezone(self.zone).date())
-        summary, found = await self._ask(self.model.read, c.messages, self.today, dict(sorted(days.items())))
+        summary, found = await self._ask(self.model.read, c.messages, self.today, dict(sorted(days.items())), c.partly)
         if c.turns:
             found = [o for o in found if o.mine and not o.promise][:1]
             for duty in found:
@@ -276,6 +277,8 @@ class Ledger:
                     said = next((m for m in reversed(later) if contains(m.text, proof)), later[-1])
                     await self.close(old["key"], "reply", clean(proof, 200), shown_at=said.at)
                 # else it stays: that the model didn't list it again proves nothing
+                elif later and c.partly:  # the talk went on, maybe after an answer nobody sees here: no reason to speak up
+                    await self.store.execute("UPDATE signals SET next_check = NULL WHERE key = ? AND due_at IS NULL AND postponed_to IS NULL", (old["key"],))
         await self.note_seen(c.key, c.mark, {"summary": clean(summary, 300), "open": [
             {"owner": "me" if o.mine else "them", "task": clean(o.task, 200), "due": o.deadline} for o in found]})
         await self._count("needs_user" if any(o.mine for o in found) else "waits_for_others" if found else "needs_nobody")
@@ -338,9 +341,29 @@ class Ledger:
         else:
             kind = "promised_to_you" if duty.promise else "waiting_on_them"
         person = c.person if duty.said.mine else duty.said.who
+        fields = {"partly": True} | await self._like(key, f"{duty.task}\n{duty.quote}", duty.mine) if c.partly else None
         await self.open(key=key, kind=kind, source=c.source, project=c.project, private=c.private, text=clean(duty.task, 300),
                         quote=clean(duty.quote, 300), since=since, due=duty.deadline, person=person, address=c.address,
-                        done_when="reply" if duty.mine else "their_reply")
+                        done_when="reply" if duty.mine else "their_reply", fields=fields)
+
+    async def points(self, lines: list[points.NoteLine]) -> list[points.Point]:
+        return await self._ask(points.pick, self.model, lines, self.me)
+
+    async def from_meeting(self, key: str, p: points.Point, project: str, day: date) -> None:
+        mine = p.owner == "me"
+        await self.open(key=key, kind={"promise": "promised"}.get(p.kind, "todo") if mine else "waiting_on_them", source="meeting", project=project,
+                        private=True, text=clean(p.text, 300), quote=clean(p.text, 300), since=self._at(day), due=next(iter(named_days(p.text, day)), ""),
+                        person="" if mine else p.who, done_when="report", fields=await self._like(key, p.text, mine))
+
+    async def _like(self, key: str, words: str, mine: bool) -> dict:
+        """An open duty from elsewhere that may be the same matter. It is only named beside the new one: two sources that
+        sound alike are not made one without the user."""
+        vector = await self._vector(words)
+        rows = await self.store.fetchall(
+            "SELECT key, vector FROM signals WHERE closed_at IS NULL AND vector IS NOT NULL AND owner = ? AND key NOT LIKE ?",
+            ("me" if mine else "them", f"{':'.join(key.split(':')[:2])}%")) if vector else []
+        score, like = max(((cosine(vector, unpack(r["vector"])), r["key"]) for r in rows), default=(0.0, ""))
+        return {"like": like} if score >= SAME_DUTY else {}
 
     # ------------------------------------------------------------------ notes
     async def pick_lines(self) -> bool:
@@ -391,7 +414,7 @@ class Ledger:
     async def take(self, talk: talks.Talk) -> None:
         """Write down each new message once, then how far it was read: a stop in between only reads them again."""
         mails: set[str] = set()
-        for r in await self.store.fetchall("SELECT text FROM signal_events WHERE source = 'mail'") if talk.said else []:
+        for r in await self.store.fetchall("SELECT text FROM signal_events WHERE source IN ('mail', 'phone')") if talk.said else []:
             mails |= passages(r["text"])
         for r in await self.store.fetchall("SELECT text FROM signal_files WHERE text != ''") if talk.said else []:
             mails |= passages(r["text"])

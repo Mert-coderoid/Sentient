@@ -77,10 +77,14 @@ async def prepare(app: Any, about: str, people: Iterable[str] = (), *, now: date
             day = (f.get("ref") or {}).get("day") or str(f.get("created_at") or "")[:10]
             if f["content"].startswith(begin) and day >= (now - timedelta(days=DECIDED_DAYS)).date().isoformat():
                 out.decided.append({"text": f["content"].removeprefix(begin), "day": day})
+    if out.project and (texts := getattr(app, "meeting_texts", None)) is not None:
+        first = (now - timedelta(days=DECIDED_DAYS)).date().isoformat()
+        out.decided += [{"text": p["text"], "day": p["day"]} for p in await texts.agreed(project=out.project, since=first) if p["kind"] in ("decision", "change")]
+    if out.decided:
         out.decided.sort(key=lambda d: d["day"], reverse=True)
     if out.project:
         out.lately = [dict(r) for r in await store.fetchall(
-            "SELECT source, at, text, private FROM signal_events WHERE project = ? AND source != 'mail' AND at >= ? AND at <= ? ORDER BY at DESC LIMIT 5",
+            "SELECT source, at, text, private FROM signal_events WHERE project = ? AND source NOT IN ('mail', 'phone') AND at >= ? AND at <= ? ORDER BY at DESC LIMIT 5",
             (out.project, (now - timedelta(days=LATELY_DAYS)).isoformat(), now.isoformat()))]
     return out
 

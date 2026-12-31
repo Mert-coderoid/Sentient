@@ -37,6 +37,7 @@ SAME_CALL_LATE = timedelta(days=1)
 STILL_OPEN = timedelta(days=14)
 CLEARED = timedelta(minutes=1)     # taken away and shown again this soon is the same notification
 ANSWERED_WITHIN = timedelta(hours=1)  # a short message this soon after one about a password may be the password
+LETTER_MESSAGES = 30
 TAIL = 30                          # messenger notifications hold at most the last 25 messages
 RETRY_S = 30
 
@@ -358,6 +359,16 @@ class HandsetService(Service):
         last = {r["name"].casefold(): r["at"] for r in wrote}
         return [{**{k: r[k] for k in ("id", "at", "number", "name", "app", "seen_at", "settled_at", "settled_as")}, "late": bool(r["late"]),
                  "wrote_at": at if (at := last.get(r["name"].casefold())) and r["name"] and at > r["at"] else None} for r in rows]
+
+    async def letters(self, since: datetime) -> list[dict]:
+        """Chats with one person that have something new since then, each with its last messages. Only for the local model
+        of signals (``handset.duties``), which treats them like mail."""
+        if not self._open:
+            raise readers.Unavailable("The phone's messages can't be read right now.")
+        rows = await self.store.fetchall(
+            "SELECT c.id, c.app, c.name, c.is_group FROM phone_chats c WHERE EXISTS (SELECT 1 FROM phone_messages m WHERE m.chat = c.id AND m.at >= ?)", (_iso(since),))
+        return [{"id": r["id"], "app": r["app"], "name": r["name"], "group": bool(r["is_group"]),
+                 "messages": [] if r["is_group"] else (await self.chat(r["id"]))[-LETTER_MESSAGES:]} for r in rows]
 
     async def chat(self, chat: str) -> list[dict]:
         if not self._open:

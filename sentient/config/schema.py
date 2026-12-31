@@ -1584,6 +1584,11 @@ class MeetingsConfig(BaseModel):
     leave_out: list[str] = Field(
         default_factory=lambda: ["mail", "mails", "changes"], description="Folders and files with these names never count.",
     )
+    points_days: int = Field(
+        0, ge=0, le=3650, description="Let the local model of signals pick tasks, promises, decisions and changed wishes out of the "
+        "notes of meetings of the last so many days. 0: never. Transcripts are not read. It shares the day's number of local questions, "
+        "and what it finds stays on this computer.",
+    )
 
 
 class HandsetConfig(BaseModel):
@@ -1603,6 +1608,11 @@ class HandsetConfig(BaseModel):
         "for example com.google.android.dialer.",
     )
     keep_days: int = Field(90, ge=1, le=3650, description="Forget messages and calls after so many days.")
+    duties: bool = Field(
+        False, description="Let the local model of signals look for open requests and promises in chats with one person (never in "
+        "groups). What it finds stays private like mail: no model outside this computer sees it. It shares the day's number of local "
+        "questions. Your own answers can't be seen here, so nothing is taken for certain.",
+    )
 
 
 class SignalsConfig(BaseModel):

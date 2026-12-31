@@ -2264,6 +2264,15 @@ export interface Notification {
   created_at: ISODate
 }
 
+/** What the model on this computer picked out of a meeting's notes. */
+export interface MeetingPoint {
+  kind: 'task' | 'promise' | 'decision' | 'change' | 'question'
+  text: string
+  heading: string
+  who: string
+  owner: 'me' | 'them' | 'unclear' | ''
+}
+
 export interface Meeting {
   file: string
   name: string

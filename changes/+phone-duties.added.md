@@ -1,0 +1,1 @@
+Chats with one person on your phone can be read by the model on your computer for open requests and promises (`handset.duties`, off by default). Groups are left out, nothing found is ever shown to another model, and because your own answers can't be seen there, notices say so and fade by themselves.

@@ -1,0 +1,1 @@
+The model on your computer can pick tasks, promises, decisions and changed wishes out of meeting notes (`meetings.points_days`, off by default). A task without a name is nobody's duty, and transcripts are not read.

@@ -635,10 +635,10 @@ class FolderService(Service):
 
     async def _search(
         self, query: str, *, limit: int | None = None, folder: str = "", window: bool = True,
-        scope: str | None = None, everywhere: bool = False,
+        scope: str | None = None, everywhere: bool = False, files: set[int] | None = None, per_file: int | None = None,
     ) -> tuple[dict, bool]:
         """``(search result, whether search by meaning ran)``. Without ``window`` every piece close enough in meaning
-        counts, not only those near the best one, and carries its similarity."""
+        counts, not only those near the best one, and carries its similarity. ``files``: only these compete."""
         query = str(query or "").strip()
         limit = max(1, min(int(limit or self.app.config.folders.results), 20))
         every = await self._rows()
@@ -674,6 +674,10 @@ class FolderService(Service):
                 within = (" AND rowid IN (SELECT id FROM folder_chunks WHERE folder_id IN"
                           f" ({','.join('?' * len(only))}))")
                 params += sorted(only)
+            if files is not None:
+                within += (" AND rowid IN (SELECT id FROM folder_chunks WHERE file_id IN"
+                           f" ({','.join('?' * len(files))}))")
+                params += sorted(files)
             try:
                 fts = await self.app.store.fetchall(
                     "SELECT rowid, bm25(folder_fts, 4.0, 2.0, 1.0) AS b FROM folder_fts WHERE folder_fts MATCH ?"
@@ -692,7 +696,7 @@ class FolderService(Service):
         if await self._vec_ready():
             try:
                 qv = (await self.app.llm.embed([query]))[0]
-                hits = await self._nearest(qv, only)
+                hits = await self._nearest(qv, only, files)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -721,15 +725,15 @@ class FolderService(Service):
             )
         }
         out: list[dict] = []
-        per_file: dict[tuple[str, str], int] = {}
+        taken: dict[tuple[str, str], int] = {}
         for cid in ranked:
             c = info.get(cid)
             if c is None or c["folder_id"] not in allowed:
                 continue
             key = (c["folder_id"], c["rel"])
-            if per_file.get(key, 0) >= self.app.config.folders.results_per_file:
+            if taken.get(key, 0) >= (per_file or self.app.config.folders.results_per_file):
                 continue
-            per_file[key] = per_file.get(key, 0) + 1
+            taken[key] = taken.get(key, 0) + 1
             item = self._result(allowed[c["folder_id"]], c, similarity.get(cid))
             if everywhere and scope is not None and not in_scope(allowed[c["folder_id"]], scope):
                 item["kept_for"] = memory_scopes.label(folder_scope(allowed[c["folder_id"]].get("scope")))
@@ -745,29 +749,29 @@ class FolderService(Service):
         result["results"] = out
         return result, by_meaning
 
-    async def _nearest(self, qv: list[float], only: set[str] | None) -> list[tuple[int, float]]:
-        """The ``CANDIDATES`` pieces closest in meaning, of the folders in ``only`` (None: every folder). The vector
-        index can't filter by folder, so it asks for more neighbours until enough of them are in those folders, or
+    async def _nearest(self, qv: list[float], only: set[str] | None, files: set[int] | None = None) -> list[tuple[int, float]]:
+        """The ``CANDIDATES`` pieces closest in meaning, of the folders in ``only`` (None: every folder) and of ``files``.
+        The vector index can't filter by folder, so it asks for more neighbours until enough of them are in those folders, or
         there are no more (at most ``MAX_NEIGHBOURS``)."""
-        if only is None:
+        if only is None and files is None:
             return await self.vec.knn(qv, CANDIDATES)
         k = CANDIDATES * 4
         while True:
             hits = await self.vec.knn(qv, k)
-            keep = await self._in_folders([cid for cid, _ in hits], only)
+            keep = await self._among([cid for cid, _ in hits], only, files)
             mine = [h for h in hits if h[0] in keep]
             if len(mine) >= CANDIDATES or len(hits) < k or k >= MAX_NEIGHBOURS:
                 return mine[:CANDIDATES]
             k = min(k * 4, MAX_NEIGHBOURS)
 
-    async def _in_folders(self, chunk_ids: list[int], folder_ids: set[str]) -> set[int]:
-        """The pieces of ``chunk_ids`` that belong to one of ``folder_ids``."""
-        if not chunk_ids or not folder_ids:
-            return set()
-        rows = await self.app.store.fetchall(
-            f"SELECT id FROM folder_chunks WHERE id IN ({','.join('?' * len(chunk_ids))})"
-            f" AND folder_id IN ({','.join('?' * len(folder_ids))})", [*chunk_ids, *folder_ids],
-        )
+    async def _among(self, chunk_ids: list[int], folder_ids: set[str] | None, files: set[int] | None) -> set[int]:
+        """The pieces of ``chunk_ids`` that belong to one of ``folder_ids`` and one of ``files`` (None: any)."""
+        sql, params = f"SELECT id FROM folder_chunks WHERE id IN ({','.join('?' * len(chunk_ids))})", [*chunk_ids]
+        for column, wanted in (("folder_id", folder_ids), ("file_id", files)):
+            if wanted is not None:
+                sql += f" AND {column} IN ({','.join('?' * len(wanted))})"
+                params += wanted
+        rows = await self.app.store.fetchall(sql, params) if chunk_ids else []
         return {int(r[0]) for r in rows}
 
     async def prompt_pieces(self, query: str, scope: str | None = None) -> list[dict]:

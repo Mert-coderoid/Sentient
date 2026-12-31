@@ -66,6 +66,8 @@ class Conversation:
     person: str = ""
     address: str = ""
     turns: bool = False  # the other side is a program that only speaks when answered: a new message means it was
+    partly: bool = False  # the user's own answers can't be seen here, so that something is open is never certain
+    busy: bool = False  # somebody is still writing: it is read once it is quiet
 
     @property
     def mark(self) -> str:
@@ -684,3 +686,30 @@ def pages(histories: list[str], since: datetime) -> list[str]:
                 if parts.scheme in ("http", "https") and title and not _NO_SITE.search(host) and not _NO_TITLE.search(title):
                     out[clean(title, 140)] = max(at, out.get(title, 0))
     return sorted(out, key=lambda t: out[t], reverse=True)
+
+
+# ---------------------------------------------------------------- phone
+PHONE_DAYS = 14
+PHONE_QUIET = timedelta(minutes=20)
+_OWN = {"you", "siz", "sen", "ben", "du", "ich", "me"}  # how a phone names the user in a notification
+
+
+def phone(chats: list[dict], me: str, now: datetime) -> Found:
+    """Chats with one person, as far as the phone announced them."""
+    found, cover = Found(), Cover("conversations", days=PHONE_DAYS)
+    found.coverage["phone"] = cover
+    for chat in chats:
+        if chat["group"]:
+            cover.filtered["group"] += 1
+            continue
+        key, first = f"phone:{_hash(chat['id'])}", (now - timedelta(days=PHONE_DAYS)).isoformat()
+        messages = [Message(me if (mine := m["who"].casefold() in _OWN | {me.casefold()}) else m["who"], mine, m["at"], m["text"])
+                    for m in chat["messages"] if m["at"] >= first]
+        if not messages:
+            continue
+        cover.keys.add(key)
+        found.conversations.append(Conversation(
+            key, "phone", "", True, messages, chat["name"], key, partly=True, busy=now - datetime.fromisoformat(messages[-1].at) < PHONE_QUIET))
+        found.events += [Event(f"{key}:{m['id']}", "phone", "", True, m["at"], m["text"], address=key, mine=False)
+                         for m, said in zip([m for m in chat["messages"] if m["at"] >= first], messages, strict=True) if not said.mine]
+    return found

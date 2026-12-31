@@ -5,10 +5,12 @@ import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { Badge, Button, Card, EmptyState, Input, PageHeader, Select, Skeleton, Spinner } from '@/components/ui'
 import { api, errorMessage } from '@/lib/api'
-import type { FoundMeeting, Meeting } from '@/lib/types'
+import type { FoundMeeting, Meeting, MeetingPoint } from '@/lib/types'
 import { cn, formatDay } from '@/lib/utils'
 
 const ALL = '__all'
+const FIRST = 4 // meetings of each kind shown at first
+const KINDS: Record<MeetingPoint['kind'], string> = { task: 'Task', promise: 'Promise', decision: 'Decision', change: 'Changed wish', question: 'Open question' }
 const LONG = 280 // letters that no longer fit into the five lines shown at first
 const NEAR = 60 // letters of a passage that are looked up in the whole text
 
@@ -109,7 +111,9 @@ export function MeetingsPage() {
                   </p>
                 )}
                 {found.data?.results.length ? (
-                  found.data.results.map((m) => <MeetingCard key={m.file} meeting={m} passages={m.passages} dim={found.isFetching} />)
+                  [false, true].map((spoken) => (
+                    <Kind key={`${spoken} ${asked.text}`} spoken={spoken} meetings={found.data.results.filter((m) => m.spoken === spoken)} dim={found.isFetching} />
+                  ))
                 ) : (
                   <EmptyState icon={<IconSearch />} title="Nothing found" description="Try other words, or search all projects." />
                 )}
@@ -120,6 +124,42 @@ export function MeetingsPage() {
           )}
         </div>
       </div>
+    </div>
+  )
+}
+
+function Kind({ spoken, meetings, dim }: { spoken: boolean; meetings: FoundMeeting[]; dim: boolean }) {
+  const [all, setAll] = useState(false)
+  if (!meetings.length) return null
+  return (
+    <section className="space-y-3 pb-3">
+      <h2 className="text-sm font-semibold text-fg-muted">{spoken ? 'What was said' : 'Notes'}</h2>
+      {(all ? meetings : meetings.slice(0, FIRST)).map((m) => (
+        <MeetingCard key={m.file} meeting={m} passages={m.passages} dim={dim} />
+      ))}
+      {!all && meetings.length > FIRST && (
+        <Button variant="ghost" size="sm" onClick={() => setAll(true)}>
+          Show all {meetings.length}
+        </Button>
+      )}
+    </section>
+  )
+}
+
+function Points({ points }: { points: MeetingPoint[] }) {
+  if (!points.length) return null
+  return (
+    <div className="mb-2 rounded-lg bg-hover px-3 py-2">
+      <p className="text-xs font-medium text-fg-muted">Agreed here, as the model on your computer read it</p>
+      <ul className="mt-1 space-y-1.5 text-sm text-fg">
+        {points.map((p) => (
+          <li key={`${p.kind} ${p.text}`}>
+            <Badge tone="neutral">{KINDS[p.kind]}</Badge>{' '}
+            {(p.owner === 'me' || p.owner === 'unclear') && <span className="text-xs text-fg-subtle">{p.owner === 'me' ? 'Yours' : 'Nobody is named'}</span>}{' '}
+            <span translate="no">{p.text}</span>
+          </li>
+        ))}
+      </ul>
     </div>
   )
 }
@@ -193,14 +233,17 @@ function WholeText({ file, near }: { file: string; near: string }) {
   const start = near ? text.indexOf(near.slice(0, NEAR).split('\n')[0]) : -1
   const end = start < 0 ? 0 : start + (text.startsWith(near, start) ? near.length : near.slice(0, NEAR).split('\n')[0].length)
   return (
-    <div translate="no" className="selectable mb-2 max-h-[60vh] overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-border px-3 py-2 text-sm text-fg">
-      {start < 0 ? text : text.slice(0, start)}
-      {start >= 0 && (
-        <mark ref={mark} translate="no" className="rounded bg-accent/20 text-fg">
-          {text.slice(start, end)}
-        </mark>
-      )}
-      {start >= 0 && text.slice(end)}
-    </div>
+    <>
+      <Points points={whole.data?.points ?? []} />
+      <div translate="no" className="selectable mb-2 max-h-[60vh] overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-border px-3 py-2 text-sm text-fg">
+        {start < 0 ? text : text.slice(0, start)}
+        {start >= 0 && (
+          <mark ref={mark} translate="no" className="rounded bg-accent/20 text-fg">
+            {text.slice(start, end)}
+          </mark>
+        )}
+        {start >= 0 && text.slice(end)}
+      </div>
+    </>
   )
 }

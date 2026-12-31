@@ -55,9 +55,10 @@ KEEP_DAYS = 90
 PREPARED_PER_DAY, PREPARED_LINES = 4, 3
 WORK_AGAIN_DAYS = 3         # the same project's open matters are told together at most this often
 EXPECTED = ("waiting_on_you", "promised", "due_task", "review", "assigned")  # somebody counts on it
+MEETING_DAYS = 14           # what an older meeting left open is no news
 SORT_ALONE = 6              # lines that wait: half of what one check-in is shown
 JUDGED_PER_LOOK = 4         # 5 to 90 s each without a graphics card; what was begun is finished
-SHARES = {"mail": 2, "claude_code": 1, "links": 1, "memory": 1, "notes": 1, "talks": 1}  # of the day's questions, while all have work
+SHARES = {"mail": 2, "phone": 2, "meetings": 1, "claude_code": 1, "links": 1, "memory": 1, "notes": 1, "talks": 1}  # of the day's questions, while all have work
 EVENT_DAYS = 30
 IN_TIME = "due_at >= substr(first_seen, 1, 10)"  # what was learned after its day could not be told in time
 FILE_DAYS = 180             # a conversation this old isn't read any more
@@ -264,6 +265,12 @@ class SignalService(Service):
                 continue
             found.add(result[0])
             await self._timed(source, result[1], now)
+        if self.app.config.handset.duties and cfg.judge_model:
+            try:
+                found.add(readers.phone(await self.app.handset.letters(now - timedelta(days=readers.PHONE_DAYS)), me, now))
+            except Exception as exc:
+                failed["phone"] = str(exc) if isinstance(exc, Unavailable) else type(exc).__name__
+                await self.count("unread:phone", 1, now)
         if cfg.browser_histories:
             found.signals += await self._pages(projects, tell, now)
         return found, failed
@@ -368,8 +375,10 @@ class SignalService(Service):
             await book.link(asking=False)
             here = {c.key: c for c in found.conversations}
             lanes: dict[str, Callable] = {
-                "mail": lambda: book.read_next("mail", here), "claude_code": lambda: book.read_next("claude_code", here),
+                "mail": lambda: book.read_next("mail", here), "phone": lambda: book.read_next("phone", here), "claude_code": lambda: book.read_next("claude_code", here),
                 "links": book.link, "memory": book.compare, "notes": book.pick_lines, "talks": book.read_talk}
+            if self.app.config.meetings.enabled and self.app.config.meetings.points_days:
+                lanes["meetings"] = lambda: self._agreed(book, now)
             used = {name: await self._used(f"asked:{name}", now) for name in lanes}
             while left > 0 and lanes:
                 lane = min(lanes, key=lambda name: used[name] / SHARES[name])
@@ -392,6 +401,29 @@ class SignalService(Service):
                     del lanes[lane]  # the same question at once gets the same answer
         if left < JUDGED_PER_LOOK:
             await self.count("ms:local_model", round(1000 * (time.monotonic() - start)), now)
+
+    async def _agreed(self, book: Ledger, now: datetime) -> bool:
+        """Read one stretch of meeting notes. Tasks of a recent meeting that name somebody become private duties; the rest
+        is only shown with its meeting."""
+        texts, today = self.app.meeting_texts, self._now_local(now).date()
+        if (new := await texts.unread(today)) is None:
+            return False
+        meeting, part, lines = new
+        try:
+            found = await book.points(lines)
+        except (OutOfTurns, ModelAway):
+            raise
+        except NotJudged:
+            await texts.keep_points(meeting, part, None)
+            raise
+        await texts.keep_points(meeting, part, found)
+        await self.count("read:meetings", 1, now)
+        day = date.fromisoformat(meeting.day)
+        if (today - day).days <= MEETING_DAYS:
+            for n, p in enumerate(found):
+                if p.owner in ("me", "them"):
+                    await book.from_meeting(f"meeting:{part}:{n}", p, meeting.project, day)
+        return True
 
     async def _used(self, name: str, now: datetime) -> int:
         row = await self.app.store.fetchone("SELECT n FROM signal_counts WHERE day = ? AND name = ?", (self._now_local(now).date().isoformat(), name))
@@ -519,7 +551,7 @@ class SignalService(Service):
         """What each side waits for, a line each in the user's language. Raises :class:`NotJudged` when that can't be said."""
         language, mine = self.app.config.assistant.language, about.mine[:PREPARED_LINES]
         duties, out = mine + about.theirs[:PREPARED_LINES], []
-        said = await self._in_words([subject(d) for d in duties], "\n".join(d["quote"] for d in duties if d["private"]), now) if duties else []
+        said = await self._in_words([subject(d) for d in duties], "\n".join(d["quote"] for d in duties if d["private"] and d["done_when"] != "report"), now) if duties else []
         for kind, all_of, lines in (("mine", about.mine, said[:len(mine)]), ("theirs", about.theirs, said[len(mine):])):
             if lines:
                 more = [say(language, "prepare_more", count=len(all_of) - len(lines))] if len(all_of) > len(lines) else []
@@ -593,6 +625,9 @@ class SignalService(Service):
                             f" AND missed IS NULL AND closed_at IS NULL AND owner = 'me' AND {IN_TIME}", (today,))
         # a page the user read yesterday is no news; everything else waits for proof
         await store.execute("DELETE FROM signals WHERE kind = 'seen_before' AND last_seen < ? AND told_at IS NULL", (_iso(now - timedelta(days=1)),))
+        # what a chat with one side only left open is a guess: it ends by itself
+        await store.execute("UPDATE signals SET closed_at = ?, closed_as = 'faded', proof = 'Nothing more was heard of it' WHERE closed_at IS NULL"
+                            " AND json_extract(fields, '$.partly') AND due_at IS NULL AND postponed_to IS NULL AND since < ?", (_iso(now), _iso(now - timedelta(days=readers.PHONE_DAYS))))
         await store.execute("DELETE FROM signals WHERE closed_at < ? OR (done_when = 'source' AND last_seen < ?)", (old_day, old_day))
         for table in ("signal_evidence", "signal_closings"):
             await store.execute(f"DELETE FROM {table} WHERE key NOT IN (SELECT key FROM signals)")
@@ -683,16 +718,16 @@ class SignalService(Service):
             return None
         key, source = pair["item"], pair["source"] or pair["duty_source"]
         language, day = self.app.config.assistant.language, self._now_local(datetime.fromisoformat(pair["at"])).date()
-        letter = source == "mail" or not pair["line"]
+        letter = source in ("mail", "phone") or not pair["line"]
         try:
             # a mail is named by its day and person only: its words are somebody else's
-            task, *line = await self._in_words([pair["duty"]] if letter else [pair["duty"], clean(pair["line"], 200)], pair["quote"] if pair["duty_private"] else "", now)
+            task, *line = await self._in_words([pair["duty"]] if letter else [pair["duty"], clean(pair["line"], 200)], pair["quote"] if pair["duty_private"] and pair["duty_source"] != "meeting" else "", now)
         except (NotJudged, Unavailable) as exc:
             log.warning("a question to the user could not be put into words: %s", exc)
             self._unsaid[key, ""] = self._unsaid.get((key, ""), 0) + 1
             return None
         same_person = pair["address"] is None or pair["address"] == pair["theirs"]
-        event = say(language, "a_letter", person=pair["person"] if pair["person"] and same_person else pair["address"] or "?", day=day) if letter else say(
+        event = say(language, "a_message" if source == "phone" else "a_letter", person=pair["person"] if pair["person"] and same_person else pair["address"] or "?", day=day) if letter else say(
             language, "a_record", source=source, day=day, line=line[0].rstrip(" ."))
         text = say(language, "closed_by_link" if pair["closed"] else "linked" if pair["linked"] else "not_linked", task=task.rstrip(" ."), event=event)
         await pro.tell(key=key, kind="closing_check" if pair["closed"] else "link_check", text=text, value=cfg.min_value, now=now,
@@ -730,11 +765,15 @@ class SignalService(Service):
             text = ""  # the user's own words: the rule's sentence is fine as it is
         if text:
             [said] = await self._in_words([text], "" if own_note else r["quote"], now)
-            notice = say(language, f"{'note' if own_note else 'tell'}_{r['kind']}", task=said.rstrip(" ."), **about)
+            how = "note" if own_note else "chat" if fields.get("partly") and r["kind"] in ("waiting_on_you", "promised_to_you") else "tell"
+            notice = say(language, f"{how}_{r['kind']}", task=said.rstrip(" ."), **about)
             if r["due_at"]:
                 notice += " " + say(language, "deadline", day=date.fromisoformat(r["due_at"]))
         else:
             notice = r["text"].split("\n")[0]
+        if fields.get("like") and (like := await self.app.store.fetchone(
+                "SELECT source, since, first_seen FROM signals WHERE key = ? AND closed_at IS NULL", (fields["like"],))):
+            notice += " " + say(language, "may_be_same", source=like["source"], day=self._now_local(datetime.fromisoformat(like["since"] or like["first_seen"])).date())
         step = await self.app.store.fetchone(
             f"SELECT stage, source FROM signal_evidence WHERE key = ? AND stage != 'none' AND {COUNTS} ORDER BY at DESC LIMIT 1", (r["key"],))
         if step:

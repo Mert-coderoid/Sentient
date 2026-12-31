@@ -247,10 +247,12 @@ def test_nothing_else_in_the_code_asks_for_the_phone():
     asks = {p.relative_to(root).as_posix() for p in root.rglob("*.py")
             if re.search(r"(?<!sentient)\.handset\b|\bphone\.db\b|import HandsetService", p.read_text(encoding="utf-8"))}
     # gateway/trusted.py only wants the name of the paired phone, to send it a sign-in code
-    assert asks == {"app.py", "gateway/routes/handset.py", "gateway/trusted.py", "handset/service.py", "worklog/service.py"}
+    assert asks == {"app.py", "gateway/routes/handset.py", "gateway/trusted.py", "handset/service.py", "signals/service.py", "worklog/service.py"}
     assert ".handset.device" in (door := (root / "gateway/trusted.py").read_text(encoding="utf-8")) and door.count(".handset") == 1
     # worklog/service.py only asks whether it is on, to tell a chat that something is kept from it
     assert "config.handset.enabled" in (work := (root / "worklog/service.py").read_text(encoding="utf-8")) and work.count(".handset") == 1
+    # signals/service.py hands chats to the model on this computer, as something private, and only when asked to
+    assert ".handset.letters" in (duty := (root / "signals/service.py").read_text(encoding="utf-8")) and duty.count(".handset") == 2
     own = "".join(p.read_text(encoding="utf-8") for p in (root / "handset").glob("*.py"))
     assert not re.search(r"\bllm\b|\bhttpx\b|registry", own)
 

@@ -81,11 +81,22 @@ async def test_it_finds_the_texts_and_drops_what_is_there_twice(app):
 
 async def test_a_question_finds_the_meeting_with_its_day_and_file(app, projects):
     found = await app.meeting_texts.find("who calls the carrier about the ramp")
-    first = found["results"][0]
+    first = next(r for r in found["results"] if r["spoken"])
     assert (first["name"], first["day"]) == ("2026-11-13 10-00-00.txt", "2026-11-13")
     assert Path(first["file"]).is_relative_to(projects) and "ramp" in first["passages"][0]["text"]
     assert names(found).count("2026-11-13 10-00-00.txt") == 1 and "meeting.txt" not in names(found)
     assert (await app.meeting_texts.text(first["file"])).startswith("Eva said")
+
+
+async def test_notes_and_what_was_said_do_not_push_each_other_out(app, projects):
+    for n in range(14):
+        (projects / f"acme-shop/docs/meetings/2026-10-{n + 1:02}-summary.md").write_text(f"# Carrier and ramp {n}\n\nWho calls the carrier about the ramp.")
+    await app.meeting_texts.look()
+    await app.meeting_texts.idle()
+    found = (await app.meeting_texts.find("who calls the carrier about the ramp"))["results"]
+    spoken = [r["name"] for r in found if r["spoken"]]
+    assert spoken[0] == "2026-11-13 10-00-00.txt" and [r["spoken"] for r in found] == sorted(r["spoken"] for r in found)
+    assert sum(not r["spoken"] for r in found) >= 10
 
 
 async def test_a_project_in_the_question_narrows_it_and_a_shared_recording_counts_for_both(app):
@@ -164,7 +175,11 @@ def test_nothing_else_in_the_code_asks_for_meetings():
     asks = {p.relative_to(root).as_posix() for p in root.rglob("*.py")
             if re.search(r"\bmeeting_texts\b|\bmeetings\.db\b|import MeetingService", p.read_text(encoding="utf-8"))}
     # sandbox/fence.py only wants their paths, to hide them from commands
-    assert asks == {"app.py", "gateway/routes/meetings.py", "meetings/service.py", "sandbox/fence.py"}
+    assert asks == {"app.py", "gateway/routes/meetings.py", "meetings/service.py", "sandbox/fence.py", "signals/prepare.py", "signals/service.py"}
+    # signals has the model on this computer read notes; prepare() is for the user's own notice and command, and for the
+    # private chat, which only that model answers
+    asking = {p.relative_to(root).as_posix() for p in root.rglob("*.py") if re.search(r"signals\.prepare import .*\bprepare\b", p.read_text(encoding="utf-8"))}
+    assert asking == {"cli.py", "signals/private_chat.py", "signals/service.py"}
     assert "await texts.files()" in (own := (root / "sandbox/fence.py").read_text(encoding="utf-8")) and own.count("texts.") == 2
 
 

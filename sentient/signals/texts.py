@@ -15,6 +15,9 @@ _EN = {
     "assigned": "Assigned to you in {project}: {line}",
     "seen_before": "About the page you are reading: you have a note on it in {project} ({day}): {line}",
     "tell_waiting_on_you": "{person} is waiting for you: {task}.",
+    "chat_waiting_on_you": "{person} asked you this on the phone: {task}. If you answered already, I can't see it.",
+    "chat_promised_to_you": "{person} promised you this on the phone: {task}. I can't see whether it came.",
+    "may_be_same": "It may be the same matter as an open one ({source}, {day}).",
     "tell_promised": "You promised {person} this and I see no sign that it is done: {task}.",
     "tell_waiting_on_them": "{person} hasn't answered you for {days} days. Send a reminder if you still need it: {task}.",
     "tell_promised_to_you": "{person} promised you this and it hasn't come yet: {task}. You may want to ask.",
@@ -33,6 +36,7 @@ _EN = {
     "step": "On record so far: {stage} ({source}). Nothing shows that it is finished.",
     "why": "Said on {day}. Source: {source}. A model on this computer read it; nothing left the computer.",
     "a_letter": "the mail between you and {person} of {day}",
+    "a_message": "the message from {person} of {day}",
     "a_record": "{source}, {day}: {line}",
     "linked": "I took these two for one matter: \"{task}\" and {event}. Is that right?",
     "not_linked": "I took these two for different matters: \"{task}\" and {event}. Do they belong together?",
@@ -86,6 +90,9 @@ _TR = {
     "assigned": "{project} deposunda sana atanmış: {line}",
     "seen_before": "Şu an okuduğun sayfanın konusunda {project} projesinde notun var ({day}): {line}",
     "tell_waiting_on_you": "{person} senden bunu bekliyor: {task}.",
+    "chat_waiting_on_you": "{person} telefonda senden bunu istedi: {task}. Cevap verdiysen ben göremiyorum.",
+    "chat_promised_to_you": "{person} telefonda sana bunun için söz verdi: {task}. Gelip gelmediğini göremiyorum.",
+    "may_be_same": "Açık duran başka bir işle aynı olabilir ({source}, {day}).",
     "tell_promised": "{person} ile yazışmanda bunun için söz verdin, yapıldığına dair bir kayıt görmüyorum: {task}.",
     "tell_waiting_on_them": "{person} {days} gündür sana cevap vermedi. Hâlâ gerekiyorsa hatırlat. Beklediğin şey: {task}.",
     "tell_promised_to_you": "{person} sana bunun için söz verdi ama henüz gelmedi: {task}. Sormak isteyebilirsin.",
@@ -104,6 +111,7 @@ _TR = {
     "step": "Şimdiye kadar görünen: {stage} ({source}). Bittiğini gösteren bir kayıt yok.",
     "why": "{day} günü söylendi. Kaynak: {source}. Bu bilgisayardaki model okudu, dışarıya bir şey gönderilmedi.",
     "a_letter": "{person} ile yazışmandaki {day} tarihli posta",
+    "a_message": "{person} adlı kişinin {day} tarihli mesajı",
     "a_record": "{source}, {day}: {line}",
     "linked": "Şu ikisini aynı iş saydım: „{task}“ ve {event}. Doğru mu?",
     "not_linked": "Şu ikisini ayrı iş saydım: „{task}“ ve {event}. Aynı iş mi?",
@@ -151,7 +159,7 @@ _TR = {
 }
 _DAYS = ("Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar")
 _MONTHS = ("Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık")
-_SOURCES = {"mail": "posta", "journal": "proje günlüğü", "odoo": "Odoo görevleri", "claude_code": "Claude Code",
+_SOURCES = {"mail": "posta", "phone": "telefon yazışması", "meeting": "toplantı notu", "journal": "proje günlüğü", "odoo": "Odoo görevleri", "claude_code": "Claude Code",
             "git": "Git", "github": "GitHub", "browser": "tarayıcı", "joplin": "Joplin", "memory": "hafıza"}
 _STAGES = {"planned": "planlandı", "built": "yapıldı", "tested": "denendi", "committed": "commit edildi", "live": "canlıya alındı",
            "told": "karşı tarafa yazıldı"}

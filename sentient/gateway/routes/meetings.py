@@ -36,4 +36,4 @@ async def text(request: Request, body: FileBody):
     found = await get_core(request).meeting_texts.text(body.file)
     if found is None:
         raise HTTPException(404, "That meeting text isn't there anymore.")
-    return {"text": found}
+    return {"text": found, "points": await get_core(request).meeting_texts.agreed(file=body.file)}
