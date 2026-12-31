@@ -961,7 +961,7 @@ async def test_the_tools_show_shared_duties_only(app):
         await app.store.execute("INSERT INTO signal_meetings(id, start, end, all_day, title, private, people, mark, first_seen) VALUES(?,?,?,0,?,?,?,'1','2026')",
                                 (str(i), (start + timedelta(days=days)).isoformat(), (start + timedelta(days=days, hours=1)).isoformat(), title, private, '["ann@acme.test"]'))
     seen = (await open_duties.fn(ctx))["calendar"]
-    assert [m["summary"] for m in seen][0] == "Shop call" and len(seen) == 2 and "Miller" not in str(seen) and "acme" not in str(seen)
+    assert seen[0]["summary"] == "Shop call" and len(seen) == 2 and "Miller" not in str(seen) and "acme" not in str(seen)
     assert (await close_duty.fn(ctx, key="secret"))["ok"] is False
     assert (await close_duty.fn(ctx, key="mine"))["ok"] is True
 

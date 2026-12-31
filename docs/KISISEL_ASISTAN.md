@@ -25,6 +25,23 @@ kaynaklar ──► bakış (20 dakikada bir) ──► defter (SQLite) ──�
 5. **Hafıza** (`facts` tablosu): Karar, kural, sorun, ihtiyaç ve çözüm olarak ayrılan satırlar kaynağıyla kaydedilir. Kelimeler satırda aynen geçmiyorsa kayıt yapılmaz. Yerel model iki kayıt arasında yalnız çelişki şüphesini işaretler, hiçbir kaydı devre dışı bırakmaz; kararı gece bakımı ya da kullanıcı verir.
 6. **Bildirim** (`tell`, `ntfy/service.py`): Kod karar verir, cümleyi yerel çevirmen Türkçeleştirir. Gece 22.00–08.00 arası sessizdir.
 
+## Sohbet kullanıcıyı nereden tanır
+
+Her soruda bütün geçmiş gönderilmez. Sohbetin başına yalnız küçük bir harita konur, içerik gerektikçe araçla okunur:
+
+| Katman | İçeriği | Nereden gelir |
+|---|---|---|
+| Kimlik | Ad, dil, saat dilimi, profil cümleleri | `USER.md`, kullanıcı modeli (haftada bir, kullanıcının kendi notlarından; her parça bir kez okunur) |
+| Çalışma haritası | Projeler ve son çalışma günleri, hangi aracın neye baktığı | `worklog/service.py`, `overview`; model çağrısı yok |
+| Hafıza | Soruya uyan kayıtlar; sorudaki projenin kayıtları da | `memory/scopes.py`, `with_named` |
+| Araçlar | `folder_search` (günlükler), `work_recent` (son işler), `sessions_search` (eski oturumlar), `open_duties` (açık işler ve takvim), `terminal_run` | Bu beşi her istekte vardır (`agent/toolselect.py`) |
+
+Hafıza kaydı, oturumun açıldığı klasöre değil işin ait olduğu projeye yazılır (`signals/talks.py`, `Place.work`). Projeye ait kural başka projede görünmez. Müşterinin isteği ve asistanın önerisi kullanıcının tercihi sayılmaz. Uzun sohbet 15.000 token sınırını aşarsa istek reddedilmez; önce eski araç sonuçları kısalır, sonra en eski konuşmalar çıkar (`agent/fit.py`).
+
+## Bilgisayarda iş yapma
+
+Asistan `terminal_run` ile çalışır. Dar bir okuma listesi sormadan, ağsız ve yazamadan çalışır. Kalan her komut telefondan onay ister; kart komutu, amacını ve etkisini gösterir, onay yalnız o komut için bir kez geçerlidir. `git push`, `sudo`, `ssh` ve mail göndermek onayla da çalışmaz. Başlangıç klasörleri erişim sınırı değildir: sınırı `terminal.write_folders` ve `terminal.hidden_folders` belirler. Şifreye benzeyen çıktı modele gitmeden maskelenir.
+
 ## Bildirim türleri
 
 | Tür | Ne zaman | Kim üretir |
@@ -49,6 +66,8 @@ Kuralların ürettiği bildirim günde en çok 5'tir; çalışma başlangıcı b
 | Joplin, kişisel Odoo | Yerel veritabanından | İzinli defter ve projeler |
 | Tarayıcı geçmişi | Yerel dosyadan | Hayır |
 | Google Takvim | Gizli iCal adresi, salt okunur | Yalnız saat ve başlık; özel etkinlik „dolu“ |
+| Birebir telefon yazışmaları | Telefonun bildirimlerinden, yerel modelle (`handset.duties`) | Hayır |
+| Toplantı notları | Yerel modelle, en yeni toplantıdan başlayarak (`meetings.points_days`) | Hayır |
 
 ## Model kullanımı
 
@@ -82,18 +101,23 @@ Metinlerin yerelde kalması dört ayrı şeye dayanır:
 1. Dizin ayrı bir dosyadadır (`~/.sentient/private/meetings.db`). `folder_search`, `folder_read`, `worklog.related()`, iş günlüğü, saatli kontrol ve MCP yalnız ana veritabanını okur.
 2. `meetings.enabled` açıkken olağan klasör dizini toplantı metinlerini almaz; proje sonradan klasör olarak eklense de.
 3. Embedding modeli bu bilgisayarda değilse metin gönderilmez, arama yalnız kelimeyle sürer.
-4. Dizini yalnız sayfanın üç adresi okur. Başka bir kod okumaya başlarsa `tests/meetings` kırmızı yanar.
+4. Dizini sayfanın üç adresi ve yerel modelle çalışan iş defteri okur. Başka bir kod okumaya başlarsa `tests/meetings` kırmızı yanar.
+
+Notlardan görev, söz, karar, değişen istek ve açık soru çıkarılır (`meetings/points.py`). Model yalnız satır numarası, tür ve isim verir; metni o yazmaz. İsmin satırda ya da başlığında geçtiğini kod denetler. İsim yoksa görev kimseye yazılmaz, yalnız toplantının yanında görünür. Yalnız son 14 günün isimli görevleri deftere girer. Konuşma metinleri kimin konuştuğunu göstermediği için bu işte okunmaz.
+
+Aramada notlar ve konuşma metinleri ayrı sıralanır. Aynı listede yarıştıklarında kısa notlar öne geçiyor, konuşma metni ilk 12'ye giremiyordu.
 
 Sınır: `execute_code` aracı bu bilgisayarda kullanıcının yetkisiyle çalışır ve her çalıştırma ayrıca onay ister. Onaylanan bir betik her dosyayı okuyabilir. Toplantıdan bir parçayı sohbete elle yapıştırmak da onu Claude'a gönderir. Dizin yedeğe girmez; gerekirse dosyalardan yeniden kurulur.
 
 ### Telefon bildirimleri ve cevapsız aramalar
 
-Telefonun bildirimleri KDE Connect üzerinden okunur ve „Telefon“ sayfasında görünür (`handset` ayarları). Kayıt toplantı metinleri gibi ayrı bir dosyadadır (`~/.sentient/private/phone.db`), yedeğe girmez ve 90 gün sonra silinir. Hiçbir model, araç, saatli kontrol ya da MCP bu dosyayı okumaz; telefona hiçbir şey yazılmaz.
+Telefonun bildirimleri KDE Connect üzerinden okunur ve „Telefon“ sayfasında görünür (`handset` ayarları). Kayıt toplantı metinleri gibi ayrı bir dosyadadır (`~/.sentient/private/phone.db`), yedeğe girmez ve 90 gün sonra silinir. Hiçbir araç, saatli kontrol ya da MCP bu dosyayı okumaz; telefona hiçbir şey yazılmaz. `handset.duties` açıkken birebir yazışmaları yalnız yerel model okur. Gruplar okunmaz.
 
 - **İzin listesi:** Uygulama, bildirimin kimliğindeki paket adından tanınır. Listede olmayan uygulamanın başlığı ve metni hiç istenmez.
 - **Eleme:** Kod, şifre, giriş bağlantısı, banka ya da ödeme bilgisi içeren ve buna benzeyen mesaj kaydedilmeden tümüyle atılır, yalnız sayısı tutulur. Şifre sorusundan sonraki kısa cevap da atılır. Kalan mesajda telefon numarası, adres ve bağlantı yolu gizlenir. Kural bilerek geniştir: sıradan bir mesaj da elenebilir.
 - **Mükerrer:** WhatsApp aynı bildirimi günceller. Yalnız yeni eklenen mesaj kaydedilir; yeniden bağlanma ve yeniden başlatma tekrar üretmez.
 - **Cevapsız arama:** Arayan yeniden arar ve arama açılırsa kendiliğinden kapanır. Arayanın sonradan yazması gösterilir ama aramayı kapatmaz.
+- **İş çıkarma:** Kullanıcının kendi cevapları görünmediği için hiçbir iş kesin sayılmaz: bildirim „cevap verdiysen ben göremiyorum“ der, konuşma sürüyorsa hiç söylenmez, 14 gün sonra kendiliğinden düşer. Başka kaynaktaki benzer iş yalnız yanında anılır, birleştirilmez.
 - **Kopukluk:** Telefona ulaşılamayan ve bilgisayarın kapalı ya da uykuda olduğu aralıklar listelenir. Aralık bitince yalnız telefonda hâlâ duran bildirimler gelir. Arada okunan ya da silinenler kaybolur ve sayıları bilinemez.
 
 Sınır: KDE Connect kullanıcının başlattığı aramaları bilgisayarda duyurmaz. Geri dönüş ancak „Geri aradım“ düğmesiyle ya da karşı tarafın yeniden aramasıyla kapanır.
@@ -135,6 +159,10 @@ Bildirime dokununca:
 - **Paylaşılabilen bildirim** normal sohbette açılır. Aynı bildirim sonra hep aynı sohbete götürür.
 - **Özel bildirim** (posta, posta içeren hazırlık) özel sohbette açılır. Yerel model yazışmayı ve eklerinin metnini salt okunur açar, Türkçe cevaplar. Hiçbir ücretli model çağrılmaz; konuşma `private_talks` tablosunda 90 gün durur, sohbet geçmişine, aramaya, özetlere ve hafızaya girmez. Yalnız taslak yazar, göndermez.
 
+## Bilgisayar açılınca
+
+Servis masaüstü oturumu açılmadan başlar (`loginctl enable-linger`, `default.target`). Otomatik giriş yoktur. Şifre kasası oturum açılana kadar kilitlidir: telefon sayfası, bildirimler, yerel model ve arama çalışır, Claude cevap vermez ve bunu söyler. Oturum açılınca servis kasayı kendiliğinden bulur (`secrets.py`). KDE Connect'e dayanan işler de oturum ister.
+
 ## Bozulunca ne olur
 
 | Durum | Sonuç |
@@ -161,6 +189,11 @@ Bildirime dokununca:
 | Takvimi okuma | Canlı, 31.12.2026'dan beri |
 | Toplantı hazırlığı | Prova, uydurma takvimle; ilk gerçek toplantıda görülecek |
 | Telefon bildirimleri ve cevapsız aramalar | Prova, uydurma KDE Connect ve simüle saatle; gerçek bildirim henüz okunmadı |
+| Yazışmadan iş çıkarma | Prova: 12 uydurma yazışmanın 12'si yerel modelle doğru okundu; gerçek yazışma henüz yok |
+| Toplantı notundan iş çıkarma | Prova: uydurma notlarda 14 maddenin 14'ü bulundu (12'sinin türü doğru), hiçbiri yanlışlıkla kullanıcıya yazılmadı. Gerçek notlardan 140 satırda karar başlığı altındaki 8 satırın 8'i, görev başlığı altındaki 6 satırın 3'ü yakalandı; tür ayrımı zayıf, „değişen istek“ fazla sık seçiliyor |
+| Kullanıcıyı tanıyan sohbet | Prova: canlı verinin kopyasında 8 soru için bağlam ve araçlar kuruldu, istek 5.300–6.800 token (önce 4.739). Yeni ayarla Claude'dan gerçek cevap henüz alınmadı |
+| Terminal | Canlı ayarlarla çalıştırıldı: belge bulma, servis teşhisi, Claude Code oturumuna görev iletip sonucunu okuma. Onayı betik verdi; telefondan gerçek onay henüz görülmedi |
+| Oturum açılmadan başlama | Prova: kasasız ve ekransız bir ortamda 2 saniyede açıldı; gerçek yeniden başlatma yapılmadı |
 | Çalışma başlangıcı bildirimi | Prova |
 | Hafıza kayıtlarını karşılaştırma, kararın uygulandığını izleme | Prova |
 | Saatli kontrolün önerisi | Canlıda bir öneri üretildi, değeri %62 bulunduğu için (sınır %70) gönderilmedi; gönderilen bir öneri henüz yok |
@@ -170,7 +203,7 @@ Bildirime dokununca:
 | Özel posta sohbeti | Canlı serviste gerçek bir yazışmayla denendi: cevap Türkçe, sohbet tablosuna kayıt yok, ilk söz sayfa açıkken 1–2 saniye, soğukken 41 saniye |
 | Onay, görev, hatırlatma ve „cevabın hazır“ bildirimi | Test: telefon kopunca iş sürüyor, onay bildirim olarak bekliyor, sonuç haber veriliyor. Hatırlatma canlıda ntfy'a ulaştı (31.12.2026); gerçek bir onay ve görev henüz görülmedi |
 | Komut ve betiklerden gizlenen klasörler | Canlı hesapta ölçüldü (31.12.2026): 22 klasör boş, 4 dosya ve 133 toplantı metni 0 bayt göründü; Git, servisler ve Herdr çalıştı |
-| Toplantı metinlerinde arama | Canlı; 127 metin, 2.536 bölüm. Özetlerden alınan 40 başlığın 39'unda doğru toplantı ilk sırada. Aynı başlıkla konuşma metninin kendisi 40'ta 9 kez ilk sırada, 19 kez ilk 12'de |
+| Toplantı metinlerinde arama | Canlı; 127 metin, 2.536 bölüm. Özetlerden alınan 40 başlığın 39'unda doğru toplantı ilk sırada. Konuşma metninin kendisi: 120 başlıkta ilk 12'ye girme %52'den %83'e, ilk 3'e girme %18'den %57'ye çıktı (kopyada ölçüldü) |
 | Telefon ekranı | Uydurma verili kopyada, 393 piksel genişlikte ve dokunarak denendi: menü, sohbet, dosya ekleme, geçmiş, görev, hafıza, bildirim, ayarlar. Gerçek telefonda denenmedi |
 | Kullanıcı cevabından öğrenme | Prova, uydurma puanla 12 gün ileri: „Gereksiz“ ve „Zaten biliyorum“ denen iş yeniden söylenmedi, puansız olan 8. gün yeniden söylendi |
 | Türkçe, İngilizce ve Almanca görüntü okuma | Paketler 31.12.2026'da kuruldu, örnek görüntüler okundu (Almancada bir harf yanlış); gerçek bir ekte henüz görülmedi |
@@ -183,7 +216,9 @@ Bildirime dokununca:
 - Özel sohbeti cevaplayan yerel model küçüktür: Türkçesi yer yer tutuktur, uzun yazışmanın yalnız son 6 mesajını ve yaklaşık 4.500 harfini okur. Cevap, aynı sayfadaki „Yazışmayı göster“ ile aslından denetlenir.
 - Arayüz çevirisi sözlükten gelir (`desktop/src/i18n/tr.json`); sözlükte olmayan metin İngilizce kalır.
 - HTTPS olmadığı için telefonda mikrofon ve kamera çalışmaz (bilerek ertelendi).
-- Hafıza kaydının projesi, konuşmanın yapıldığı klasörden gelir. Başka bir projenin klasöründe konuşulan konu o projenin adıyla yazılır.
+- Hafıza kaydının projesi, o sırada değişen dosyalardan ve anılan projeden anlaşılır. İkisi de yoksa oturumun klasörü kullanılır ve yanlış olabilir.
+- Aile, cihaz ve kişisel zevk bilgisi günlüklerde yoktur; kullanıcı söylemedikçe bilinmez.
+- Toplantı konuşmalarının aranması hâlâ kusurlu: küçük parça, başlık ve tarih eklemek ölçümde iyileştirmedi. Yeniden sıralayan model denenmedi; bu işlemcide arama başına 10–25 saniye ekler (tahmin, aynı boydaki modelin hızından).
 
 ### Bilerek kapalı olanlar
 
