@@ -28,6 +28,9 @@ Also give "who" for a task, promise or question: the person or company that has 
 Reply with JSON: "lines": one {"line": number, "kind": kind, "who": name} for each line, in order."""
 
 _SMALL = {"and", "und", "ve", "&", "+", "von", "van", "de", "der", "den", "di", "da", "the"}
+# what the writer put under a list of things to do is a task, also when it reads like a new wish ("Labels: weight, not pieces")
+_TO_DO = re.compile(r"\b(?:to[ -]?dos?|next steps|action items|tasks|aufgaben|n[aä]chste(?:n)? schritte|yap[iı]lacak(?:lar)?|g[oö]revler|sonraki ad[iı]mlar)\b", re.I)
+_OVER = re.compile(r"\b(?:done|completed|finished|erledigt\w*|abgeschlossen\w*|tamamlanan\w*|biten\w*|yap[iı]lan\w*)\b", re.I)
 _BULLET = re.compile(r"^\s*(?:[-*+•]|\d+[.)])\s+")
 _DONE = re.compile(r"^\s*(?:[-*+]\s+)?\[[xX]\]")
 _BOX = re.compile(r"^\[[ xX]?\]\s*")
@@ -95,7 +98,8 @@ async def pick(model: LocalModel, part: list[NoteLine], me: str) -> list[Point]:
     for e in said["lines"] if isinstance(said["lines"], list) else []:
         n = e.get("line") if isinstance(e, dict) else None
         if isinstance(n, int) and 1 <= n <= len(part) and n not in found and e.get("kind") in KINDS:
-            found[n] = point(e["kind"], part[n - 1], str(e.get("who") or ""), me)
+            listed = _TO_DO.search(part[n - 1].heading) and not _OVER.search(part[n - 1].heading)
+            found[n] = point("task" if e["kind"] == "change" and listed else e["kind"], part[n - 1], str(e.get("who") or ""), me)
     return [found[n] for n in sorted(found)]
 
 

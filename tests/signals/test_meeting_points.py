@@ -54,6 +54,19 @@ def test_lines_keep_their_heading_and_what_is_done_is_left_out():
     assert [(n.heading, n.text.split()[0]) for n in found] == [("Decisions", "We"), ("Next steps", "Mia"), ("Next steps", "Tom"), ("Next steps", "Somebody")]
 
 
+@pytest.mark.parametrize(("heading", "kind"), [
+    ("Next steps", "task"), ("Offene Aufgaben", "task"), ("Nächste Schritte", "task"), ("Yapılacaklar", "task"), ("YAPILACAKLAR", "task"), ("To-dos", "task"),
+    ("Erledigte Aufgaben", "change"), ("Tamamlanan görevler", "change"), ("Yapılanlar", "change"), ("Wishes", "change"), ("", "change")])
+async def test_the_writers_own_to_do_list_says_what_a_task_is(heading, kind):
+    class Model:
+        async def ask(self, *a, **k):
+            return {"lines": [said(1, "change", "Tom"), said(2, "none")]}
+
+    part = [points.NoteLine("Labels: weight and not pieces", heading), points.NoteLine("The shop is open now", heading)]
+    [found] = await points.pick(Model(), part, "Mia Gardener")
+    assert (found.kind, found.owner) == (kind, "unclear" if kind == "task" else "")  # nobody's duty: Tom doesn't stand there
+
+
 @pytest.mark.parametrize(("text", "heading", "who", "owner"), [
     ("Mia sends the list", "", "Mia", "me"), ("Mia Gardener sends the list", "", "Mia Gardener", "me"), ("Tom orders it", "", "Tom", "them"),
     ("orders the shelves", "Tom", "Tom", "them"), ("orders the shelves", "", "Tom", "unclear"), ("we send the list", "", "we", "unclear"),
