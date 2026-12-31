@@ -61,6 +61,10 @@ voice = [
     # Whisper wake engine instead (Sentient runs openWakeWord through ONNX where it is installed).
     "openwakeword>=0.6; sys_platform != 'linux'",
 ]
+# optional: read calendars by their secret iCal address (signals.calendar); works out repeated events
+calendar = [
+    "recurring-ical-events>=3.10.3",
+]
 # optional: webcam for the reference device node (sentient node --camera 0)
 node = [
     "opencv-python-headless>=5.0.0.93",

@@ -1837,7 +1837,7 @@ class ProactiveEngine(Service):
                             (a.get("email") if isinstance(a, dict) else str(a)) for a in ev["attendees"][:6]
                         ]
                     upcoming.append(ev)
-        return upcoming
+        return upcoming + await self.app.signals.upcoming(now, hours)
 
     async def _recent_work(self, now: datetime) -> tuple[dict | None, set[str]]:
         """The user's work since the last check that reached the model, without what that check saw already, and the

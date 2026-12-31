@@ -27,7 +27,7 @@ from urllib.parse import urlsplit
 
 from sentient.folders.notes import heading_day
 from sentient.proactivity import followups
-from sentient.signals import talks
+from sentient.signals import calendar, talks
 from sentient.signals.dates import due_days
 from sentient.signals.judge import Message
 from sentient.worklog import readers as work
@@ -130,6 +130,7 @@ class Found:
     over: dict[str, tuple[str, str]] = field(default_factory=dict)  # key: (done | dropped | gone, what proves it)
     coverage: dict[str, Cover] = field(default_factory=dict)
     talks: list[talks.Talk] = field(default_factory=list)
+    meetings: list[calendar.Meeting] | None = None  # None: not read
 
     def add(self, other: Found) -> None:
         self.signals += other.signals
@@ -138,6 +139,7 @@ class Found:
         self.events += other.events
         self.over |= other.over
         self.talks += other.talks
+        self.meetings = self.meetings if other.meetings is None else other.meetings
         self.coverage |= other.coverage
 
 

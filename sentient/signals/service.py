@@ -31,9 +31,10 @@ import httpx
 
 from sentient.llm.limits import CallLimits
 from sentient.services import Service
-from sentient.signals import ledger, readers, talks
+from sentient.signals import calendar, ledger, readers, talks
 from sentient.signals.judge import LocalModel, ModelAway, NotJudged, copies, translate
 from sentient.signals.ledger import Ledger, OutOfTurns
+from sentient.signals.prepare import Prepared, prepare, subject
 from sentient.signals.readers import Event, Found, Mailbox, Signal
 from sentient.signals.texts import language_name, say
 from sentient.tools.builtin.time_tool import resolve_tz
@@ -50,6 +51,9 @@ LEARNED = 0.04              # for each answer the user gave to this kind, up or 
 CERTAIN = 0.85              # told at once; below this a shared one waits for the check-in
 SAMPLE_EVERY_S = 600
 KEEP_DAYS = 90
+PREPARED_PER_DAY, PREPARED_LINES = 4, 3
+WORK_AGAIN_DAYS = 3         # the same project's open matters are told together at most this often
+EXPECTED = ("waiting_on_you", "promised", "due_task", "review", "assigned")  # somebody counts on it
 SORT_ALONE = 6              # lines that wait: half of what one check-in is shown
 JUDGED_PER_LOOK = 4         # 5 to 90 s each without a graphics card; what was begun is finished
 SHARES = {"mail": 2, "claude_code": 1, "links": 1, "memory": 1, "notes": 1, "talks": 1}  # of the day's questions, while all have work
@@ -91,6 +95,13 @@ def _files(folder: Path, name: str) -> dict[str, float]:
 
 def _hours(value: timedelta) -> float:
     return round(value.total_seconds() / 3600, 1)
+
+
+def _calendar(now: datetime, zone: Any) -> Found:
+    found = calendar.addresses()
+    if not found:
+        raise Unavailable("No calendar was added yet: sentient calendar --add.")
+    return Found(meetings=calendar.read(found, now, zone))
 
 
 def _messages(projects: Projects, source: str, folder: str, places: dict[str, talks.Place], start: datetime) -> Found:
@@ -178,12 +189,14 @@ class SignalService(Service):
                 await self.count("unread:secrets", 1, now)
                 return {"found": 0, "unavailable": {"secrets": str(exc)}, "told": None}
             await self._store(found.signals, now)
+            if found.meetings is not None:
+                await self._keep_meetings(found.meetings, now)
             for key, (how, proof) in found.over.items():
                 await ledger.close(self.app, key, how, proof, now, by="source")
             await self._understand(found, set(failed), now)
             await self._cover(found, now)
             await self._upkeep(now)
-            told = await self.tell_next(now) if self.app.config.proactivity.enabled else None
+            told = (await self.prepare_next(now) or await self._work_begins(found, now) or await self.tell_next(now)) if self.app.config.proactivity.enabled else None
             return {"found": len(found.signals) + len(found.conversations) + len(found.notes), "unavailable": failed, "told": told}
 
     async def _read(self, now: datetime) -> tuple[Found, dict[str, str]]:
@@ -232,6 +245,9 @@ class SignalService(Service):
                     jobs[f"{source}_messages"] = (_messages, (projects, source, folder, places, start))
         if cfg.github:
             jobs["github"] = (readers.github, (projects, tell, await self._open_keys("github")))
+
+        if cfg.calendar:
+            jobs["calendar"] = (_calendar, (now, resolve_tz(assistant.timezone)))
 
         def timed(fn: Callable, args: tuple) -> tuple[Found, int]:
             start = time.monotonic()
@@ -412,6 +428,142 @@ class SignalService(Service):
                 (s.key, s.kind, s.source, s.project, s.text, int(s.private), s.value, s.mark, s.due_at, stamp, stamp, stamp,
                  json.dumps(s.fields, ensure_ascii=False), s.since))
 
+    async def _keep_meetings(self, meetings: list[calendar.Meeting], now: datetime) -> None:
+        """What the calendars say replaces what they said before. How long a change took to arrive is measured."""
+        store = self.app.store
+        known = {r["id"]: r["mark"] for r in await store.fetchall("SELECT id, mark FROM signal_meetings")}
+        last = await store.get_meta("signals.calendar_read")
+        await store.db.executemany(
+            "INSERT INTO signal_meetings(id, start, end, all_day, title, private, people, mark, first_seen) VALUES(?,?,?,?,?,?,?,?,?)"
+            " ON CONFLICT(id) DO UPDATE SET start = excluded.start, end = excluded.end, all_day = excluded.all_day, title = excluded.title,"
+            " private = excluded.private, people = excluded.people, mark = excluded.mark",
+            [(m.id, _iso(m.start), _iso(m.end), int(m.all_day), m.title, int(m.private), json.dumps(m.people), m.mark, _iso(now)) for m in meetings])
+        here = {m.id for m in meetings}
+        await store.db.executemany("DELETE FROM signal_meetings WHERE id = ? AND end > ?", [(i, _iso(now)) for i in known if i not in here])
+        await store.db.commit()
+        waits = [(now - m.changed).total_seconds() / 60 for m in meetings if last and m.changed and known.get(m.id) != m.mark and _iso(m.changed) > last]
+        if waits:
+            await self.count("calendar_changes", len(waits), now)
+            await self.count("calendar_minutes", round(sum(waits)), now)
+        await store.set_meta("signals.calendar_read", _iso(now))
+
+    async def upcoming(self, now: datetime, hours: int = 12) -> list[dict]:
+        """The next meetings as a model may see them: time and title, or only that the user is busy."""
+        if not (self.cfg.calendar and self.cfg.calendar_titles):
+            return []
+        rows = await self.app.store.fetchall(
+            "SELECT * FROM signal_meetings WHERE start > ? AND start <= ? ORDER BY start LIMIT 8", (_iso(now), _iso(now + timedelta(hours=hours))))
+        projects, out = self.app.worklog.projects(), []
+        for r in rows:
+            about = await prepare(self.app, r["title"], json.loads(r["people"]), now=now)
+            hidden = r["private"] or projects.mentions_private(r["title"]) or (about.project and not projects.is_shared(about.project))
+            out.append({"summary": say(self.app.config.assistant.language, "busy") if hidden else clean(r["title"], 120),
+                        "start": self._now_local(datetime.fromisoformat(r["start"])).isoformat(), "end": self._now_local(datetime.fromisoformat(r["end"])).isoformat()}
+                       | ({"all_day": True} if r["all_day"] else {}))
+        return out
+
+    async def prepare_next(self, now: datetime) -> str | None:
+        """Tell what is open with a client in time before a meeting with them. Nothing known: nothing told."""
+        cfg, store, pro = self.cfg, self.app.store, self.app.proactivity
+        if not (cfg.calendar and cfg.prepare_minutes) or pro._quiet(now):
+            return None
+        if await self._used("prepared", now) >= PREPARED_PER_DAY:
+            return None
+        rows = await store.fetchall(
+            "SELECT * FROM signal_meetings WHERE start > ? AND start <= ? AND all_day = 0 AND COALESCE(prepared, '') NOT IN (mark, 'nothing ' || mark) ORDER BY start",
+            (_iso(now), _iso(now + timedelta(days=1))))
+        for r in rows:
+            begins = datetime.fromisoformat(r["start"])
+            when = begins - timedelta(minutes=cfg.prepare_minutes)
+            for _ in range(96):  # out of the quiet hours, to the evening before
+                if not pro._quiet(when):
+                    break
+                when -= timedelta(minutes=cfg.interval_minutes)
+            if when > now:
+                continue
+            about = await prepare(self.app, r["title"], json.loads(r["people"]), now=now)
+            await store.execute("UPDATE signal_meetings SET prepared = ? WHERE id = ?", (r["mark"] if about else f"nothing {r['mark']}", r["id"]))
+            if not about:
+                await self.count("nothing_to_prepare", 1, now)
+                continue
+            text = await self._preparation(r, about, now)
+            await self.count("prepared", 1, now)
+            await pro.tell(key=f"meeting:{r['id']}", kind="meeting_prep", text=text, value=0.95, now=now, source=PRIVATE_SOURCE,
+                           why=say(self.app.config.assistant.language, "why_prepare"))
+            return f"meeting:{r['id']}"
+        return None
+
+    async def _sides(self, about: Prepared, now: datetime) -> list[str]:
+        """What each side waits for, a line each in the user's language. Raises :class:`NotJudged` when that can't be said."""
+        language, mine = self.app.config.assistant.language, about.mine[:PREPARED_LINES]
+        duties, out = mine + about.theirs[:PREPARED_LINES], []
+        said = await self._in_words([subject(d) for d in duties], "\n".join(d["quote"] for d in duties if d["private"]), now) if duties else []
+        for kind, all_of, lines in (("mine", about.mine, said[:len(mine)]), ("theirs", about.theirs, said[len(mine):])):
+            if lines:
+                more = [say(language, "prepare_more", count=len(all_of) - len(lines))] if len(all_of) > len(lines) else []
+                out.append(say(language, f"prepare_{kind}", lines="; ".join([line.rstrip(" .") for line in lines] + more)))
+        return out
+
+    async def _work_begins(self, found: Found, now: datetime) -> str | None:
+        """The user has just begun to work on a project: the moment to hear what its people wait for, all at once instead
+        of one by one at any hour."""
+        cfg, store, pro, language = self.cfg, self.app.store, self.app.proactivity, self.app.config.assistant.language
+        fresh = _iso(now - timedelta(minutes=2 * cfg.interval_minutes))
+        projects = list(dict.fromkeys(s.project for t in found.talks for s in sorted(t.said, key=lambda s: s.at, reverse=True) if s.project and s.at >= fresh))
+        if not (projects and cfg.work_notices_per_day) or pro._quiet(now):
+            return None
+        day = await store.fetchone(
+            "SELECT COUNT(*) AS n, COALESCE(SUM(item_id LIKE 'work:%'), 0) AS work FROM proactive_suggestions WHERE source IN (?,?) AND created_at >= ?",
+            (PRIVATE_SOURCE, SHARED_SOURCE, pro._local_midnight_iso(now)))
+        liked = (await pro.preference_scores()).get("work_begins", 0)
+        if day["n"] >= cfg.notices_per_day or day["work"] >= cfg.work_notices_per_day or LEARNED * liked + CERTAIN < cfg.min_value:
+            return None
+        for project in projects:
+            key = f"work:{project}"
+            again = await store.fetchone(
+                "SELECT 1 FROM proactive_suggestions s LEFT JOIN proactive_feedback f ON f.suggestion_id = s.id WHERE s.item_id = ? AND (s.created_at >= ?"
+                " OR (f.value IN ('useless','known','wrong','dismiss') AND f.created_at >= ?))",
+                (key, _iso(now - timedelta(days=WORK_AGAIN_DAYS)), _iso(now - timedelta(days=self.app.config.proactivity.dismissed_quiet_days))))
+            if again or self._unsaid.get((key, ""), 0) >= WORDING_TRIES:
+                continue
+            about = await prepare(self.app, project, now=now)
+            # one alone is told at its own time, and so is one the user heard of or put off
+            about.mine = [d for d in about.mine if d["kind"] in EXPECTED and (d["next_check"] or "9") <= _iso(now)]
+            about.theirs = []
+            if about.project != project or len(about.mine) < 2:
+                continue
+            try:
+                lines = await self._sides(about, now)
+            except (NotJudged, Unavailable) as exc:
+                log.warning("what waits in a project could not be put into words: %s", exc)
+                self._unsaid[key, ""] = self._unsaid.get((key, ""), 0) + 1
+                continue
+            await pro.tell(key=key, kind="work_begins", text="\n".join([say(language, "work_begins", project=project), *lines, say(language, "prepare_all", project=project)]),
+                           value=CERTAIN, now=now, why=say(language, "why_work"), source=PRIVATE_SOURCE)
+            today = self._now_local(now).date()
+            for d in about.mine[:PREPARED_LINES]:
+                await store.execute("UPDATE signals SET told_mark = mark, told_at = ?, next_check = ? WHERE key = ?", (_iso(now), self._again(d, today), d["key"]))
+            return key
+        return None
+
+    async def _preparation(self, meeting: Any, about: Prepared, now: datetime) -> str:
+        """The notice: each side's most pressing matters in the user's language, or only how many when they can't be put
+        into words that aren't somebody else's."""
+        language = self.app.config.assistant.language
+        begins = self._now_local(datetime.fromisoformat(meeting["start"]))
+        at = f"{begins:%H:%M}" if begins.date() == self._now_local(now).date() else f"{begins:%d.%m. %H:%M}"
+        out = [say(language, "prepare", at=at, title=meeting["title"], project=about.project or ", ".join(json.loads(meeting["people"])))]
+        try:
+            out += await self._sides(about, now)
+        except (NotJudged, Unavailable) as exc:
+            log.warning("a preparation could not be put into words: %s", exc)
+            out.append(say(language, "prepare_counts", mine=len(about.mine), theirs=len(about.theirs)))
+        if about.decided:
+            out.append(say(language, "prepare_decided", lines="; ".join(clean(d["text"], 160).rstrip(" .") for d in about.decided[:PREPARED_LINES])))
+        if about.project:
+            out.append(say(language, "prepare_all", project=about.project))
+        return "\n".join(out)
+
     async def _upkeep(self, now: datetime) -> None:
         store, today, old_day = self.app.store, self._now_local(now).date().isoformat(), _iso(now - timedelta(days=KEEP_DAYS))
         await store.execute("UPDATE signals SET missed = 'The day passed and nothing was said' WHERE due_at < ? AND told_at IS NULL"
@@ -425,6 +577,7 @@ class SignalService(Service):
         await store.execute("DELETE FROM talk_messages WHERE at < ? AND id NOT IN (SELECT json_extract(item, '$.message') FROM signal_waiting WHERE item IS NOT NULL AND "
                             f"{ledger.FROM_TALKS})", (old_day,))
         await store.execute("DELETE FROM talk_places WHERE at < ?", (old_day,))
+        await store.execute("DELETE FROM signal_meetings WHERE end < ?", (_iso(now - timedelta(days=30)),))
         await store.execute("DELETE FROM signal_events WHERE at < ? AND checked_at IS NOT NULL", (_iso(now - timedelta(days=EVENT_DAYS)),))
         await store.execute("DELETE FROM resource_samples WHERE at < ?", (old_day,))
         await store.execute("DELETE FROM signal_coverage WHERE at < ?", (old_day,))
@@ -785,6 +938,8 @@ class SignalService(Service):
             "withdrawn": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("withdrawn:")},
             "coverage": await self.coverage(), "names_to_check": await self._names_to_check(),
             "typed_to_assistants": await self._talk_numbers(since), "decisions": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("decision:")},
+            "meetings": {"prepared": counts.get("prepared", 0), "nothing_known": counts.get("nothing_to_prepare", 0),
+                         "minutes_until_seen": round(counts["calendar_minutes"] / counts["calendar_changes"]) if counts.get("calendar_changes") else None},
             "said_again": counts.get("said_again", 0), "tokens_per_call": await self._call_sizes(since),
             "links": await self._link_numbers(since), "closings": await self._closing_numbers(since), "storage": await self._storage(),
             "duties": await self._duty_numbers(counts, now),

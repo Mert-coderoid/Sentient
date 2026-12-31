@@ -148,6 +148,21 @@ CREATE TABLE IF NOT EXISTS talk_messages (
 );
 CREATE INDEX IF NOT EXISTS idx_talk_messages_at ON talk_messages(at);
 
+-- The user's meetings of the next two weeks, as their calendars gave them last, and those of the last month.
+CREATE TABLE IF NOT EXISTS signal_meetings (
+    id          TEXT PRIMARY KEY,
+    start       TEXT NOT NULL,
+    end         TEXT NOT NULL,
+    all_day     INTEGER NOT NULL,
+    title       TEXT NOT NULL,
+    private     INTEGER NOT NULL,         -- marked so in the calendar: no model hears its title
+    people      TEXT NOT NULL,
+    mark        TEXT NOT NULL,
+    first_seen  TEXT NOT NULL,
+    prepared    TEXT                      -- the mark it was prepared for; 'nothing' and the mark when nothing was known
+);
+CREATE INDEX IF NOT EXISTS idx_signal_meetings_start ON signal_meetings(start);
+
 CREATE TABLE IF NOT EXISTS signal_counts (
     day     TEXT NOT NULL,
     name    TEXT NOT NULL,

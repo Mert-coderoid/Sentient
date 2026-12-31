@@ -1010,6 +1010,10 @@ class VoiceConfig(BaseModel):
         description="Where local STT runs. auto: tiny/base/small on the CPU (keeps the GPU free for the LLM), "
         "medium/large try the GPU first and fall back to the CPU.",
     )
+    transcribe_command: list[str] = Field(
+        default_factory=list, description="Program that writes down a recording for `sentient read`: its words on standard output, "
+        "\"{file}\" stands for the sound file (WAV, 16 kHz).",
+    )
     stt_language: str = Field(
         "", description="Spoken language for STT: empty follows assistant.language, 'auto' detects it."
     )
@@ -1545,6 +1549,22 @@ class SignalsConfig(BaseModel):
         False, description="Read what you type to coding assistants, from now on, each message once: decisions, promises, "
         "preferences, problems. A model on this computer picks the few that matter; those of projects you share are sorted by "
         "the check-in's model.",
+    )
+    calendar: bool = Field(
+        False, description="Read your calendars by their secret iCal address (add it with `sentient calendar --add`). Read only: "
+        "nothing can be changed there.",
+    )
+    calendar_titles: bool = Field(
+        False, description="Let the check-in's model see time and title of your meetings of the next 12 hours. Never the people, "
+        "the place or the description; a private one is only \"busy\".",
+    )
+    prepare_minutes: int = Field(
+        90, ge=0, le=1440, description="Tell what is open with a client so many minutes before a meeting with them; before your "
+        "quiet hours when it would fall into them. 0: never.",
+    )
+    work_notices_per_day: int = Field(
+        2, ge=0, le=10, description="When you begin to work on a project, tell what its people wait for from you: at most this "
+        "many a day, within notices_per_day. Needs read_sessions. 0: never.",
     )
     due_days: int = Field(7, ge=1, le=60, description="Notice dates this many days ahead.")
     min_value: float = Field(0.75, ge=0.0, le=1.0, description="How useful a signal must be to be told, from 0 to 1.")

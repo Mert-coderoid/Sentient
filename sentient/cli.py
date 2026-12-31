@@ -299,6 +299,79 @@ def duty_links(
         console.print("noted")
 
 
+@app.command("calendar")
+def calendars(
+    add: str = typer.Option("", "--add", help="Name of a calendar to add, like work. Its secret iCal address is asked for and not shown."),
+    remove: str = typer.Option("", "--remove", help="Name of a calendar to forget."),
+):
+    """Your calendars, read by their secret iCal address. Nothing can be changed there."""
+    from datetime import UTC, datetime
+
+    from sentient.signals import calendar
+    from sentient.tools.builtin.time_tool import resolve_tz
+    from sentient.worklog.readers import Unavailable
+
+    zone = resolve_tz(load_config().assistant.timezone)
+    try:
+        if add:
+            address = typer.prompt("Secret address in iCal format", hide_input=True)
+            calendar.read({add: address}, datetime.now(UTC), zone)  # only one that works is kept
+            calendar.remember(add, address)
+        if remove:
+            calendar.remember(remove, "")
+        for name, address in calendar.addresses().items():
+            found = calendar.read({name: address}, datetime.now(UTC), zone)
+            console.print(f"{name}: {len(found)} meetings in the next {calendar.DAYS_AHEAD} days", markup=False)
+    except Unavailable as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from None
+    if not calendar.addresses():
+        console.print("no calendar yet: sentient calendar --add NAME")
+
+
+@app.command("prep")
+def preparation(about: list[str] = typer.Argument(..., help="A client, a project or the title of a meeting.")):
+    """What is open with a client on both sides, what was decided and what happened last. For your own eyes: it holds
+    matters from your mail."""
+    from sentient.signals.prepare import Prepared, prepare, subject
+
+    async def run() -> Prepared:
+        from sentient.app import SentientApp
+
+        core = SentientApp(load_config(), enable_background=False)
+        await core.store.open()
+        try:
+            return await prepare(core, " ".join(about))
+        finally:
+            await core.store.close()
+
+    found = asyncio.run(run())
+    if not found.project:
+        console.print("I don't know which project that is.")
+        raise typer.Exit(1)
+    lines = [found.project]
+    for title, duties in (("They expect from you", found.mine), ("You wait for", found.theirs)):
+        lines += [f"\n{title}"] * bool(duties)
+        lines += [f"  - {subject(d)}" + (f" ({d['person']})" if d["person"] else "") + (f", until {d['due_at']}" if d["due_at"] else "")
+                  + f", since {(d['since'] or d['first_seen'])[:10]}" for d in duties]
+    lines += ["\nDecided"] * bool(found.decided) + [f"  - {d['day']}: {d['text']}" for d in found.decided[:10]]
+    lines += ["\nLately"] * bool(found.lately) + [f"  - {e['at'][:10]} {e['source']}: {' '.join(e['text'].split())[:160]}" for e in found.lately]
+    console.print("\n".join(lines) if len(lines) > 1 else f"{found.project}: nothing is open and nothing is known.", markup=False, soft_wrap=True)
+
+
+@app.command("read")
+def read_file(file: Path = typer.Argument(..., help="A picture, a scan, a document, a spreadsheet, slides or a recording.")):
+    """Show the words in a file. Read on this computer, without a model provider."""
+    from sentient.files.local import Unreadable, read_text
+
+    try:
+        text = read_text(file, transcribe=load_config().voice.transcribe_command)
+    except Unreadable as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from None
+    typer.echo(text or "(no words found)")
+
+
 @app.command("sessions")
 def old_sessions(
     words: list[str] = typer.Argument(..., help="Words that stand in the text."),

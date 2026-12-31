@@ -55,6 +55,17 @@ _EN = {
     "kept_problem": "Problem: {words}",
     "kept_need": "Will need: {words}",
     "kept_solution": "Solution that worked: {words}",
+    "prepare": "{at} {title}. What is open with {project}:",
+    "work_begins": "You are working on {project}.",
+    "why_work": "You wrote to a coding assistant in this project today, and these are open there. Nothing left this computer.",
+    "prepare_mine": "They expect from you: {lines}.",
+    "prepare_theirs": "You wait for: {lines}.",
+    "prepare_decided": "Decided: {lines}.",
+    "prepare_more": "and {count} more",
+    "prepare_counts": "{mine} matters are waiting for you, {theirs} for them.",
+    "prepare_all": "All of it: sentient prep {project}",
+    "why_prepare": "The meeting stands in your calendar. The summary was made on this computer from what is open; nothing left it.",
+    "busy": "busy",
 }
 _TR = {
     "due_task": "Son gün {day}, {project}: {line}",
@@ -104,6 +115,17 @@ _TR = {
     "kept_problem": "Sorun: {words}",
     "kept_need": "İhtiyaç: {words}",
     "kept_solution": "İşe yarayan çözüm: {words}",
+    "prepare": "{at} {title}. {project} ile açık olanlar:",
+    "work_begins": "Şu an {project} üzerinde çalışıyorsun.",
+    "why_work": "Bugün bu projede bir kodlama asistanına yazdın ve bu işler orada açık duruyor. Bilgisayardan dışarı bir şey gitmedi.",
+    "prepare_mine": "Senden beklenen: {lines}.",
+    "prepare_theirs": "Senin beklediğin: {lines}.",
+    "prepare_decided": "Alınan kararlar: {lines}.",
+    "prepare_more": "ve {count} iş daha",
+    "prepare_counts": "{mine} iş senden, {theirs} iş karşı taraftan bekleniyor.",
+    "prepare_all": "Tamamı: sentient prep {project}",
+    "why_prepare": "Toplantı takviminde duruyor. Özet bu bilgisayardaki açık işlerden çıkarıldı, dışarı bir şey gitmedi.",
+    "busy": "dolu",
 }
 _DAYS = ("Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar")
 _MONTHS = ("Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık")
