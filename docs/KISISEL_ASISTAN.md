@@ -203,7 +203,7 @@ Servis masaüstü oturumu açılmadan başlar (`loginctl enable-linger`, `defaul
 | Özel posta sohbeti | Canlı serviste gerçek bir yazışmayla denendi: cevap Türkçe, sohbet tablosuna kayıt yok, ilk söz sayfa açıkken 1–2 saniye, soğukken 41 saniye |
 | Onay, görev, hatırlatma ve „cevabın hazır“ bildirimi | Test: telefon kopunca iş sürüyor, onay bildirim olarak bekliyor, sonuç haber veriliyor. Hatırlatma canlıda ntfy'a ulaştı (31.12.2026); gerçek bir onay ve görev henüz görülmedi |
 | Komut ve betiklerden gizlenen klasörler | Canlı hesapta ölçüldü (31.12.2026): 22 klasör boş, 4 dosya ve 133 toplantı metni 0 bayt göründü; Git, servisler ve Herdr çalıştı |
-| Toplantı metinlerinde arama | Canlı; 127 metin, 2.536 bölüm. Özetlerden alınan 40 başlığın 39'unda doğru toplantı ilk sırada. Konuşma metninin kendisi: 120 başlıkta ilk 12'ye girme %52'den %83'e, ilk 3'e girme %18'den %57'ye çıktı (kopyada ölçüldü) |
+| Toplantı metinlerinde arama | Canlı; 127 metin, 2.536 bölüm. Özetlerden alınan 40 başlığın 39'unda doğru toplantı ilk sırada. Konuşma metninin kendisi: 120 başlıkta ilk 12'ye girme %52'den %83'e, ilk 3'e girme %18'den %57'ye çıktı (kopyada). Canlıda aynı 40 başlığın 31'inde ilk 12'de, önce 19 |
 | Telefon ekranı | Uydurma verili kopyada, 393 piksel genişlikte ve dokunarak denendi: menü, sohbet, dosya ekleme, geçmiş, görev, hafıza, bildirim, ayarlar. Gerçek telefonda denenmedi |
 | Kullanıcı cevabından öğrenme | Prova, uydurma puanla 12 gün ileri: „Gereksiz“ ve „Zaten biliyorum“ denen iş yeniden söylenmedi, puansız olan 8. gün yeniden söylendi |
 | Türkçe, İngilizce ve Almanca görüntü okuma | Paketler 31.12.2026'da kuruldu, örnek görüntüler okundu (Almancada bir harf yanlış); gerçek bir ekte henüz görülmedi |
