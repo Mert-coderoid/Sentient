@@ -49,6 +49,12 @@ _EN = {
     "said_apart": "Noted: these are two matters.",
     "said_undone": "Noted: these are two matters. The connection is undone.",
     "title": "Suggestion",
+    "kept_agreed": "Agreed to: {words}",
+    "kept_declined": "Turned down: {words}",
+    "kept_rejected": "Turned down: {words}",
+    "kept_problem": "Problem: {words}",
+    "kept_need": "Will need: {words}",
+    "kept_solution": "Solution that worked: {words}",
 }
 _TR = {
     "due_task": "Son gün {day}, {project}: {line}",
@@ -92,6 +98,12 @@ _TR = {
     "said_apart": "Kaydettim: ikisi ayrı iş.",
     "said_undone": "Kaydettim: ikisi ayrı iş. Bağlantıyı geri aldım.",
     "title": "Öneri",
+    "kept_agreed": "Kabul edilen öneri: {words}",
+    "kept_declined": "Reddedilen öneri: {words}",
+    "kept_rejected": "Reddedilen seçenek: {words}",
+    "kept_problem": "Sorun: {words}",
+    "kept_need": "İhtiyaç: {words}",
+    "kept_solution": "İşe yarayan çözüm: {words}",
 }
 _DAYS = ("Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar")
 _MONTHS = ("Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık")

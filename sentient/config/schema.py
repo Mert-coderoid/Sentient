@@ -1474,6 +1474,7 @@ class WorkLogConfig(BaseModel):
     claude_code_dir: str = Field(
         "~/.claude/projects", description="Where Claude Code keeps its sessions. Empty: don't look at them.",
     )
+    codex_dir: str = Field("", description="Where Codex keeps its sessions, usually ~/.codex/sessions. Empty: don't look at them.")
     herdr: bool = Field(True, description="Ask Herdr which coding agents are open and whether one waits for you.")
     joplin_db: str = Field(
         "", description="Joplin's database file, usually ~/.config/joplin-desktop/database.sqlite. Empty: don't look at it.",
@@ -1540,6 +1541,11 @@ class SignalsConfig(BaseModel):
     )
     page_similarity: float = Field(0.65, ge=0.0, le=1.0, description="How closely a note must match a page you are reading.")
     github: bool = Field(False, description="Ask GitHub for reviews and issues that wait for you, through the gh program.")
+    read_sessions: bool = Field(
+        False, description="Read what you type to coding assistants, from now on, each message once: decisions, promises, "
+        "preferences, problems. A model on this computer picks the few that matter; those of projects you share are sorted by "
+        "the check-in's model.",
+    )
     due_days: int = Field(7, ge=1, le=60, description="Notice dates this many days ahead.")
     min_value: float = Field(0.75, ge=0.0, le=1.0, description="How useful a signal must be to be told, from 0 to 1.")
     notices_per_day: int = Field(5, ge=0, le=50, description="At most this many signals are told per day.")

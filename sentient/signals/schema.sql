@@ -119,6 +119,35 @@ CREATE TABLE IF NOT EXISTS signal_coverage (
     PRIMARY KEY (day, source)
 );
 
+-- How far each transcript of a coding assistant was read: see ``talks.Place``.
+CREATE TABLE IF NOT EXISTS talk_places (
+    session     TEXT PRIMARY KEY,
+    path        TEXT NOT NULL,
+    size        INTEGER NOT NULL,
+    stamp       INTEGER NOT NULL,
+    offset      INTEGER NOT NULL,
+    anchor      TEXT NOT NULL,
+    cwd         TEXT NOT NULL,
+    before      TEXT NOT NULL,            -- the assistant's last words, shortened and without secrets
+    at          TEXT NOT NULL
+);
+
+-- Each message the user typed there, once, and what became of it. Its words aren't kept here.
+CREATE TABLE IF NOT EXISTS talk_messages (
+    id          TEXT PRIMARY KEY,
+    session     TEXT NOT NULL,
+    source      TEXT NOT NULL,
+    at          TEXT NOT NULL,
+    mark        TEXT NOT NULL,
+    way         TEXT NOT NULL,
+    sifted      TEXT NOT NULL DEFAULT '', -- why no model needs to see it
+    judged_at   TEXT,                     -- read by the model on this computer
+    picked_at   TEXT,                     -- found worth sorting there
+    sent_at     TEXT,                     -- shown to the check-in's model
+    kept_at     TEXT                      -- it became a memory or a duty, or one more source of one
+);
+CREATE INDEX IF NOT EXISTS idx_talk_messages_at ON talk_messages(at);
+
 CREATE TABLE IF NOT EXISTS signal_counts (
     day     TEXT NOT NULL,
     name    TEXT NOT NULL,

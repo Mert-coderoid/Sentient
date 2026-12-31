@@ -20,19 +20,40 @@ from typing import Any
 
 from sentient.llm.locality import runs_here
 from sentient.memory.vectors import cosine, pack, unpack
+from sentient.signals import talks
 from sentient.signals.dates import named_days
-from sentient.signals.judge import LocalModel, Message, ModelAway, NotJudged, Open, contains, plain
+from sentient.signals.judge import (
+    LINE_CHARS,
+    LocalModel,
+    Message,
+    ModelAway,
+    NotJudged,
+    Open,
+    contains,
+    passages,
+    plain,
+)
 from sentient.signals.readers import NEW_DAYS, Conversation, Event, Note, _hash
+from sentient.signals.texts import say
 from sentient.tools.builtin.time_tool import resolve_tz
 from sentient.worklog.readers import clean
 
 log = logging.getLogger(__name__)
 
-LASTING = ("decision", "rule", "preference", "owns")
+LASTING = ("decision", "rule", "preference", "owns", "rejected", "problem", "need", "solution")
+ANSWERED = ("agreed", "declined")  # what the user said yes or no to: the words are the assistant's, the decision isn't
 NOTE_KINDS = {"promise": "promised", "waiting": "waiting_on_them", "todo": "todo", "research": "research"}
 QUIET_DAYS = {"promised": 3, "todo": 14, "agent_waiting": 0}   # without a day: when a word is worth it
-CANDIDATE, CANDIDATES_SHOWN, SHOWN_AT_MOST = "candidate", 6, 3
-WAITS_FOR_CHECK_IN = f"key LIKE 'line:%' AND json_extract(said, '$.state') = '{CANDIDATE}'"
+CANDIDATE, SHOWN_AT_MOST = "candidate", 3
+CANDIDATES_SHOWN, SHOWN_CHARS = 12, 3600  # of one check-in: together about 1200 tokens
+UNSURE = "unsure"           # picked, but it may say what is known already: that is settled before anyone sorts it
+UNSURE_HOURS = 6            # then it is shown anyway
+WAITS_FOR_CHECK_IN = f"key LIKE 'line:%' AND json_extract(said, '$.state') IN ('{CANDIDATE}', '{UNSURE}')"
+WAITS_FOR_WORK = "key LIKE 'applied:%' AND said = 'null'"  # decisions whose traces in later work weren't looked for yet
+FROM_TALKS = "json_extract(item, '$.message') IS NOT NULL"
+TALK_CHARS, TALK_QUIET, TALKS_PER_DAY = 4000, timedelta(minutes=30), 20  # one question reads a whole stretch of a conversation
+TWIN = timedelta(minutes=10)
+LONG_BEFORE_CHARS = 150
 WAITS_TO_COMPARE = "key LIKE 'compare:%' AND said = 'null'"
 # of a task in Odoo events only show how far it has come: it is over when Odoo says so
 CAN_BE_LINKED = "(done_when IN ('reply', 'their_reply', 'report') AND kind != 'conflict' OR kind IN ('due_task', 'open_task'))"
@@ -68,6 +89,7 @@ class Ledger:
         self.app, self.model, self.allow, self.now = app, model, allow, now
         self.failures = {} if failures is None else failures
         self.asked = 0
+        self._meanings: dict[str, list[float]] = {}  # of the lines that wait, for this look
         self.by_meaning = runs_here(app.config, app.llm.model_for("embedding"))
         self.store = app.store
         self.zone = resolve_tz(app.config.assistant.timezone)
@@ -321,7 +343,7 @@ class Ledger:
     async def pick_lines(self) -> bool:
         """Pick the waiting lines worth sorting: a few at a time, the longest waiting first."""
         rows, size = [], 0
-        for row in await self._next("item IS NOT NULL", LINES_AT_ONCE):
+        for row in await self._next(f"item IS NOT NULL AND NOT ({FROM_TALKS})", LINES_AT_ONCE):
             size += len(json.loads(row["item"])["text"])
             if rows and size > CHARS_AT_ONCE:
                 break
@@ -337,19 +359,176 @@ class Ledger:
             await self._tried([r["key"] for r in rows])
             raise
         for i, (row, item) in enumerate(zip(rows, items, strict=True)):
-            await self.note_seen(row["key"], said={"state": CANDIDATE, "since": self.now.isoformat()} | item if i in picked else None)
+            await self._picked(row["key"], item, i in picked)
         await self._count("notes_read")
         return True
 
+    async def _picked(self, key: str, item: dict, worth: bool) -> None:
+        near = await self._near(key, item) if worth else ""
+        await self.note_seen(key, said={"state": UNSURE if near else CANDIDATE, "since": self.now.isoformat(), "near": near} | item if worth else None)
+
     async def candidates(self) -> dict[str, dict]:
-        """Lines the local model picked that nobody has sorted yet, the longest waiting first. Half of its picks are mere
-        reports, so none counts before the check-in's model has sorted it."""
-        rows = await self.store.fetchall(
-            f"SELECT key, said FROM signal_verdicts WHERE {WAITS_FOR_CHECK_IN} ORDER BY at, rowid LIMIT ?", (CANDIDATES_SHOWN,))
-        return {r["key"]: json.loads(r["said"]) for r in rows}
+        """Lines the local model picked that nobody has sorted yet, the longest waiting first, as many as a check-in has
+        room for. Half of its picks are mere reports, so none counts before the check-in's model has sorted it."""
+        rows = await self.store.fetchall(  # by turns: a day full of sessions doesn't keep the journals waiting
+            f"SELECT key, said FROM signal_verdicts WHERE {WAITS_FOR_CHECK_IN} AND (json_extract(said, '$.state') = '{CANDIDATE}'"
+            " OR json_extract(said, '$.since') < ?)"
+            " ORDER BY ROW_NUMBER() OVER (PARTITION BY json_extract(said, '$.message') IS NULL ORDER BY at, rowid), at, rowid LIMIT ?",
+            ((self.now - timedelta(hours=UNSURE_HOURS)).isoformat(), CANDIDATES_SHOWN))
+        out, room = {}, SHOWN_CHARS
+        for r in rows:
+            line = json.loads(r["said"])
+            room -= len(line["text"][:LINE_CHARS]) + len(line.get("before") or "")
+            if room < 0:
+                break
+            out[r["key"]] = line
+        return out
+
+    # ------------------------------------------------------------------ what the user typed to coding assistants
+    async def take(self, talk: talks.Talk) -> None:
+        """Write down each new message once, then how far it was read: a stop in between only reads them again."""
+        mails: set[str] = set()
+        for r in await self.store.fetchall("SELECT text FROM signal_events WHERE source = 'mail'") if talk.said else []:
+            mails |= passages(r["text"])
+        for s in talk.said:
+            at = datetime.fromisoformat(s.at)
+            # the same one under another id: copied into a resumed session, or typed during work and listed again after it
+            if await self.store.fetchone(
+                    "SELECT 1 FROM talk_messages WHERE id = ? OR (session = ? AND mark = ? AND sifted = '' AND (at = ? OR (at BETWEEN ? AND ? AND 'queued' IN (way, ?))))",
+                    (s.id, s.session, s.mark, s.at, (at - TWIN).isoformat(), (at + TWIN).isoformat(), s.way)):
+                continue
+            parts = [] if s.sifted else talks.pieces(s.text)
+            # mail stays on this computer, also when the user pasted it into a session or the assistant quoted it there
+            kept = [p for p in parts if not passages(p) & mails]
+            before = "" if passages(s.before) & mails else s.before
+            if len(s.text.split()) > talks.SHORT_WORDS:  # says itself what it is about
+                before = before[-LONG_BEFORE_CHARS:]
+            sifted = s.sifted or ("" if kept else "from_a_mail")
+            for i, text in enumerate(kept):
+                await self._wait(f"line:{_hash(s.id, i)}", s.source, "", s.at, {
+                    "text": text, "project": s.project, "source": s.source, "path": s.path, "due": "", "message": s.id, "session": s.session,
+                    "day": at.astimezone(self.zone).date().isoformat(), "before": before if not i else ""})
+            await self.store.execute("INSERT INTO talk_messages(id, session, source, at, mark, way, sifted) VALUES(?,?,?,?,?,?,?)",
+                                     (s.id, s.session, s.source, s.at, s.mark, s.way, sifted))
+        await self._many("INSERT OR REPLACE INTO talk_places(session, path, size, stamp, offset, anchor, cwd, before, at) VALUES(?,?,?,?,?,?,?,?,?)",
+                         [(p.session, p.path, p.size, p.stamp, p.offset, p.anchor, p.cwd, p.before, self.now.isoformat()) for p in talk.places])
+
+    async def _became(self, step: str, *messages: str | None) -> None:
+        await self._many(f"UPDATE talk_messages SET {step}_at = COALESCE({step}_at, ?) WHERE id = ?", [(self.now.isoformat(), m) for m in messages if m])
+
+    async def read_talk(self) -> bool:
+        """Read one stretch of one session in one question, once it is long enough or has come to rest."""
+        if await self.app.signals._used("asked:talks", self.now) >= TALKS_PER_DAY:
+            return False
+        stretches: dict[str, list[tuple[Any, dict]]] = {}
+        for row in await self._next(FROM_TALKS, 1000):
+            item = json.loads(row["item"])
+            stretches.setdefault(item["session"], []).append((row, item))
+        for stretch in stretches.values():
+            chosen, size = [], 0
+            for row, item in stretch:
+                length = len(item["text"]) + len(self._answers(item))
+                if chosen and size + length > TALK_CHARS:
+                    break
+                chosen.append((row, item))
+                size += length
+            if len(chosen) < len(stretch) or datetime.fromisoformat(chosen[-1][0]["written"]) <= self.now - TALK_QUIET:
+                break
+        else:
+            return False
+        try:
+            picked = {i for i, _ in await self._ask(self.model.talk, [
+                " ".join(f"{self._answers(item)}{item['text']}".split()) for _, item in chosen])}
+        except (OutOfTurns, ModelAway):
+            raise
+        except NotJudged:
+            await self._tried([row["key"] for row, _ in chosen])
+            raise
+        for i, (row, item) in enumerate(chosen):
+            await self._picked(row["key"], item, i in picked)
+        await self._became("judged", *(item["message"] for _, item in chosen))
+        await self._became("picked", *(chosen[i][1]["message"] for i in picked))
+        await self._count("talks_read")
+        return True
+
+    @staticmethod
+    def _answers(item: dict) -> str:
+        return f"(answers: {item['before']}) " if item.get("before") else ""
+
+    # ------------------------------------------------------------------ one thing, several sources
+    async def _near(self, key: str, item: dict) -> str:
+        """The memory (its number) or waiting line that may say the same already; "" when none comes close."""
+        meaning = f"{item['project']}: {self._answers(item)}{item['text']}"
+        facts = await self.app.memory.recall(meaning, top_k=1, min_similarity=SAME_DUTY, track=False) if self.app.memory and self.by_meaning else []
+        if facts:
+            return str(facts[0]["id"])
+        others = [(r["key"], json.loads(r["said"])) for r in await self.store.fetchall(
+            f"SELECT key, said FROM signal_verdicts WHERE {WAITS_FOR_CHECK_IN} AND key != ? ORDER BY at DESC, rowid DESC LIMIT {VECTORS_AT_ONCE}", (key,))]
+        others = [(k, o) for k, o in others if o["project"] == item["project"]]
+        new = {key: meaning} | {k: f"{o['project']}: {self._answers(o)}{o['text']}" for k, o in others if k not in self._meanings}
+        vectors = await self._vectors(list(new.values())) if others else None
+        if not vectors:
+            return ""
+        self._meanings |= dict(zip(new, vectors, strict=True))
+        score, best = max((cosine(self._meanings[key], self._meanings[k]), k) for k, _ in others)
+        return best if score >= SAME_DUTY else ""
+
+    async def unite(self) -> bool:
+        """Settle one picked line that may repeat what is known: then the known thing gets one more source, and nobody has
+        to sort it again."""
+        row = await self.store.fetchone(
+            f"SELECT key, said FROM signal_verdicts WHERE key LIKE 'line:%' AND json_extract(said, '$.state') = '{UNSURE}' ORDER BY at, rowid LIMIT 1")
+        if row is None:
+            return False
+        line = json.loads(row["said"])
+        fact = await self.app.memory.get_fact(int(line["near"])) if line["near"].isdigit() and self.app.memory else None
+        other = None if line["near"].isdigit() else await self.store.fetchone(f"SELECT said FROM signal_verdicts WHERE key = ? AND {WAITS_FOR_CHECK_IN}", (line["near"],))
+        known = json.loads(other["said"]) if other else None
+        older = fact["content"] if fact else f"{self._answers(known)}{known['text']}" if known else ""
+        same = bool(older) and await self._ask(self.model.relate, older, f"{self._answers(line)}{line['text']}") == "same"
+        if same and fact:
+            await self._link(fact["id"], [line])
+        elif same:
+            known["also"] = [*known.get("also", []), {k: line[k] for k in ("text", "project", "source", "path", "day", "message") if k in line}]
+            await self.store.execute("UPDATE signal_verdicts SET said = ? WHERE key = ? AND mark = ''", (json.dumps(known, ensure_ascii=False), line["near"]))
+        await self.store.execute("UPDATE signal_verdicts SET said = ? WHERE key = ? AND mark = ''",
+                                 (json.dumps(line | {"state": "same" if same else CANDIDATE}, ensure_ascii=False), row["key"]))
+        if same:
+            await self._count("said_again")
+        return True
+
+    async def _link(self, fact: int, lines: list[dict]) -> None:
+        for line in lines:
+            await self.app.memory.link_sources(fact, [line["source"]], refs={line["source"]: self._ref(line, line.get("says", "same"))})
+        await self._became("kept", *(line.get("message") for line in lines))
+
+    async def applied(self) -> bool:
+        """Look once, a day later, whether work shows that a decision was carried out. Done and proven are two things: the
+        source says which."""
+        row = await self.store.fetchone(f"SELECT key FROM signal_verdicts WHERE {WAITS_FOR_WORK} AND at < ? ORDER BY at, rowid LIMIT 1",
+                                        ((self.now - timedelta(days=1)).isoformat(),))
+        if row is None:
+            return False
+        fact = await self.app.memory.get_fact(int(row["key"].split(":")[1])) if self.app.memory else None
+        stage, vector = "", await self._vector(fact["content"]) if fact else None
+        if vector:
+            events = await self.store.fetchall(
+                "SELECT * FROM signal_events WHERE source IN ('git', 'claude_code') AND private = 0 AND project = ? AND at >= ? AND vector IS NOT NULL",
+                (fact["content"].split(":")[0], self._at(date.fromisoformat(_day(fact)))))
+            score, best = max(((cosine(vector, unpack(e["vector"])), i) for i, e in enumerate(events)), default=(0.0, 0))
+            if score >= ALIKE:
+                said = await self._ask(self.model.stage, fact["content"], events[best]["text"])
+                if said not in ("", "none", "planned"):
+                    e, stage = events[best], events[best]["stage"] or said
+                    await self.app.memory.link_sources(fact["id"], [e["source"]], refs={e["source"]: {
+                        "kind": "note", "title": f"{e['project']}, {e['at'][:10]}", "quote": e["text"], "day": e["at"][:10], "says": stage, "ref": e["ref"]}})
+        await self.note_seen(row["key"], said=stage or "no trace")
+        await self._count(f"decision:{'proven' if stage in ('tested', 'live') else 'carried_out' if stage else 'no_trace'}")
+        return True
 
     async def not_sorted(self, shown: dict[str, dict]) -> None:
         """The check-in's model said nothing about these. Shown often enough, they make room for the next ones."""
+        await self._became("sent", *(line.get("message") for line in shown.values()))
         for key, line in shown.items():
             times = line.get("shown", 0) + 1
             gone = times >= SHOWN_AT_MOST
@@ -362,12 +541,13 @@ class Ledger:
         """Store what the check-in's model made of the lines it was shown. Its words must stand in the line; a line it
         left out was a report."""
         said = {str(a.get("id")): a for a in answers if isinstance(a, dict)} if isinstance(answers, list) else {}
+        await self._became("sent", *(line.get("message") for line in shown.values()))
         for key, line in shown.items():
             answer = said.get(key.removeprefix("line:"), {})
             kind, words = answer.get("kind"), clean(answer.get("words"), 400)
-            if not contains(line["text"], words):
+            if not contains((line.get("before") or "") if kind in ANSWERED else line["text"], words):
                 kind = None
-            if kind in LASTING:
+            if kind in LASTING + ANSWERED:
                 await self._learn(line, words, kind)
             elif kind in NOTE_KINDS:
                 by = str(answer.get("by") or "").strip()
@@ -379,6 +559,8 @@ class Ledger:
                     person=by if others else "", done_when="report")
             else:
                 kind = None
+            if kind:
+                await self._became("kept", line.get("message"), *(a.get("message") for a in line.get("also", [])))
             await self.note_seen(key, said=line | {"state": kind or "report"})
             await self._count("note_lines_kept" if kind else "note_lines_dropped")
 
@@ -389,19 +571,32 @@ class Ledger:
             return
         folder = await self.store.fetchone(
             "SELECT d.id, d.scope FROM folders d WHERE ? LIKE d.path || '/%' ORDER BY LENGTH(d.path) DESC LIMIT 1", (line["path"],))
-        ref = {"kind": "note", "title": f"{line['project']}, {line['day']}", "path": line["path"], "quote": line["text"], "day": line["day"],
-               "says": kind, **({"folder_id": folder["id"]} if folder else {})}
+        ref = self._ref(line, kind) | ({"folder_id": folder["id"]} if folder else {})
+        if kind in ("rejected", "problem", "need", "solution", *ANSWERED):
+            words = say(self.app.config.assistant.language, f"kept_{kind}", words=words)
         saved = await memory.remember(f"{line['project']}: {words}", source=f"folder:{folder['id']}" if folder else line["source"],
                                       use_llm=False, scope=folder["scope"] if folder else None, ref=ref)
+        if saved.get("id") is not None:
+            await self._link(saved["id"], line.get("also", []))
         if saved["action"] != "ADD":
             return
         await self._count(f"learned:{kind}")
+        if kind in ("decision", "rule", "solution", "agreed"):
+            await self.note_seen(f"applied:{saved['id']}")
         near = await memory.recall(saved["content"], top_k=COMPARED + 1, min_similarity=ALIKE, track=False)
         for other in [n for n in near if n["id"] != saved["id"]][:COMPARED]:
             await self.note_seen(f"compare:{saved['id']}:{other['id']}")
 
+    @staticmethod
+    def _ref(line: dict, kind: str) -> dict:
+        """Where it was said. For a yes or no also what the user answered to: the proposal stays the assistant's."""
+        return {"kind": "note", "title": f"{line['project']}, {line['day']}", "path": line["path"], "quote": line["text"], "day": line["day"],
+                "says": kind, **({"by": "user"} if line.get("message") else {}), **({"answers": line["before"]} if line.get("before") else {})}
+
     async def compare(self) -> bool:
         """Settle how a new memory relates to an older one. The later day wins, not the one learned later."""
+        if await self.unite():
+            return True
         rows = await self.store.fetchall(f"SELECT key FROM signal_verdicts WHERE {WAITS_TO_COMPARE} ORDER BY at, rowid LIMIT 1")
         for row in rows:
             a, b = [await self.app.memory.get_fact(int(i)) for i in row["key"].split(":")[1:]]
@@ -415,7 +610,7 @@ class Ledger:
                     await self._conflict(older, newer)
                 await self._count(f"relation:{relation}")
             await self.note_seen(row["key"], said=relation)
-        return bool(rows)
+        return bool(rows) or await self.applied()
 
     async def _conflict(self, older: dict, newer: dict) -> None:
         """Both stay true until the user says otherwise; the check-in decides whether it is worth a word."""

@@ -97,13 +97,13 @@ async def test_a_check_in_sorts_note_lines_without_a_request_of_its_own(app, loc
 
 async def test_lines_the_check_in_says_nothing_about_make_room(app, local):
     line = {"state": "candidate", "text": "We keep the old oven.", "project": "garden", "source": "journal", "path": "/x", "day": "2026-09-15", "due": ""}
-    for i in range(8):
+    for i in range(14):
         at = datetime(2026, 9, 1 + i, tzinfo=UTC).isoformat()  # days old: still waiting
         await app.store.execute("INSERT INTO signal_verdicts(key, mark, said, at) VALUES(?, '', ?, ?)", (f"line:{i}", json.dumps(line), at))
     now = datetime.now(UTC)
     for _ in range(3):
         shown = await app.signals.note_lines(now)
-        assert list(shown) == [f"line:{i}" for i in range(6)]
+        assert list(shown) == [f"line:{i}" for i in range(12)]
         await app.signals.sort_notes(shown, None, now)
-    assert list(await app.signals.note_lines(now)) == ["line:6", "line:7"]
-    assert (await app.signals.report(1))["judged_locally"]["note_lines_not_sorted"] == 6
+    assert list(await app.signals.note_lines(now)) == ["line:12", "line:13"]
+    assert (await app.signals.report(1))["judged_locally"]["note_lines_not_sorted"] == 12

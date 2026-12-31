@@ -33,7 +33,7 @@ _PRIVATE = [
         # a word for a secret, then its value: anything after a colon or equals sign, else something with a digit in it
         rf"\b{_SECRET_WORD}\w*(?:[ \t]+\w+)?\s*[:=]\s*\S+",
         rf"\b{_SECRET_WORD}\w*\W{{1,12}}(?:\w+\W+)?(?=\S*\d)\S+",
-        r"\b(?:kod|code)\w*\W{1,4}(?:\w+\W+)?\d{4,8}\b",
+        r"(?:kod|code)\w*\W{1,4}(?:\w+\W+)?\d{4,8}\b",
         r"\b\d{4,8}\b(?=\W{0,3}(?:\w+\W+){0,3}(?:kod|code|tan|pin)\w*)",
         r"(?!\d{4}-\d\d-\d\d\b|\d\d?\.\d\d?\.\d{4}\b)(?<![\w.])\+?\d[\d ()/-]{7,}\d",
         r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,}",

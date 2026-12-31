@@ -31,7 +31,7 @@ import httpx
 
 from sentient.llm.limits import CallLimits
 from sentient.services import Service
-from sentient.signals import ledger, readers
+from sentient.signals import ledger, readers, talks
 from sentient.signals.judge import LocalModel, ModelAway, NotJudged, copies, translate
 from sentient.signals.ledger import Ledger, OutOfTurns
 from sentient.signals.readers import Event, Found, Mailbox, Signal
@@ -51,7 +51,7 @@ CERTAIN = 0.85              # told at once; below this a shared one waits for th
 SAMPLE_EVERY_S = 600
 KEEP_DAYS = 90
 JUDGED_PER_LOOK = 4         # 5 to 90 s each without a graphics card; what was begun is finished
-SHARES = {"mail": 2, "claude_code": 1, "links": 1, "memory": 1, "notes": 1}  # of the day's questions, while all have work
+SHARES = {"mail": 2, "claude_code": 1, "links": 1, "memory": 1, "notes": 1, "talks": 1}  # of the day's questions, while all have work
 EVENT_DAYS = 30
 CATCH_UP_DAYS = 30          # after a break, look back at most so far
 TELL_AGAIN_DAYS = 7
@@ -90,6 +90,10 @@ def _files(folder: Path, name: str) -> dict[str, float]:
 
 def _hours(value: timedelta) -> float:
     return round(value.total_seconds() / 3600, 1)
+
+
+def _messages(projects: Projects, source: str, folder: str, places: dict[str, talks.Place], start: datetime) -> Found:
+    return Found(talks=[talks.read(projects, source, folder, places, start)])
 
 
 def _iso(value: datetime) -> str:
@@ -219,6 +223,12 @@ class SignalService(Service):
             jobs["joplin"] = (readers.joplin, (projects, work.joplin_db, work.joplin_notebooks, today, cfg.due_days, since("joplin", readers.NEW_DAYS)))
         if work.odoo_database:
             jobs["odoo"] = (readers.odoo_tasks, (projects, work.odoo_database, work.odoo_projects, tell, now, today, cfg.due_days, await self._open_keys("odoo")))
+        if cfg.read_sessions and cfg.judge_model:
+            start = await self._talks_since(now)
+            places = {r["session"]: talks.Place(**{k: v for k, v in dict(r).items() if k != "at"}) for r in await self.app.store.fetchall("SELECT * FROM talk_places")}
+            for source, folder in (("claude_code", work.claude_code_dir), ("codex", work.codex_dir)):
+                if folder:
+                    jobs[f"{source}_messages"] = (_messages, (projects, source, folder, places, start))
         if cfg.github:
             jobs["github"] = (readers.github, (projects, tell, await self._open_keys("github")))
 
@@ -239,6 +249,13 @@ class SignalService(Service):
         if cfg.browser_histories:
             found.signals += await self._pages(projects, tell, now)
         return found, failed
+
+    async def _talks_since(self, now: datetime) -> datetime:
+        """The start of the day the user turned this on: what was said before isn't read."""
+        if not (since := await self.app.store.get_meta("signals.talks_since")):
+            since = _iso(self._now_local(now).replace(hour=0, minute=0, second=0, microsecond=0))
+            await self.app.store.set_meta("signals.talks_since", since)
+        return max(datetime.fromisoformat(since), now - timedelta(days=KEEP_DAYS - 1))  # older ids aren't known any more
 
     async def _cover(self, found: Found, now: datetime) -> None:
         """Keep how much of each source was seen, read, left out, still waits or can't be read: the last look of a day."""
@@ -264,7 +281,9 @@ class SignalService(Service):
         return out
 
     async def _open_keys(self, source: str) -> set[str]:
-        return {r["key"] for r in await self.app.store.fetchall("SELECT key FROM signals WHERE source = ? AND closed_at IS NULL", (source,))}
+        """What this source said is open and can take back itself, not what the user noted there."""
+        return {r["key"] for r in await self.app.store.fetchall(
+            "SELECT key FROM signals WHERE source = ? AND closed_at IS NULL AND key NOT LIKE 'note:%'", (source,))}
 
     async def _timed(self, what: str, ms: int, now: datetime) -> None:
         await self.count(f"ms:{what}", ms, now)
@@ -313,6 +332,8 @@ class SignalService(Service):
                 return
             await book.settle_conflicts()
             await book.queue(found.conversations, found.notes, failed)
+            for talk in found.talks:
+                await book.take(talk)
             await book.remember(found.events + [
                 Event(f"line:{line.key(n.project)}", n.source, n.project, n.private, _iso(min(now, book.end_of(line.said))), line.text)
                 for n in found.notes for line in n.lines if (book.today - line.said).days <= n.days])
@@ -320,13 +341,15 @@ class SignalService(Service):
             here = {c.key: c for c in found.conversations}
             lanes: dict[str, Callable] = {
                 "mail": lambda: book.read_next("mail", here), "claude_code": lambda: book.read_next("claude_code", here),
-                "links": book.link, "memory": book.compare, "notes": book.pick_lines}
+                "links": book.link, "memory": book.compare, "notes": book.pick_lines, "talks": book.read_talk}
             used = {name: await self._used(f"asked:{name}", now) for name in lanes}
             while left > 0 and lanes:
                 lane = min(lanes, key=lambda name: used[name] / SHARES[name])
                 try:
                     if not await lanes[lane]():
                         del lanes[lane]
+                    elif lane in ("notes", "talks"):  # what was picked may repeat a memory
+                        lanes["memory"] = book.compare
                 except OutOfTurns:  # the others may still have work without a question
                     del lanes[lane]
                 except ModelAway as exc:
@@ -398,6 +421,9 @@ class SignalService(Service):
         for table in ("signal_evidence", "signal_closings"):
             await store.execute(f"DELETE FROM {table} WHERE key NOT IN (SELECT key FROM signals)")
         await store.execute(f"DELETE FROM signal_verdicts WHERE at < ? AND NOT ({ledger.WAITS_FOR_CHECK_IN}) AND NOT ({ledger.WAITS_TO_COMPARE})", (old_day,))
+        await store.execute("DELETE FROM talk_messages WHERE at < ? AND id NOT IN (SELECT json_extract(item, '$.message') FROM signal_waiting WHERE item IS NOT NULL AND "
+                            f"{ledger.FROM_TALKS})", (old_day,))
+        await store.execute("DELETE FROM talk_places WHERE at < ?", (old_day,))
         await store.execute("DELETE FROM signal_events WHERE at < ? AND checked_at IS NOT NULL", (_iso(now - timedelta(days=EVENT_DAYS)),))
         await store.execute("DELETE FROM resource_samples WHERE at < ?", (old_day,))
         await store.execute("DELETE FROM signal_coverage WHERE at < ?", (old_day,))
@@ -752,6 +778,8 @@ class SignalService(Service):
             "waiting": await self._waiting(now), "delays": await self._delays(since),
             "withdrawn": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("withdrawn:")},
             "coverage": await self.coverage(), "names_to_check": await self._names_to_check(),
+            "typed_to_assistants": await self._talk_numbers(since), "decisions": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("decision:")},
+            "said_again": counts.get("said_again", 0), "tokens_per_call": await self._call_sizes(since),
             "links": await self._link_numbers(since), "closings": await self._closing_numbers(since), "storage": await self._storage(),
             "duties": await self._duty_numbers(counts, now),
             "learned": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("learned:")},
@@ -767,6 +795,24 @@ class SignalService(Service):
             "models": await asyncio.to_thread(CallLimits(limits).usage, first.isoformat()) if limits.enabled else [],
             "resources": _use(samples),
         }
+
+    async def _talk_numbers(self, since: str) -> dict[str, dict]:
+        """What became of the messages typed since then. ``seen`` is sifted, waiting and judged together; picked, sent and
+        remembered are parts of judged."""
+        out: dict[str, dict] = {}
+        for r in await self.app.store.fetchall(
+                "SELECT source, COUNT(DISTINCT session) AS sessions, COUNT(*) AS seen, SUM(sifted = '' AND judged_at IS NULL) AS waiting,"
+                " COUNT(judged_at) AS judged, COUNT(picked_at) AS picked, COUNT(sent_at) AS sent, COUNT(kept_at) AS remembered"
+                " FROM talk_messages WHERE at >= ? GROUP BY source", (since,)):
+            sifted = {s["sifted"]: s["n"] for s in await self.app.store.fetchall(
+                "SELECT sifted, COUNT(*) AS n FROM talk_messages WHERE at >= ? AND source = ? AND sifted != '' GROUP BY 1", (since, r["source"]))}
+            out[r["source"]] = {k: v for k, v in dict(r).items() if k != "source"} | {"sifted": sifted}
+        return out
+
+    async def _call_sizes(self, since: str) -> dict[str, dict]:
+        """Input tokens of the calls to paid models: how many calls, the usual and the largest one."""
+        return {r["model"]: {"calls": r["n"], "usual": round(r["usual"] or 0), "largest": r["largest"]} for r in await self.app.store.fetchall(
+            "SELECT model, COUNT(*) AS n, AVG(prompt_tokens) AS usual, MAX(prompt_tokens) AS largest FROM usage WHERE created_at >= ? AND model NOT LIKE 'ollama/%' GROUP BY model", (since,))}
 
     async def _names_to_check(self) -> list[str]:
         """Folders that may belong to another project: until the settings say so, they count as projects of their own."""

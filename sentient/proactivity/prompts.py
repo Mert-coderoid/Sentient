@@ -205,6 +205,11 @@ out. Add a key "notes" to your JSON, a list with one object for each line that m
   "waiting" (somebody else has to do it), "todo" (the user has to do it), "research" (a question still being looked into)
 - by: the name of whoever has to do it, as written in the line, or ""
 - words: the sentence that says it, copied word for word from the line
+Lines with typed_by_user are what the user typed to a coding assistant. More kinds for them: "rejected" (an option the
+user turned down), "problem" (it keeps going wrong), "need" (the user will need it in future), "solution" (it worked and
+helps elsewhere). An order for that moment is nothing to keep, and no "todo" unless it was put off. answers is what the
+assistant had said before: its proposal, never the user's opinion. Only if the line clearly accepts or refuses it, use
+"agreed" or "declined" and copy as words the sentence of answers that says to what.
 An idea or question is no decision, and a request of somebody is no promise of the user. If you have nothing to suggest,
 answer {"actionable": false, "notes": [...]} instead of NO_REPLY.
 """

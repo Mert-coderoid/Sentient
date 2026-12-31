@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import httpx
 import pytest
@@ -24,6 +25,7 @@ class LocalModels:
         self.proven, self.languages, self.status = "yes", [], 200
         self.says = "done"  # what the words in ``settled`` state
         self.other = "\0"   # a duty that is always another matter
+        self.pick = None    # picks the lines with this in them, instead of ``kinds``
         self.broken = "\0"  # a text it answers with nonsense
         self.translation = "Ann'e planı gönder."
 
@@ -38,7 +40,8 @@ class LocalModels:
             return httpx.Response(200, json={"message": {"content": "nonsense"}})
         said = {
             "summary": {"summary": "s", "open": self.open}, "quote": {"quote": self.settled, "says": self.says if self.settled else "none"},
-            "lines": {"lines": self.kinds}, "relation": {"relation": self.relation}, "added": {"added": "", "proven": self.proven},
+            "lines": {"lines": self.kinds if self.pick is None else [
+                {"line": int(n), "kind": "decision"} for n, text in re.findall(r"(?m)^(\d+)\. (.*)$", self.texts[-1]) if self.pick in text]}, "relation": {"relation": self.relation}, "added": {"added": "", "proven": self.proven},
             "same_matter": {"same_matter": "no" if self.other in self.texts[-1] else self.stage[0], "stage": self.stage[1]},
             "language": {"language": self.languages[0] if self.languages else "Turkish"},
         }[fields[0]]

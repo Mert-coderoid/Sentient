@@ -67,7 +67,7 @@ from sentient.proactivity.prefilter import (
     in_quiet_hours,
 )
 from sentient.services import Service, cancel_tasks
-from sentient.signals.judge import NotJudged
+from sentient.signals.judge import LINE_CHARS, NotJudged
 from sentient.signals.texts import language_name, say
 from sentient.store.db import new_id
 from sentient.tools.base import Risk
@@ -93,7 +93,6 @@ BRIEF_RUN_MAX = timedelta(hours=1)  # a brief still running after this long is s
 SOON = timedelta(hours=12)        # a change to something this near is told now, also when it is already tomorrow
 SAME_MEANING = 0.8                # cosine from which two suggestions say the same
 MIN_QUOTE = 12
-NOTE_LINE_CHARS = 300
 # parts of a check-in that are Sentient's own words, not something it knows
 _NOT_EVIDENCE = {"user", "suggestions_already_made_last_24h", "user_preferences"}
 URGENT_SIGNAL = 0.8               # a signal this useful may start a check between the set times
@@ -1946,7 +1945,8 @@ class ProactiveEngine(Service):
             system += prompts.HEARTBEAT_CONFIDENCE_NOTE.format(threshold=self.threshold_for(0))
         note_lines = await self.app.signals.note_lines(now) if only_new else {}
         if note_lines:  # sorted along with the check: no request of its own
-            situation["note_lines"] = [{"id": key.removeprefix("line:"), "day": n["day"], "project": n["project"], "line": n["text"][:NOTE_LINE_CHARS]}
+            situation["note_lines"] = [{"id": key.removeprefix("line:"), "day": n["day"], "project": n["project"], "line": n["text"][:LINE_CHARS]}
+                                       | ({"typed_by_user": True} if n.get("message") else {}) | ({"answers": n["before"]} if n.get("before") else {})
                                        for key, n in note_lines.items()]
             system += prompts.NOTE_LINES_NOTE
         await count("asked")
