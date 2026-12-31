@@ -76,6 +76,15 @@ async def test_a_task_is_told_by_its_name(app, post, event):
     assert "Fatura klasörü" in body["message"] and "web page" not in body["message"] and body["click"].endswith("/#/tasks/t1")
 
 
+async def test_a_coding_agent_that_is_done_or_waits_is_told_by_its_project(app, post):
+    for event in ("agent_done", "agent_waits"):
+        await app.notifications.create("info", "x", payload={"event": event, "project": "garden", "session_id": "s1"})
+    assert await app.ntfy.send_notices() == 2
+    done, waits = bodies(post)
+    assert done["message"].startswith("garden: Kodlama oturumu verdiğin görevi bitirdi") and done["click"].endswith("/#/chat/s1")
+    assert waits["message"].startswith("garden: Kodlama oturumu durdu") and waits["priority"] == 4
+
+
 async def test_everything_else_stays_in_the_app_and_night_is_quiet(app, post):
     await app.notifications.create("info", "x", payload={"event": "something"})
     await app.notifications.create("info", "x")
