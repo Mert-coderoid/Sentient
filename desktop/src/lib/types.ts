@@ -2288,6 +2288,55 @@ export interface MeetingList {
   problem: string | null
 }
 
+export interface HandsetMessage {
+  id: number
+  who: string
+  text: string
+  at: ISODate
+  late: boolean // it was showing already when the phone came into reach
+}
+
+export interface HandsetChat {
+  id: string
+  app: string
+  name: string
+  group: boolean
+  messages: number
+  last: HandsetMessage
+}
+
+export interface HandsetCall {
+  id: number
+  at: ISODate
+  number: string
+  name: string
+  app: string // '' for an ordinary call
+  late: boolean
+  seen_at: ISODate | null
+  settled_at: ISODate | null
+  settled_as: 'spoken' | 'returned' | 'no_need' | null
+  wrote_at: ISODate | null
+}
+
+export interface HandsetGap {
+  since: ISODate
+  till: ISODate | null
+  why: 'away' | 'off'
+  came_later: number
+}
+
+export interface Handset {
+  enabled: boolean
+  here: boolean
+  problem: string | null
+  heard_at: ISODate | null
+  keep_days: number
+  chats: HandsetChat[]
+  calls: HandsetCall[]
+  gaps: HandsetGap[]
+  dropped: Record<string, number>
+}
+
 export interface PrivateChat {
   notice: { id: string; message: string; created_at: ISODate }
   messages: { id: number; role: 'user' | 'assistant'; text: string; at: ISODate }[]

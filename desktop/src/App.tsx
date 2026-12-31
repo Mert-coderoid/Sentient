@@ -10,6 +10,7 @@ import { PhoneLogin } from '@/components/shell/PhoneLogin'
 import { TooltipProvider } from '@/components/ui'
 import { ChannelsPage } from '@/features/channels/ChannelsPage'
 import { ChatPage } from '@/features/chat/ChatPage'
+import { HandsetPage } from '@/features/handset/HandsetPage'
 import { MeetingsPage } from '@/features/meetings/MeetingsPage'
 import { PrivateChatPage } from '@/features/chat/PrivateChatPage'
 import { holdScreenShare } from '@/features/chat/screenShare'
@@ -72,6 +73,7 @@ export function App() {
                     <Route path="/chat/:sessionId" element={<ChatPage />} />
                     <Route path="/private/:noticeId" element={<PrivateChatPage />} />
                     <Route path="/meetings" element={<MeetingsPage />} />
+                    <Route path="/handset" element={<HandsetPage />} />
                     <Route path="/tasks" element={<TasksPage />} />
                     <Route path="/tasks/:taskId" element={<TasksPage />} />
                     <Route path="/activity" element={<ActivityPage />} />

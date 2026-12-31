@@ -4397,3 +4397,13 @@ For the user's own screen. The MCP token does not open these, and no tool calls 
 - `POST /api/meetings/search` `{query, project?, everywhere?}` → `{results: [meeting + {passages: [{text, heading}]}], within}`.
   `within`: the projects the question named, which it was narrowed to; `everywhere` turns that off.
 - `POST /api/meetings/text` `{file}` → `{text}`, or 404 when it isn't one of the meeting texts.
+
+## 26. What the phone announced (owner: handset)
+
+For the user's own screen: no tool and no MCP token gets here. Everything stays in `private/phone.db`.
+
+- `GET /api/handset` → `{enabled, here, problem, heard_at, keep_days, chats: [{id, app, name, group, messages, last}], calls: [{id, at, number,
+  name, app, late, seen_at, settled_at, settled_as, wrote_at}], gaps: [{since, till, why, came_later}], dropped: {reason: count}}`. `late`: it was
+  showing already when the phone came into reach. `why`: `away` (the phone) or `off` (this computer or Sentient).
+- `GET /api/handset/chats/{id}` → `{messages: [{id, who, text, at, late}]}`, the last 300, oldest first.
+- `POST /api/handset/calls/{id}` `{answer: "returned" | "no_need" | null}` → `{ok}`; `null` opens it again.

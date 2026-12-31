@@ -1,0 +1,366 @@
+"""Messages and calls the user's phone announces, for the user's own screen only.
+
+They live in a database file of their own, like meeting texts and for the same reason: whatever hands text to a model reads
+the main database and cannot reach this one. This package calls no model and has no tool. A message is sifted before it
+is written (``sift``). Nothing is sent to the phone."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import html
+import logging
+import re
+from collections import OrderedDict
+from contextlib import aclosing
+from datetime import UTC, datetime, timedelta
+from difflib import SequenceMatcher
+from pathlib import Path
+from typing import Any
+
+from sentient import paths
+from sentient.handset import sift
+from sentient.handset.events import Call, Gone, NoPhone, Reach, Showing
+from sentient.services import Service
+from sentient.store.db import Store
+from sentient.worklog import readers
+
+log = logging.getLogger(__name__)
+
+BEAT_S = 60
+SILENT = timedelta(minutes=3)      # no sign of life for so long: this program or the computer was off or asleep
+SHORT = timedelta(minutes=1)       # a break this short is not worth a word
+CATCHING_UP = timedelta(minutes=1)  # what shows up right after the phone came back was there before
+RINGS = timedelta(minutes=2)       # a call that rang and wasn't missed by then was answered
+SAME_CALL = timedelta(minutes=3)   # the call and its notification
+SAME_CALL_LATE = timedelta(days=1)
+STILL_OPEN = timedelta(days=14)
+CLEARED = timedelta(minutes=1)     # taken away and shown again this soon is the same notification
+ANSWERED_WITHIN = timedelta(hours=1)  # a short message this soon after one about a password may be the password
+TAIL = 30                          # messenger notifications hold at most the last 25 messages
+RETRY_S = 30
+
+_COUNT = re.compile(r"\s*\((?:\d+|\d+ [^()]{1,30})\)\s*$")  # "Family (3 messages)"
+_MISSED = re.compile(r"cevapsız[^\n:]*(?:arama|çağrı)\w*|missed (?:(?:voice|video|group|phone) )*calls?|verpasste[rs]?[^\n:]*anrufe?|entgangene[rs]? anrufe?",
+                     re.IGNORECASE)
+_SENDER = re.compile(r"^<b>(.*?)</b>\n", re.DOTALL)
+
+
+def _iso(at: datetime) -> str:
+    return at.astimezone(UTC).isoformat(timespec="seconds")
+
+
+def messages(note: Showing) -> list[tuple[str, str]]:
+    """``(who, text)`` of each message a notification shows, oldest first. KDE Connect joins them into one text and names a
+    sender only where it changes."""
+    if not note.chat:
+        return [(note.title, note.text)] if note.text.strip() else []
+    who, out = "" if note.group else _COUNT.sub("", note.title), []
+    for piece in note.text.split("<br/>"):
+        if m := _SENDER.match(piece):
+            who, piece = html.unescape(m[1]), piece[m.end():]
+        if piece.strip():
+            out.append((who, html.unescape(piece)))
+    return out
+
+
+def chat_id(note: Showing) -> str:
+    """The same conversation keeps its id. Android's tag keeps two people with one name apart, and the name keeps two people
+    apart whose app gives every notification the same tag."""
+    tag = note.key.split("|", 3)[3].rsplit("|", 1)[0]
+    return hashlib.sha256(f"{note.app}\n{tag}\n{_COUNT.sub('', note.title).casefold()}".encode()).hexdigest()[:24]
+
+
+def fresh(before: list[tuple[str, str]], now: list[tuple[str, str]]) -> list[int]:
+    """Which of the messages showing now weren't there before."""
+    steps = SequenceMatcher(None, before, now, autojunk=False).get_opcodes()
+    return [i for what, _, _, start, end in steps if what in ("insert", "replace") for i in range(start, end)]
+
+
+def _digits(number: str) -> str:
+    return re.sub(r"\D", "", number)
+
+
+def same_person(a: dict, b: dict) -> bool:
+    """By the end of the number, because one call says +49 170 and the next 0170; by name only when a number is missing."""
+    if a["number"] and b["number"]:
+        return a["number"][-9:] == b["number"][-9:]
+    return bool(a["name"]) and a["name"].casefold() == b["name"].casefold()
+
+
+class HandsetService(Service):
+    name = "handset"
+
+    def __init__(self, app: Any):
+        super().__init__(app)
+        self.store = Store(paths.home() / "private" / "phone.db")
+        self._open = False
+        self._here = False
+        self._since = datetime.min.replace(tzinfo=UTC)  # when the phone came into reach
+        self._beat = datetime.min.replace(tzinfo=UTC)
+        self._shown: dict[str, list[tuple[str, str]]] = {}  # what each notification held when last seen: kept words only
+        self._cleared: dict[str, datetime] = {}
+        self._sifted: OrderedDict[bytes, None] = OrderedDict()  # so that a dropped message is counted once
+        self._rings: dict[str, tuple[datetime, dict]] = {}
+        self.problem: str | None = None
+        self.heard_at: str | None = None
+
+    @property
+    def cfg(self) -> Any:
+        return self.app.config.handset
+
+    # ------------------------------------------------------------------ lifecycle
+    async def start(self) -> None:
+        if not self.cfg.enabled:
+            return
+        await self.open()
+        if self.app.enable_background:
+            self._loops.append(asyncio.create_task(self._run(), name="handset:listen"))
+
+    async def open(self, now: datetime | None = None) -> None:
+        now, file = now or datetime.now(UTC), self.store.path
+        file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        file.parent.chmod(0o700)
+        file.touch(mode=0o600)
+        await self.store.open()
+        await self.store.db.executescript(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
+        self._open = True
+        if (last := await self.store.get_meta("handset.beat")) is None:
+            await self._sign(now)  # the very first time: nothing was missed before
+            return
+        self._beat = datetime.fromisoformat(last)
+        await self.beat(now)
+
+    async def stop(self) -> None:
+        await super().stop()
+        if self._open:
+            self._open = False
+            await self.store.close()
+
+    async def _run(self) -> None:
+        while True:
+            try:
+                from jeepney.io.asyncio import (
+                    open_dbus_router,  # Linux only, so never when the program starts
+                )
+
+                from sentient.handset.bus import Phone
+
+                readers.learn_secrets(self.app.config.worklog.secret_files)  # without them nobody would notice what gets through
+                async with open_dbus_router() as router:
+                    device = self.cfg.device or await Phone.only_one(router)
+                    phone = Phone(router, device, [*self.cfg.message_apps, *self.cfg.call_apps])
+                    async with aclosing(phone.listen()) as events:
+                        async for event in events:
+                            self.problem = None
+                            await self.take(event)
+            except (NoPhone, readers.Unavailable) as exc:
+                self.problem = str(exc)
+            except Exception as exc:
+                self.problem = "KDE Connect can't be reached."
+                log.warning("the phone can't be heard: %s", type(exc).__name__)  # never its words
+            await self.take(Reach(False))
+            await asyncio.sleep(RETRY_S)
+
+    # ------------------------------------------------------------------ what comes in
+    async def take(self, event: Showing | Gone | Call | Reach, now: datetime | None = None) -> None:
+        now = now or datetime.now(UTC)
+        if now - self._beat >= timedelta(seconds=BEAT_S):
+            await self.beat(now)
+        if isinstance(event, Reach):
+            await self._reach(event.here, now)
+        elif isinstance(event, Gone):
+            self._cleared[event.key] = now
+            await self.store.execute("UPDATE phone_calls SET seen_at = ? WHERE note = ? AND seen_at IS NULL", (_iso(now), event.key))
+        elif isinstance(event, Call):
+            await self._call(event, now)
+        elif event.app in self.cfg.call_apps or event.app in self.cfg.message_apps:
+            self.heard_at = _iso(now)
+            if not event.chat and (m := _MISSED.search(f"{event.title}\n{event.text}")):
+                await self._missed_note(event, m[0], now)
+            elif event.app in self.cfg.message_apps:
+                await self._note(event, now)
+
+    async def beat(self, now: datetime) -> None:
+        """A sign of life. A long pause since the last one means nothing was listening."""
+        if now - self._beat > SILENT:
+            if not await self._gap():
+                await self.store.execute("INSERT INTO phone_gaps (since, till, why) VALUES (?, ?, 'off')", (_iso(self._beat), _iso(now)))
+            self._rings.clear()
+            self._since = now
+        await self._sign(now)
+        for key, (at, person) in list(self._rings.items()):
+            if now - at > RINGS:
+                del self._rings[key]
+                await self._spoken(person, at)
+        limit = _iso(now - timedelta(days=self.cfg.keep_days))
+        for sql in ("DELETE FROM phone_messages WHERE at < ?", "DELETE FROM phone_calls WHERE at < ?", "DELETE FROM phone_gaps WHERE till < ?",
+                    "DELETE FROM phone_dropped WHERE day < ?"):
+            await self.store.execute(sql, (limit,))
+        await self.store.execute("DELETE FROM phone_chats WHERE id NOT IN (SELECT chat FROM phone_messages) AND COALESCE(password_at, '') < ?", (limit,))
+
+    async def _sign(self, now: datetime) -> None:
+        self._beat = now
+        await self.store.set_meta("handset.beat", _iso(now))
+
+    async def _gap(self) -> dict | None:
+        row = await self.store.fetchone("SELECT * FROM phone_gaps WHERE till IS NULL")
+        return dict(row) if row else None
+
+    async def _reach(self, here: bool, now: datetime) -> None:
+        gap = await self._gap()
+        if here and not self._here:
+            self._since = now
+        if here and gap:
+            if now - datetime.fromisoformat(gap["since"]) < SHORT:
+                await self.store.execute("DELETE FROM phone_gaps WHERE id = ?", (gap["id"],))
+            else:
+                await self.store.execute("UPDATE phone_gaps SET till = ? WHERE id = ?", (_iso(now), gap["id"]))
+        elif not here and not gap:
+            await self.store.execute("INSERT INTO phone_gaps (since, why) VALUES (?, 'away')", (_iso(now),))
+            self._rings.clear()  # whether it was answered can't be known any more
+        self._here = here
+
+    def _late(self, now: datetime) -> bool:
+        return now - self._since < CATCHING_UP
+
+    async def _note(self, note: Showing, now: datetime) -> None:
+        """Keep what is new in a conversation's notification."""
+        title = _COUNT.sub("", sift.plain(note.title)).strip()
+        if not title or title.casefold() == note.app_name.strip().casefold():
+            return  # the app speaks for itself: "looking for new messages"
+        chat, late, known = chat_id(note), self._late(now), self._shown.get(note.key)
+        row = await self.store.fetchone("SELECT password_at FROM phone_chats WHERE id = ?", (chat,))
+        asked = bool(row and row["password_at"] and now - datetime.fromisoformat(row["password_at"]) < ANSWERED_WITHIN)
+        kept: list[tuple[str, str]] = []
+        password = False
+        for who, text in messages(note):
+            why = sift.why_not(f"{title}\n{who}", text, after_password=asked or password)
+            password = sift.tells_password(text)
+            if why:
+                await self._drop(note.key, text, why, now)
+            else:
+                kept.append((readers.clean(who, 120), sift.keep(text)))
+        cleared = self._cleared.pop(note.key, None)
+        if known is None and late:  # it may have been here before this program started
+            rows = await self.store.fetchall("SELECT who, text FROM phone_messages WHERE chat = ? ORDER BY id DESC LIMIT ?", (chat, TAIL))
+            known = [(r["who"], r["text"]) for r in reversed(rows)]
+        elif cleared and now - cleared > CLEARED and not late:
+            known = None
+        self._shown[note.key] = kept
+        new = [kept[i] for i in fresh(known or [], kept)]
+        if not new and not password:
+            return
+        await self.store.execute(
+            "INSERT INTO phone_chats (id, app, name, is_group, password_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+            "name = excluded.name, is_group = excluded.is_group, password_at = excluded.password_at",
+            (chat, note.app, title[:120], note.group, _iso(now) if password else None),
+        )
+        for who, text in new:
+            await self.store.execute("INSERT INTO phone_messages (chat, who, text, at, late) VALUES (?, ?, ?, ?, ?)", (chat, who, text, _iso(now), late))
+
+    async def _drop(self, key: str, text: str, why: str, now: datetime) -> None:
+        mark = hashlib.sha256(f"{key}\n{text}".encode()).digest()  # in memory only: a code is quickly found from its hash
+        if mark in self._sifted:
+            return
+        self._sifted[mark] = None
+        if len(self._sifted) > 1000:
+            self._sifted.popitem(last=False)
+        await self.store.execute("INSERT INTO phone_dropped (day, why, n) VALUES (?, ?, 1) ON CONFLICT(day, why) DO UPDATE SET n = n + 1",
+                                 (now.astimezone().date().isoformat(), why))
+
+    # ------------------------------------------------------------------ calls
+    async def _call(self, call: Call, now: datetime) -> None:
+        number = _digits(call.number)
+        person = {"number": number, "name": "" if _digits(call.name) == number else sift.plain(call.name)[:120]}
+        if call.what == "ringing":
+            self._rings[number or person["name"]] = (now, person)
+            return
+        self._rings.pop(number or person["name"], None)
+        await self._missed(person, "", "", now)
+
+    async def _missed_note(self, note: Showing, words: str, now: datetime) -> None:
+        """A missed call from its notification: the only trace of one that came while the phone was out of reach."""
+        ours = {w.casefold() for w in (words, note.app_name)}
+        said = [_MISSED.sub("", _COUNT.sub("", sift.plain(t))).strip(" :,.·\n") for t in (note.title, note.text)]
+        name = next((s for s in said if s and s.casefold() not in ours and not s.isdigit()), "")
+        if not name or "\n" in name:
+            return  # only how many there were
+        is_number = len(_digits(name)) >= 5 and not re.search(r"[^\W\d_]", name)
+        person = {"number": _digits(name) if is_number else "", "name": "" if is_number else name[:120]}
+        await self._missed(person, note.app if note.app in self.cfg.message_apps else "", note.key, now)
+
+    async def _missed(self, person: dict, app: str, key: str, now: datetime) -> None:
+        late = self._late(now)
+        since = _iso(now - (SAME_CALL_LATE if late and key else SAME_CALL))
+        # the call and its notification are two halves of one row; the newest that lacks this half comes first
+        lacks = "note = '' OR note = ?" if key else "rang = 0 AND ? = ''"
+        for r in await self.store.fetchall(
+            f"SELECT * FROM phone_calls WHERE app = ? AND ({lacks}) AND (at >= ? OR (note != '' AND note = ?)) ORDER BY note != '', id DESC",
+            (app, key, since, key),
+        ):
+            if same_person(dict(r), person):
+                await self.store.execute(
+                    "UPDATE phone_calls SET number = ?, name = ?, note = ?, rang = ? WHERE id = ?",
+                    (r["number"] or person["number"], r["name"] or person["name"], r["note"] or key, r["rang"] or not key, r["id"]))
+                return
+        await self.store.execute("INSERT INTO phone_calls (at, number, name, app, late, rang, note) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                                 (_iso(now), person["number"], person["name"], app, late, not key, key))
+
+    async def _spoken(self, person: dict, at: datetime) -> None:
+        """They called again and it was answered, so what they had called about is settled."""
+        rows = await self.store.fetchall("SELECT * FROM phone_calls WHERE settled_at IS NULL AND at < ? AND at >= ?", (_iso(at), _iso(at - STILL_OPEN)))
+        for r in rows:
+            if same_person(dict(r), person):
+                await self.store.execute("UPDATE phone_calls SET settled_at = ?, settled_as = 'spoken' WHERE id = ?", (_iso(at), r["id"]))
+
+    async def settle(self, number: int, answer: str | None, now: datetime | None = None) -> bool:
+        """The user's word about a missed call; None takes it back."""
+        if not self._open:
+            return False
+        at = _iso(now or datetime.now(UTC)) if answer else None
+        done = await self.store.execute("UPDATE phone_calls SET settled_at = ?, settled_as = ? WHERE id = ?", (at, answer, number))
+        return done.rowcount > 0
+
+    # ------------------------------------------------------------------ what the user's screen asks
+    async def overview(self) -> dict:
+        if not self._open:
+            return {"enabled": False, "here": False, "problem": None, "heard_at": None, "keep_days": self.cfg.keep_days,
+                    "chats": [], "calls": [], "gaps": [], "dropped": {}}
+        chats = await self.store.fetchall(
+            "SELECT c.id, c.app, c.name, c.is_group, COUNT(*) AS n, MAX(m.id) AS last FROM phone_chats c JOIN phone_messages m ON m.chat = c.id "
+            "GROUP BY c.id ORDER BY last DESC LIMIT 200")
+        lasts = {r["id"]: dict(r) for r in await self.store.fetchall(
+            "SELECT id, who, text, at, late FROM phone_messages WHERE id IN (SELECT MAX(id) FROM phone_messages GROUP BY chat)")}
+        gaps = [dict(g) for g in await self.store.fetchall("SELECT since, till, why FROM phone_gaps ORDER BY id DESC LIMIT 50")]
+        for g in gaps:  # what the phone still had to show afterwards
+            until = _iso(datetime.fromisoformat(g["till"]) + CATCHING_UP) if g["till"] else ""
+            rows = [await self.store.fetchone(f"SELECT COUNT(*) AS n FROM {t} WHERE late = 1 AND at >= ? AND at <= ?", (g["till"] or "", until))
+                    for t in ("phone_messages", "phone_calls")]
+            g["came_later"] = sum(r["n"] for r in rows) if g["till"] else 0
+        dropped = await self.store.fetchall("SELECT why, SUM(n) AS n FROM phone_dropped GROUP BY why")
+        return {
+            "enabled": True, "here": self._here, "problem": self.problem, "heard_at": self.heard_at or await self._last_heard(),
+            "keep_days": self.cfg.keep_days,
+            "chats": [{"id": c["id"], "app": c["app"], "name": c["name"], "group": bool(c["is_group"]), "messages": c["n"], "last": lasts[c["last"]]} for c in chats],
+            "calls": await self._calls(), "gaps": gaps, "dropped": {r["why"]: r["n"] for r in dropped},
+        }
+
+    async def _last_heard(self) -> str | None:
+        row = await self.store.fetchone("SELECT MAX(at) AS at FROM (SELECT at FROM phone_messages UNION ALL SELECT at FROM phone_calls)")
+        return row["at"]
+
+    async def _calls(self) -> list[dict]:
+        """Missed calls, newest first, each with whether the caller wrote afterwards."""
+        rows = [dict(r) for r in await self.store.fetchall("SELECT * FROM phone_calls ORDER BY at DESC, id DESC LIMIT 200")]
+        wrote = await self.store.fetchall(
+            "SELECT c.name, MAX(m.at) AS at FROM phone_chats c JOIN phone_messages m ON m.chat = c.id AND m.who = c.name WHERE c.is_group = 0 GROUP BY c.id")
+        last = {r["name"].casefold(): r["at"] for r in wrote}
+        return [{**{k: r[k] for k in ("id", "at", "number", "name", "app", "seen_at", "settled_at", "settled_as")}, "late": bool(r["late"]),
+                 "wrote_at": at if (at := last.get(r["name"].casefold())) and r["name"] and at > r["at"] else None} for r in rows]
+
+    async def chat(self, chat: str) -> list[dict]:
+        if not self._open:
+            return []
+        rows = await self.store.fetchall("SELECT id, who, text, at, late FROM phone_messages WHERE chat = ? ORDER BY id DESC LIMIT 300", (chat,))
+        return [{**dict(r), "late": bool(r["late"])} for r in reversed(rows)]

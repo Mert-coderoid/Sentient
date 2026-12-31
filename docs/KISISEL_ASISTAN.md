@@ -86,6 +86,18 @@ Metinlerin yerelde kalması dört ayrı şeye dayanır:
 
 Sınır: `execute_code` aracı bu bilgisayarda kullanıcının yetkisiyle çalışır ve her çalıştırma ayrıca onay ister. Onaylanan bir betik her dosyayı okuyabilir. Toplantıdan bir parçayı sohbete elle yapıştırmak da onu Claude'a gönderir. Dizin yedeğe girmez; gerekirse dosyalardan yeniden kurulur.
 
+### Telefon bildirimleri ve cevapsız aramalar
+
+Telefonun bildirimleri KDE Connect üzerinden okunur ve „Telefon“ sayfasında görünür (`handset` ayarları). Kayıt toplantı metinleri gibi ayrı bir dosyadadır (`~/.sentient/private/phone.db`), yedeğe girmez ve 90 gün sonra silinir. Hiçbir model, araç, saatli kontrol ya da MCP bu dosyayı okumaz; telefona hiçbir şey yazılmaz.
+
+- **İzin listesi:** Uygulama, bildirimin kimliğindeki paket adından tanınır. Listede olmayan uygulamanın başlığı ve metni hiç istenmez.
+- **Eleme:** Kod, şifre, giriş bağlantısı, banka ya da ödeme bilgisi içeren ve buna benzeyen mesaj kaydedilmeden tümüyle atılır, yalnız sayısı tutulur. Şifre sorusundan sonraki kısa cevap da atılır. Kalan mesajda telefon numarası, adres ve bağlantı yolu gizlenir. Kural bilerek geniştir: sıradan bir mesaj da elenebilir.
+- **Mükerrer:** WhatsApp aynı bildirimi günceller. Yalnız yeni eklenen mesaj kaydedilir; yeniden bağlanma ve yeniden başlatma tekrar üretmez.
+- **Cevapsız arama:** Arayan yeniden arar ve arama açılırsa kendiliğinden kapanır. Arayanın sonradan yazması gösterilir ama aramayı kapatmaz.
+- **Kopukluk:** Telefona ulaşılamayan ve bilgisayarın kapalı ya da uykuda olduğu aralıklar listelenir. Aralık bitince yalnız telefonda hâlâ duran bildirimler gelir. Arada okunan ya da silinenler kaybolur ve sayıları bilinemez.
+
+Sınır: KDE Connect kullanıcının başlattığı aramaları bilgisayarda duyurmaz. Geri dönüş ancak „Geri aradım“ düğmesiyle ya da karşı tarafın yeniden aramasıyla kapanır.
+
 ## Komutlar
 
 | Komut | Ne gösterir |
@@ -133,6 +145,7 @@ Bildirime dokununca:
 | Saatli kontrolde satır ayırma ve hafızaya yazma | Canlı; 31.12.2026 08.00 ve 09.00: 20 satırdan 10 hafıza kaydı, 1 bekleyen iş, 9 eleme |
 | Takvimi okuma | Canlı, 31.12.2026'dan beri |
 | Toplantı hazırlığı | Prova, uydurma takvimle; ilk gerçek toplantıda görülecek |
+| Telefon bildirimleri ve cevapsız aramalar | Prova, uydurma KDE Connect ve simüle saatle; gerçek bildirim henüz okunmadı |
 | Çalışma başlangıcı bildirimi | Prova |
 | Hafıza kayıtlarını karşılaştırma, kararın uygulandığını izleme | Prova |
 | Saatli kontrolün önerisi | Canlıda bir öneri üretildi, değeri %62 bulunduğu için (sınır %70) gönderilmedi; gönderilen bir öneri henüz yok |

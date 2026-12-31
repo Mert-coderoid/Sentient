@@ -110,6 +110,8 @@ import type {
   PrivateChat,
   PrivateMail,
   FoundMeeting,
+  Handset,
+  HandsetMessage,
   MeetingList,
   OkResponse,
   PresetApplyResult,
@@ -754,6 +756,13 @@ export const api = {
         if (done) return
       }
     }
+  },
+
+  /** What the user's phone announced: kept on this computer, for this screen only. */
+  handset: {
+    overview: () => http.get<Handset>('/api/handset'),
+    chat: (id: string) => http.get<{ messages: HandsetMessage[] }>(`/api/handset/chats/${id}`),
+    settle: (call: number, answer: 'returned' | 'no_need' | null) => http.post<{ ok: boolean }>(`/api/handset/calls/${call}`, { answer })
   },
 
   /** Texts of the user's meetings: read on this computer, for this screen only. */

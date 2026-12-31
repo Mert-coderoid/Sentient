@@ -41,9 +41,10 @@ _PRIVATE = [
         r"(?<!\d)\d{1,3}(?:\.\d{1,3}){3}(?!\d)",
     )
 ]
+# looks random: small and capital letters and digits mixed, as generated passwords and keys are
+_RANDOM = re.compile(r"(?<![\w/.])(?=[^\W_]*[a-z])(?=[^\W_]*[A-Z])(?=[^\W_]*\d)(?=(?:[a-z]+|[A-Z]+|\d+){5})[^\W_]{10,}(?!\w)")
 _PRIVATE += [
-    # looks random: small and capital letters and digits mixed, as generated passwords and keys are
-    re.compile(r"(?<![\w/.])(?=[^\W_]*[a-z])(?=[^\W_]*[A-Z])(?=[^\W_]*\d)(?=(?:[a-z]+|[A-Z]+|\d+){5})[^\W_]{10,}(?!\w)"),
+    _RANDOM,
     # the password after a sign-in name: `name@host` / `password`
     re.compile(rf"(?<={re.escape(_HIDDEN)})`?\s*/\s*`?[^\s`]{{6,}}`?"),
 ]
@@ -86,6 +87,15 @@ def learn_secrets(patterns: list[str]) -> int:
                 found.add(value)
     _known = tuple(sorted(found, key=len, reverse=True))
     return len(_known)
+
+
+def known_secret(text: str) -> bool:
+    """Whether one of the values ``learn_secrets`` remembers is in it."""
+    return any(value in text for value in _known)
+
+
+def looks_random(text: str) -> bool:
+    return bool(_RANDOM.search(text))
 
 
 def hide(text: str) -> str:

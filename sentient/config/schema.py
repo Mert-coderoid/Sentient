@@ -1552,8 +1552,27 @@ class MeetingsConfig(BaseModel):
         description="A text whose file name holds one of these counts too, wherever it is.",
     )
     leave_out: list[str] = Field(
-        default_factory=lambda: ["mail", "mails"], description="Folders and files with these names never count.",
+        default_factory=lambda: ["mail", "mails", "changes"], description="Folders and files with these names never count.",
     )
+
+
+class HandsetConfig(BaseModel):
+    """What your phone announces, through KDE Connect (owner: handset), kept on this computer for you alone."""
+
+    enabled: bool = Field(
+        False, description="Keep the messages and missed calls your phone announces, on this computer only. No model reads them. "
+        "Messages with a code, a password or something about a bank or a payment are never kept. Takes effect when Sentient starts.",
+    )
+    device: str = Field("", description="KDE Connect's id of the phone. Empty: the only one that is paired.")
+    message_apps: list[str] = Field(
+        default_factory=list, description="Packages of the apps whose messages are read, for example com.whatsapp. Of any other "
+        "app only its name is looked at.",
+    )
+    call_apps: list[str] = Field(
+        default_factory=list, description="Packages of the phone app, for missed calls that came while the phone was out of reach, "
+        "for example com.google.android.dialer.",
+    )
+    keep_days: int = Field(90, ge=1, le=3650, description="Forget messages and calls after so many days.")
 
 
 class SignalsConfig(BaseModel):
@@ -1652,4 +1671,5 @@ class SentientConfig(BaseModel):
     ntfy: NtfyConfig = Field(default_factory=NtfyConfig)
     signals: SignalsConfig = Field(default_factory=SignalsConfig)
     meetings: MeetingsConfig = Field(default_factory=MeetingsConfig)
+    handset: HandsetConfig = Field(default_factory=HandsetConfig)
     ui: UIConfig = Field(default_factory=UIConfig)

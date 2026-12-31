@@ -45,6 +45,7 @@ from sentient.config import SentientConfig, load_config, save_config
 from sentient.events import EventBus
 from sentient.evolution import EvolutionService
 from sentient.folders import FolderService
+from sentient.handset.service import HandsetService
 from sentient.integrations import IntegrationManager
 from sentient.llm import claude_code
 from sentient.llm.connect import ProviderConnections
@@ -153,6 +154,7 @@ class SentientApp:
         self.backups = BackupService(self)
         self.folders = FolderService(self)  # folders and Obsidian vaults as searchable notes (#176)
         self.meeting_texts = MeetingService(self)  # texts of meetings, for the user's own screen only
+        self.handset = HandsetService(self)  # messages and missed calls of the phone, for the user's own screen only
         self.worklog = WorkLogService(self)  # commits, coding sessions and dated notes, read when asked
         self.ntfy = NtfyService(self)  # suggestions on the phone, with buttons that rate them
         self.signals = SignalService(self)  # what local rules notice, and how well proactivity works
@@ -173,7 +175,7 @@ class SentientApp:
         return [
             self.notifications, self.integrations, self.snapshots, self.subagents, self.sandbox, self.terminal, self.browser, self.nodes,
             self.tasks, self.reminders, self.proactivity, self.evolution, self.user_model, self.dreaming, self.voice, self.channels,
-            self.backups, self.folders, self.meeting_texts, self.worklog, self.ntfy, self.signals,
+            self.backups, self.folders, self.meeting_texts, self.handset, self.worklog, self.ntfy, self.signals,
             self.incognito,
         ]
 
