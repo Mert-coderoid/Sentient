@@ -103,6 +103,68 @@ async def test_an_old_meeting_opens_no_duty_and_a_transcript_is_not_read(app, lo
     assert len(await app.meeting_texts.agreed(project="garden-shop")) == 1
 
 
+TABLE = """## Tasks
+| Who | What | By | State |
+|---|:---:|---|---|
+| Tom | order **the shelves** | 12.09. | open |
+| Mia | paint the door | | done |
+| Ann | book the van | 13.09. | [x] |
+| Eva | call the printer | | not done yet |
+
+| Size | Price |
+|---|---|
+| 40 cm wide | 12 euros |
+"""
+
+
+def test_a_table_about_tasks_is_read_row_by_row_and_a_price_list_is_not():
+    assert [(n.heading, n.text) for n in points.lines(TABLE)] == [
+        ("Tasks", "Who: Tom · What: order the shelves · By: 12.09. · State: open"), ("Tasks", "Who: Eva · What: call the printer · State: not done yet")]
+    assert points.lines("| Kim | Görev |\n|---|---|\n| Tom | Rafları kurar |")[0].text == "Kim: Tom · Görev: Rafları kurar"  # the file ends with it
+    assert points.lines("```\n| Who | What |\n|---|---|\n| Tom | orders the shelves |\n```") == points.lines("| Who | What |\n| Tom | orders it |") == []
+
+
+@pytest.mark.parametrize(("who", "owner"), [
+    ("Mia", "me"), ("Mia Gardener", "me"), ("Gardener, Mia", "me"), ("MIA GARDENER", "me"), ("Mrs Mia Gardener", "me"), ("Mia Hanım", "me"), ("Mia G.", "me"),
+    ("Mia Stone", "them"), ("Mia S.", "them"), ("Mia GmbH", "them"), ("Tom", "them"), ("Garden Ltd", "them"), ("Tom, Ann", "them"), ("Mia Stone and Tom", "them"),
+    ("Frau Gardener", "unclear"), ("Tom Gardener", "unclear"), ("M. Gardener", "unclear"), ("Mia Gardener Stone", "unclear"),
+    ("Mia, Tom", "unclear"), ("Mia und Tom", "unclear"), ("Tom/Mia", "unclear")])
+def test_whose_task_it_is(who, owner):
+    assert points.whose(who, ["Mia", "Mia Gardener"]) == owner
+
+
+def test_with_only_a_first_name_known_a_surname_settles_nothing():
+    assert [points.whose(w, "Mia") for w in ("Mia", "Mia Bey", "Mia Stone", "Tom")] == ["me", "me", "unclear", "them"]
+    assert points.whose("Yılmaz", ["Can Yilmaz"]) == "unclear" and points.whose("Can Yılmaz", ["Can Yilmaz"]) == "me"
+
+
+async def test_notes_found_in_time_are_read_however_long_they_wait(app, local, notes):
+    app.config.meeting_texts.points_days = 7
+    file, old = notes(6), notes(20, NOTES.replace("blue", "red"), "old.md")
+    await ready(app)
+    today = NOW.date()
+    assert (await app.meeting_texts.unread(today))[0].path == file
+    late = today + timedelta(days=30)
+    found = await app.meeting_texts.unread(late)
+    assert found[0].path == file  # the window is long over, and nobody had a question to spare
+    await app.meeting_texts.keep_points(found[0], found[1], [])
+    assert await app.meeting_texts.unread(late) is None
+    assert await app.meeting_texts.app.store.fetchall("SELECT file FROM meeting_due") == [] and old.exists()
+
+
+async def test_waiting_notes_that_are_gone_or_unusable_hold_nothing_up(app, local, notes):
+    file = notes(6)
+    await ready(app)
+    m, part, _ = await app.meeting_texts.unread(NOW.date())
+    for _ in range(3):
+        await app.meeting_texts.keep_points(m, part, None)
+    assert await app.meeting_texts.unread(NOW.date()) is None
+    file.write_text(NOTES.replace("blue", "green"))
+    file.unlink()
+    await app.meeting_texts.look()
+    assert await app.meeting_texts.unread(NOW.date()) is None
+
+
 async def test_changed_notes_are_read_again_and_a_used_up_day_waits(app, local, notes):
     app.config.signals.judgements_per_day = 0
     file = notes(2)

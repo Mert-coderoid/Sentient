@@ -1608,6 +1608,10 @@ class MeetingTextsConfig(BaseModel):
     leave_out: list[str] = Field(
         default_factory=lambda: ["mail", "mails", "changes"], description="Folders and files with these names never count.",
     )
+    my_names: list[str] = Field(
+        default_factory=list, description="How meeting notes write you besides the name Sentient calls you, for example your full name. "
+        "With your surname known, somebody else with your first name isn't taken for you.",
+    )
     points_days: int = Field(
         0, ge=0, le=3650, description="Let the local model of signals pick tasks, promises, decisions and changed wishes out of the "
         "notes of meetings of the last so many days. 0: never. Transcripts are not read. It shares the day's number of local questions, "

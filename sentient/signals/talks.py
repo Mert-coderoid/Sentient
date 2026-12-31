@@ -51,6 +51,7 @@ class Place:
     cwd: str = ""
     before: str = ""   # the assistant's last words so far
     work: str = ""     # the project the assistant's work went into, when it isn't the session's own folder
+    steps: str = "{}"  # its work since the last message, by project: a look may come in the middle of it
 
 
 @dataclass
@@ -151,9 +152,9 @@ def _follow(projects: Projects, source: str, path: Path, place: Place, start: da
     said: list[Said] = []
     with _open(path) as handle:
         size = handle.seek(0, io.SEEK_END)
-        offset, cwd, before, spoken, work, touched = place.offset, place.cwd, place.before, "", place.work, Counter()
+        offset, cwd, before, spoken, work, touched = place.offset, place.cwd, place.before, "", place.work, Counter(json.loads(place.steps))
         if not offset or offset > size or _anchor(handle, offset) != place.anchor:
-            offset, before, work = _since(handle, size, start), "", ""
+            offset, before, work, touched = _since(handle, size, start), "", "", Counter()
         handle.seek(offset)
         for raw in handle:
             if not raw.endswith(b"\n"):
@@ -175,7 +176,7 @@ def _follow(projects: Projects, source: str, path: Path, place: Place, start: da
         project = projects.of(cwd) if cwd else ""
         # what a private project is about isn't written down
         return said, replace(place, offset=offset, anchor=_anchor(handle, offset), cwd=cwd, before=before if projects.is_shared(project) else "",
-                             work=worked_on(touched, project, work))
+                             work=work, steps=json.dumps(touched))
 
 
 def worked_on(touched: Counter, own: str, known: str) -> str:

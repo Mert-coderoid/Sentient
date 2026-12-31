@@ -586,6 +586,31 @@ def test_words_belong_to_the_project_the_work_went_into(two, work):
     assert [s.project for s in follow(two, work, places)[0].said] == ["garden"]
 
 
+@pytest.mark.parametrize("looks", [(4,), (3, 1), (2, 2), (1, 3), (2, 1, 1), (1, 2, 1), (1, 1, 2), (1, 1, 1, 1)])
+@pytest.mark.parametrize(("folders", "project"), [("sss", "shed"), ("ggg", "garden"), ("sgs", "garden"), ("ssg", "garden")])
+def test_the_project_is_the_same_whenever_a_look_comes(two, work, looks, folders, project):
+    c, places, said = Claude(work), {}, []
+    steps = [lambda n=n, f=f: edits(c, work / "work" / {"s": "shed", "g": "garden"}[f], 1, n) for n, f in enumerate(folders)]
+    steps.append(lambda: c.user("paint it red", 5))
+    for n in looks:
+        for _ in range(n):
+            steps.pop(0)()
+        out, places = follow(two, work, places)
+        said += out.said
+    assert [s.project for s in said] == [project]
+
+
+def test_work_before_a_message_doesnt_count_for_the_next_one(two, work):
+    c, places = Claude(work), {}
+    for n, folder in enumerate(("shed", "garden")):  # each time the work is spread over two looks
+        edits(c, work / "work" / folder, 2, 10 * n)
+        _, places = follow(two, work, places)
+        edits(c, work / "work" / folder, 2, 10 * n + 1)
+        c.user(f"message {n} for you", 10 * n + 2)
+        out, places = follow(two, work, places)
+        assert [s.project for s in out.said] == [folder]
+
+
 def test_a_little_or_mixed_work_changes_nothing(two, work):
     c = Claude(work)
     edits(c, work / "work/shed", 2)

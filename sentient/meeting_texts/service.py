@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS meeting_points (
     who TEXT NOT NULL, owner TEXT NOT NULL, project TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY (file, part, n)
 );
 """
+DUE = """CREATE TABLE IF NOT EXISTS meeting_due (file TEXT PRIMARY KEY);  -- found in time, not read to the end yet"""
 READ_AGAIN = 3  # unusable answers about one part, then it is left out
 
 
@@ -109,7 +110,7 @@ class MeetingTextService(FolderService):
         file.parent.chmod(0o700)
         file.touch(mode=0o600)
         await self.app.store.open()
-        await self.app.store.db.executescript(POINTS)
+        await self.app.store.db.executescript(POINTS + DUE)
         self._open = True
         self._loops.append(asyncio.create_task(self._work(), name="meeting_texts:worker"))
         if self.core.enable_background:
@@ -168,6 +169,7 @@ class MeetingTextService(FolderService):
             if changed:
                 for base in rows.keys() & wanted.keys():
                     self.enqueue(rows[base]["id"])
+            await self._note_due(date.today())
 
     # ------------------------------------------------------------------ what the user's screen asks
     def _client(self, project: str) -> str | None:
@@ -239,14 +241,27 @@ class MeetingTextService(FolderService):
         return list(out.values())[:RESULTS]
 
     # ------------------------------------------------------------------ what was agreed
+    async def _note_due(self, today: date) -> set[str]:
+        """The notes still to be read. ``points_days`` says which meetings are new enough to begin with; one that was
+        found in time stays on the list until it is read, however long the day's questions make it wait."""
+        store, notes = self.app.store, {str(m.path): m.day for m in self._meetings() if m.path == m.group and not m.spoken and m.day}
+        if not self.cfg.points_days:
+            return set()
+        first = (today - timedelta(days=self.cfg.points_days)).isoformat()
+        new = [(f,) for f, day in notes.items() if first <= day <= today.isoformat()]
+        await store.db.executemany("INSERT OR IGNORE INTO meeting_due(file) VALUES(?)", new)
+        await store.db.commit()
+        return {r["file"] for r in await store.fetchall("SELECT file FROM meeting_due")} & notes.keys()
+
     async def unread(self, today: date) -> tuple[Meeting, str, list[points.NoteLine]] | None:
         """The next stretch of meeting notes the local model hasn't read: the newest meeting first."""
         if not self._open or not self.cfg.points_days or self._survey is None:
             return None
+        due = await self._note_due(today)
         first = (today - timedelta(days=self.cfg.points_days)).isoformat()
         done = {(r["file"], r["part"]) for r in await self.app.store.fetchall("SELECT file, part FROM meeting_read WHERE tries = 0 OR tries >= ?", (READ_AGAIN,))}
         for m in self._meetings():  # newest first
-            if m.path != m.group or m.spoken or not m.day or not first <= m.day <= today.isoformat():
+            if str(m.path) not in due:
                 continue
             here = {self._part(p): p for p in points.parts(points.lines(await self.text(str(m.path)) or ""))}
             known = [r["part"] for r in await self.app.store.fetchall("SELECT part FROM meeting_read WHERE file = ?", (str(m.path),))]
@@ -255,6 +270,8 @@ class MeetingTextService(FolderService):
                     await self.app.store.execute(f"DELETE FROM {table} WHERE file = ? AND part = ?", (str(m.path), gone))
             if new := next((k for k in here if (str(m.path), k) not in done), None):
                 return m, new, here[new]
+            if m.day < first:
+                await self.app.store.execute("DELETE FROM meeting_due WHERE file = ?", (str(m.path),))
         return None
 
     @staticmethod
