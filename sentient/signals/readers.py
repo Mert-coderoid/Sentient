@@ -238,6 +238,31 @@ class Mailbox:
         m["body"] = _body(raw)
 
 
+    def whole(self, place: tuple[str, int, int], most: int) -> bytes | None:
+        """A mail with its files; None when it is bigger than ``most``, and then it isn't fetched."""
+        folder, validity, uid = place
+        box, _ = self._open()
+        try:
+            box.select(f'"{folder}"', readonly=True)
+            if int(box.response("UIDVALIDITY")[1][0] or 0) != validity:
+                raise Unavailable("The mail folder was rebuilt.")
+            size = re.search(rb"RFC822\.SIZE (\d+)", b"".join(p if isinstance(p, bytes) else p[0] for p in box.uid("fetch", str(uid), "(RFC822.SIZE)")[1] if p))
+            if size is None:
+                raise Unavailable("The mail isn't there any more.")
+            if int(size[1]) > most:
+                return None
+            return next((p[1] for p in box.uid("fetch", str(uid), "(BODY.PEEK[])")[1] if isinstance(p, tuple)), b"")
+        except (OSError, imaplib.IMAP4.error, IndexError, ValueError) as exc:
+            raise Unavailable(f"The mailbox stopped answering ({type(exc).__name__}).") from None
+        finally:
+            with suppress(OSError, imaplib.IMAP4.error):
+                box.logout()
+
+
+def _may_hold_files(m: dict) -> bool:
+    return m["headers"].get("content-type", "").lower().startswith(("multipart/mixed", "multipart/related"))
+
+
 def _mail_key(thread: dict) -> str:
     return f"mail:{_hash(thread['thread_id'])}"
 
@@ -342,7 +367,8 @@ def mail(client: Callable[[str], str], box: Mailbox, days: int, name: str, waiti
             address, person = next(((a, followups._name_of(f"{n} <{a}>", a)[1]) for n, a in getaddresses([read[-1]["to"]])
                                     if a and a.lower() != me), ("", ""))
         messages = [Message(name if m["from_me"] else followups._name_of(m["from"], m["sender_email"])[1], m["from_me"], m["date"],
-                            f"{m['subject']}\n{m['body'].strip()}" if i == 0 else m["body"].strip(), _receivers(m, me, name))
+                            f"{m['subject']}\n{m['body'].strip()}" if i == 0 else m["body"].strip(), _receivers(m, me, name),
+                            *((m["message_id"], m.get("place")) if _may_hold_files(m) else ()))
                     for i, m in enumerate(read)]
         project = client(" ".join(f"{m['from']} {m['to']} {m['subject']}" for m in thread["messages"]))
         found.conversations.append(Conversation(_mail_key(thread), "mail", project, True, messages, person, address.lower()))

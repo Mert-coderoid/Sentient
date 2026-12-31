@@ -58,6 +58,7 @@ SORT_ALONE = 6              # lines that wait: half of what one check-in is show
 JUDGED_PER_LOOK = 4         # 5 to 90 s each without a graphics card; what was begun is finished
 SHARES = {"mail": 2, "claude_code": 1, "links": 1, "memory": 1, "notes": 1, "talks": 1}  # of the day's questions, while all have work
 EVENT_DAYS = 30
+FILE_DAYS = 180             # a conversation this old isn't read any more
 CATCH_UP_DAYS = 30          # after a break, look back at most so far
 TELL_AGAIN_DAYS = 7
 TOLD_AT_MOST = 3
@@ -575,6 +576,8 @@ class SignalService(Service):
         await store.execute("DELETE FROM talk_messages WHERE at < ? AND id NOT IN (SELECT json_extract(item, '$.message') FROM signal_waiting WHERE item IS NOT NULL AND "
                             f"{ledger.FROM_TALKS})", (old_day,))
         await store.execute("DELETE FROM talk_places WHERE at < ?", (old_day,))
+        for table in ("signal_mail_files", "signal_files"):
+            await store.execute(f"DELETE FROM {table} WHERE at < ?", (_iso(now - timedelta(days=FILE_DAYS)),))
         await store.execute("DELETE FROM signal_meetings WHERE end < ?", (_iso(now - timedelta(days=30)),))
         await store.execute("DELETE FROM signal_events WHERE at < ? AND checked_at IS NOT NULL", (_iso(now - timedelta(days=EVENT_DAYS)),))
         await store.execute("DELETE FROM resource_samples WHERE at < ?", (old_day,))
@@ -936,6 +939,8 @@ class SignalService(Service):
             "withdrawn": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("withdrawn:")},
             "coverage": await self.coverage(), "names_to_check": await self._names_to_check(),
             "typed_to_assistants": await self._talk_numbers(since), "decisions": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("decision:")},
+            "files": {"read": counts.get("files_read", 0), "known_already": counts.get("files_known", 0), "seconds": round(counts.get("ms:files", 0) / 1000, 1),
+                      "skipped": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("files_skipped:")}, "mails_not_fetched": counts.get("files_unfetched", 0)},
             "meetings": {"prepared": counts.get("prepared", 0), "nothing_known": counts.get("nothing_to_prepare", 0),
                          "minutes_until_seen": round(counts["calendar_minutes"] / counts["calendar_changes"]) if counts.get("calendar_changes") else None},
             "said_again": counts.get("said_again", 0), "tokens_per_call": await self._call_sizes(since),

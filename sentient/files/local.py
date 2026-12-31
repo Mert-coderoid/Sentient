@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
@@ -131,3 +132,24 @@ def _run(command: list[str], timeout: int) -> str:
     if done.returncode:
         raise Unreadable(f"{name} couldn't read it (code {done.returncode}).")
     return done.stdout
+
+
+def _main(path: str, seconds: str, memory: str) -> None:
+    """For a file from outside: in a process of its own with little priority, time, memory and disk."""
+    try:
+        import resource
+
+        os.nice(15)
+        for what, most in ((resource.RLIMIT_CPU, int(seconds)), (resource.RLIMIT_AS, int(memory)), (resource.RLIMIT_FSIZE, 200_000_000)):
+            resource.setrlimit(what, (most, most))
+    except ImportError:  # Windows: only the parent's clock limits it
+        pass
+    try:
+        text = read_text(Path(path), max_chars=20_000)
+    except (Unreadable, MemoryError):
+        raise SystemExit(1) from None
+    sys.stdout.buffer.write(text.encode("utf-8", errors="replace"))
+
+
+if __name__ == "__main__":
+    _main(*sys.argv[1:4])

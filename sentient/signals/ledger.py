@@ -20,7 +20,7 @@ from typing import Any
 
 from sentient.llm.locality import runs_here
 from sentient.memory.vectors import cosine, pack, unpack
-from sentient.signals import talks
+from sentient.signals import attachments, talks
 from sentient.signals.dates import named_days
 from sentient.signals.judge import (
     LINE_CHARS,
@@ -193,6 +193,8 @@ class Ledger:
         if c is None:
             return False
         try:
+            if source == "mail" and self.app.config.signals.read_attachments:
+                await attachments.attach(self.app, c, self.now)
             await self.conversation(c)
         except (OutOfTurns, ModelAway):
             raise
@@ -389,6 +391,8 @@ class Ledger:
         """Write down each new message once, then how far it was read: a stop in between only reads them again."""
         mails: set[str] = set()
         for r in await self.store.fetchall("SELECT text FROM signal_events WHERE source = 'mail'") if talk.said else []:
+            mails |= passages(r["text"])
+        for r in await self.store.fetchall("SELECT text FROM signal_files WHERE text != ''") if talk.said else []:
             mails |= passages(r["text"])
         for s in talk.said:
             at = datetime.fromisoformat(s.at)

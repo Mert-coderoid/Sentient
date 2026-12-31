@@ -163,6 +163,24 @@ CREATE TABLE IF NOT EXISTS signal_meetings (
 );
 CREATE INDEX IF NOT EXISTS idx_signal_meetings_start ON signal_meetings(start);
 
+-- The words of files that came with mail, each file once. The files themselves aren't kept.
+CREATE TABLE IF NOT EXISTS signal_files (
+    hash        TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL,
+    size        INTEGER NOT NULL,
+    why         TEXT NOT NULL,            -- why it has no text: kind | big | logo | broken | slow | unreadable
+    text        TEXT NOT NULL,            -- shortened, without secrets
+    ms          INTEGER NOT NULL,
+    at          TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS signal_mail_files (
+    mail        TEXT NOT NULL,
+    hash        TEXT NOT NULL,            -- '': the mail was looked through
+    name        TEXT NOT NULL,
+    at          TEXT NOT NULL,
+    PRIMARY KEY (mail, hash)
+);
+
 CREATE TABLE IF NOT EXISTS signal_counts (
     day     TEXT NOT NULL,
     name    TEXT NOT NULL,

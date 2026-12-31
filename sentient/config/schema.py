@@ -1550,6 +1550,10 @@ class SignalsConfig(BaseModel):
         "preferences, problems. A model on this computer picks the few that matter; those of projects you share are sorted by "
         "the check-in's model.",
     )
+    read_attachments: bool = Field(
+        False, description="Let the model on this computer also see what the files in a mail say: pictures, scans, PDF and Office "
+        "files up to 8 MB, each file once, at most 40 a day.",
+    )
     calendar: bool = Field(
         False, description="Read your calendars by their secret iCal address (add it with `sentient calendar --add`). Read only: "
         "nothing can be changed there.",
