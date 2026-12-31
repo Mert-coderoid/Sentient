@@ -2310,6 +2310,39 @@ export interface HandsetMessage {
   late: boolean // it was showing already when the phone came into reach
 }
 
+/** Something open between the user and others, private ones included: for the user's own screen. */
+export interface Duty {
+  key: string
+  kind: string
+  source: string
+  project: string
+  person: string
+  text: string
+  private: boolean
+  owner: 'me' | 'them'
+  since: string
+  first_seen: string
+  due_at: string | null
+  postponed_to: string | null
+}
+
+export type DutyAnswer = { state: 'done' | 'dropped' | 'open' } | { state: 'postponed'; days: number }
+
+/** Something that was closed without the user. `right`: their word on it, null while they haven't said. */
+export interface DutyClosing {
+  id: number
+  key: string
+  source: string
+  project: string
+  person: string
+  duty: string
+  proof: string
+  right: boolean | null
+  open_again: boolean
+  withdrawn: string | null
+  private: boolean
+}
+
 export interface HandsetChat {
   id: string
   app: string
