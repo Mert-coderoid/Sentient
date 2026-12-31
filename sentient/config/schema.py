@@ -874,6 +874,9 @@ class NtfyConfig(BaseModel):
     url: str = Field("http://127.0.0.1:2586", description="Address of the ntfy server, from this computer.")
     phone_url: str = Field("", description="The same server's address from the phone, for the buttons. Empty: as above.")
     topic: str = Field("sentient", description="Topic the phone listens to.")
+    open_url: str = Field(
+        "", description="Address of this interface from the phone. Set: a tap on a notice opens a chat about it."
+    )
     reply_topic: str = Field("", description="Topic the buttons write to. Empty: suggestions come without buttons.")
     priority: int = Field(4, ge=1, le=5, description="How loudly suggestions arrive, 1 (silent) to 5 (urgent).")
     labels: dict[str, str] = Field(
@@ -975,6 +978,11 @@ class EvolutionConfig(BaseModel):
         True, description="Let Sentient keep USER.md and MEMORY.md up to date from what it learns."
     )
     profile_update_hours: int = Field(24, ge=1, description="How often MEMORY.md and USER.md are refreshed.")
+    profile_own_words: bool = Field(
+        False,
+        description="Put memories into MEMORY.md word for word instead of letting the fast model rewrite the file. No "
+        "model is asked, so none can turn a rule of yours around.",
+    )
     skill_repair: bool = Field(
         True,
         description="When a skill fails in use (tool errors, a failed task run, or you correct the result), "

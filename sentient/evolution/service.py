@@ -1035,6 +1035,11 @@ class EvolutionService(Service):
             " ORDER BY end_at DESC, rowid DESC LIMIT 8",
             personal_params,
         )
+        if cfg.evolution.profile_own_words:
+            written = app.workspace.write_remembered([r["content"] for r in all_facts])
+            detail = {"learned_appended": len(appended), "facts_considered": len(new_facts), "facts_written": written}
+            await log_event(store, "profile_updated", detail, ts=nowiso)
+            return {"updated": True, **detail}
         current = app.workspace.read_full()["memory"]
         memory_chars = 0
         try:
