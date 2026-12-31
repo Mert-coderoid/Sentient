@@ -1544,6 +1544,14 @@ class WorkLogConfig(BaseModel):
         "~/.claude/projects", description="Where Claude Code keeps its sessions. Empty: don't look at them.",
     )
     codex_dir: str = Field("", description="Where Codex keeps its sessions, usually ~/.codex/sessions. Empty: don't look at them.")
+    chatgpt_export: str = Field(
+        "", description="The zip ChatGPT made of your chats (Settings, Data controls, Export data), or its folder. It is searched "
+        "where it is, by words, together with your coding sessions. Empty: don't look at it.",
+    )
+    chatgpt_shared: bool = Field(
+        False, description="Let a chat find passages of the ChatGPT export too, with the same filters as your sessions. Off, only "
+        "`sentient sessions --private` shows them, and a chat learns no more than how many there are.",
+    )
     herdr: bool = Field(True, description="Ask Herdr which coding agents are open and whether one waits for you.")
     joplin_db: str = Field(
         "", description="Joplin's database file, usually ~/.config/joplin-desktop/database.sqlite. Empty: don't look at it.",
@@ -1645,6 +1653,10 @@ class SignalsConfig(BaseModel):
     )
     mail_config: str = Field("~/.config/himalaya/config.toml", description="Himalaya's settings file, for the mail account.")
     mail_account: str = Field("", description="Name of the Himalaya account to watch (read only). Empty: don't look at mail.")
+    more_mail_accounts: list[str] = Field(
+        default_factory=list, description="More Himalaya accounts to watch the same way, for example a private Gmail address. "
+        "They stay on this computer like the first one.",
+    )
     judge_model: str = Field(
         "", description="A small Ollama model on this computer that reads what is new in conversations and notes: what is "
         "still open, for whom, and what is worth remembering, for example qwen3:4b-instruct. Empty: they are not read.",

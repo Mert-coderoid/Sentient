@@ -101,7 +101,7 @@ class WorkLogService(Service):
             name = f"{p}*" if any(o in readers._letters(p) for o in others) else p
             by_day.setdefault(day if day >= month_ago else "earlier", []).append(name)
         lines = [f"- {day}: {', '.join(names)}" for day, names in by_day.items()]
-        local = [name for name, on in (("mails", config.signals.enabled and config.signals.mail_account), ("meeting texts", config.meeting_texts.enabled),
+        local = [name for name, on in (("mails", config.signals.enabled and (config.signals.mail_account or config.signals.more_mail_accounts)), ("meeting texts", config.meeting_texts.enabled),
                                        ("phone messages and calls", config.handset.enabled)) if on]
         return "\n".join([
             "## Where to look things up about the user",
@@ -186,7 +186,8 @@ class WorkLogService(Service):
 
         since = datetime.now(UTC) - timedelta(days=days) if days else None
         folders = {"claude_code": self.cfg.claude_code_dir, "codex": self.cfg.codex_dir}
-        return await asyncio.to_thread(talks.search, self.projects(), folders, words, since=since, project=project, private=private, limit=limit)
+        return await asyncio.to_thread(talks.search, self.projects(), folders, words, since=since, project=project, private=private, limit=limit,
+                                       chatgpt=self.cfg.chatgpt_export, chatgpt_shared=self.cfg.chatgpt_shared)
 
     async def related(self, queries: list[str], work: dict | None = None) -> list[dict]:
         """What the user noted or told Sentient earlier that matches ``queries``, found by meaning on this computer.

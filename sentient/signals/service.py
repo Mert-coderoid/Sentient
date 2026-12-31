@@ -32,11 +32,11 @@ import httpx
 from sentient.llm.limits import CallLimits
 from sentient.services import Service
 from sentient.signals import calendar, ledger, readers, talks
-from sentient.signals.judge import LocalModel, ModelAway, NotJudged, copies, translate
+from sentient.signals.judge import LocalModel, Message, ModelAway, NotJudged, copies, translate
 from sentient.signals.ledger import Ledger, OutOfTurns
 from sentient.signals.prepare import Prepared, prepare, subject
 from sentient.signals.private_chat import PrivateChat
-from sentient.signals.readers import Event, Found, Mailbox, Signal
+from sentient.signals.readers import Conversation, Event, Found, Mailbox, Signal
 from sentient.signals.texts import language_name, say
 from sentient.tools.builtin.time_tool import resolve_tz
 from sentient.worklog.readers import Projects, Unavailable, clean
@@ -101,6 +101,22 @@ def _hours(value: timedelta) -> float:
     return round(value.total_seconds() / 3600, 1)
 
 
+def _mail(name: str, *args: Any) -> Found:
+    """``readers.mail``, with what was seen kept under the account's own name."""
+    found = readers.mail(*args)
+    found.coverage = {name: found.coverage["mail"]}
+    return found
+
+
+def _each_once(conversations: list[Conversation]) -> list[Conversation]:
+    """A conversation that two accounts have is read in the one that knows how it went on."""
+    best: dict[str, Conversation] = {}
+    for c in conversations:
+        if (old := best.get(c.key)) is None or (c.messages[-1].at, len(c.messages)) > (old.messages[-1].at, len(old.messages)):
+            best[c.key] = c
+    return list(best.values())
+
+
 def _calendar(now: datetime, zone: Any) -> Found:
     found = calendar.addresses()  # none yet: nothing to read, and nothing is wrong
     return Found(meetings=calendar.read(found, now, zone) if found else None)
@@ -123,6 +139,7 @@ class SignalService(Service):
         self._unsaid: dict[tuple[str, str], int] = {}
         self._failures: dict[str, int] = {}
         self._mailbox: Mailbox | None = None
+        self._more_boxes: dict[str, Mailbox] = {}
         self.private = PrivateChat(app)
         self._journals: dict[Path, tuple] = {}
         self._looking = asyncio.Lock()
@@ -231,8 +248,10 @@ class SignalService(Service):
             "journal": (readers.journals, (projects, work.journal_names, today, cfg.due_days, since("journal", readers.NEW_DAYS), self._journals)),
             "git": (readers.repositories, (projects, tell, now, since("git", readers.NEW_DAYS))),
         }
-        if cfg.mail_account:
-            jobs["mail"] = (readers.mail, (self._client(projects), self.mailbox(), back("mail", self.app.config.proactivity.followups.max_age_days), me, set(waiting["mail"])))
+        mail_days = self.app.config.proactivity.followups.max_age_days
+        for box in self.mailboxes():
+            name = "mail" if box.account == cfg.mail_account else f"mail:{box.account}"
+            jobs[name] = (_mail, (name, self._client(projects), box, max(since(name, mail_days), back("mail", mail_days)), me, set(waiting["mail"])))
         if work.claude_code_dir:
             jobs["claude_code"] = (readers.coding, (projects, work.claude_code_dir, work.herdr, now, me, await self._open_keys("claude_code"), back("claude_code", 5)))
         if work.joplin_db:
@@ -265,6 +284,9 @@ class SignalService(Service):
                 continue
             found.add(result[0])
             await self._timed(source, result[1], now)
+        found.conversations = _each_once(found.conversations)
+        if any(source.startswith("mail:") for source in failed):  # what waits doesn't say which account it is from
+            failed.setdefault("mail", "One of the mail accounts couldn't be read.")
         if self.app.config.handset.duties and cfg.judge_model:
             try:
                 found.add(readers.phone(await self.app.handset.letters(now - timedelta(days=readers.PHONE_DAYS)), me, now))
@@ -319,6 +341,19 @@ class SignalService(Service):
         if self._mailbox is None or (self._mailbox.config, self._mailbox.account) != (cfg.mail_config, cfg.mail_account):
             self._mailbox = Mailbox(cfg.mail_config, cfg.mail_account)
         return self._mailbox
+
+    def mailboxes(self) -> list[Mailbox]:
+        """Every account to watch, the main one first."""
+        cfg = self.cfg
+        more = [a for a in dict.fromkeys(cfg.more_mail_accounts) if a and a != cfg.mail_account]
+        self._more_boxes = {a: box if (box := self._more_boxes.get(a)) and box.config == cfg.mail_config else Mailbox(cfg.mail_config, a) for a in more}
+        return [*([self.mailbox()] if cfg.mail_account else []), *self._more_boxes.values()]
+
+    def whole_mail(self, m: Message, most: int) -> bytes | None:
+        """A message with its files, from the account it lies in: two accounts may use the same folder and number."""
+        boxes = [b for b in (self._mailbox, *self._more_boxes.values()) if b is not None]
+        box = next((b for b in boxes if len(boxes) > 1 and b.headers.get(m.place, {}).get("message_id") == m.id), boxes[0])
+        return box.whole(m.place, most)
 
     def _ollama(self) -> str:
         """The model server on this computer. An address elsewhere is refused: mail must not leave."""

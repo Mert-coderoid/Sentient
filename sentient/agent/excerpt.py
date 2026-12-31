@@ -20,8 +20,18 @@ SAME_ENTRY_CHARS = 80  # a shorter entry says too little to be called a repeat
 NOTE = "\n\n[Result shortened. For the rest, call the tool again with a narrower question.]"
 
 
+SCORES = {"similarity"}  # how well an entry fits the search; every other number, whole or not, is content
+
+
 def dump(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _same(value: Any) -> str:
+    """Equal for equal content, whatever the order of the fields and however well it fitted the search."""
+    if isinstance(value, dict):
+        value = {k: v for k, v in value.items() if k not in SCORES}
+    return json.dumps(value, ensure_ascii=False, default=str, sort_keys=True)
 
 
 def _clip(value: Any, chars: int) -> Any:
@@ -46,14 +56,14 @@ def _lists(value: Any) -> dict[str, list]:
 
 
 def _lean(entry: Any) -> Any:
-    """An entry without empty fields, scores, and texts another field already holds (a path inside the full path)."""
+    """An entry without empty fields, search scores, and the end of a path that another field holds in full."""
     if not isinstance(entry, dict):
         return entry
-    texts = {k: v for k, v in entry.items() if isinstance(v, str)}
+    paths = [v for v in entry.values() if isinstance(v, str) and "/" in v]
     return {
         k: v for k, v in entry.items()
-        if not isinstance(v, float) and v not in (None, "", [], {})
-        and not (k in texts and len(v) > 3 and any(v in t and len(t) > len(v) for o, t in texts.items() if o != k))
+        if k not in SCORES and v not in (None, "", [], {})
+        and not (isinstance(v, str) and any(p.endswith("/" + v.lstrip("/")) and len(p) > len(v) for p in paths))
     }
 
 
@@ -125,21 +135,21 @@ def without_repeats(contents: list[str]) -> list[str]:
     def change(body: str) -> str:
         if len(body) <= SAME_ENTRY_CHARS:
             return body
-        if body in seen_whole:
-            return dump({"repeated": "a later result says exactly this"})
-        seen_whole.add(body)
         try:
             value = json.loads(body)
         except ValueError:
-            return body
+            value = None
+        whole = body if value is None else _same(value)
+        if whole in seen_whole:
+            return dump({"repeated": "a later result says exactly this"})
+        seen_whole.add(whole)
         gone: dict[str, int] = {}
         kept: dict[str, list] = {}
         new: set[str] = set()
         for key, entries in _lists(value).items():
             kept[key] = []
             for entry in entries:
-                # a score differs from one search to the next, the entry doesn't
-                mark = dump({k: v for k, v in entry.items() if not isinstance(v, float)} if isinstance(entry, dict) else entry)
+                mark = _same(entry)
                 if len(mark) > SAME_ENTRY_CHARS and mark in seen:
                     gone[key] = gone.get(key, 0) + 1
                 else:

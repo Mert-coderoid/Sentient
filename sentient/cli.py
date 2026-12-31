@@ -429,7 +429,7 @@ def old_sessions(
     private: bool = typer.Option(False, "--private", help="Show private projects too. Don't use it where a model reads along."),
     limit: int = typer.Option(10, "--limit", min=1, max=50, help="How many to show."),
 ):
-    """Look something up in your old Claude Code and Codex sessions, on this computer and without a model."""
+    """Look something up in your old Claude Code, Codex and exported ChatGPT chats, on this computer and without a model."""
     from sentient.app import SentientApp
     from sentient.worklog.readers import Unavailable
 
@@ -441,7 +441,7 @@ def old_sessions(
         raise typer.Exit(1) from None
     for h in found["found"]:
         console.print(f"{h['day']}  {h['project'] or '-'}, {h['source']} {h['session']}, {h['who']}\n        {h['text']}", markup=False, soft_wrap=True)
-    more = f", {found['held_back']} in private projects (--private)" if found["held_back"] else ""
+    more = f", {found['held_back']} held back (--private)" if found["held_back"] else ""
     more += f", {found['unreadable']} sessions couldn't be read" if found["unreadable"] else ""
     console.print(f"{len(found['found'])} shown, {found['words_found']} words, {found['sessions']} sessions read{more}", markup=False)
 

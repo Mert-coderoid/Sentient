@@ -91,11 +91,18 @@ class PrivateChat:
 
     async def _messages(self, keys: list[str]) -> list[Message]:
         cfg, signals, out = self.app.config.signals, self.app.signals, []
-        if not keys or not cfg.mail_account:
-            return []
-        box = signals.mailbox()
-        for key in keys:
-            c = await asyncio.to_thread(readers.one_mail, box, key, self.app.config.assistant.user_name or "the user")
+        boxes = signals.mailboxes() if keys else []
+        name = self.app.config.assistant.user_name or "the user"
+        for key in keys if boxes else ():
+            c, away = None, None
+            for box in boxes:
+                try:
+                    if (c := await asyncio.to_thread(readers.one_mail, box, key, name)) is not None:
+                        break
+                except Unavailable as exc:
+                    away = exc
+            if c is None and away is not None:
+                raise away
             if c is None:
                 continue
             if cfg.read_attachments:

@@ -116,6 +116,9 @@ import type {
   NotificationList,
   PrivateChat,
   PrivateMail,
+  Duty,
+  DutyAnswer,
+  DutyClosing,
   FoundMeetingText,
   Handset,
   HandsetMessage,
@@ -780,6 +783,14 @@ export const api = {
         if (done) return
       }
     }
+  },
+
+  /** What is open between the user and others: read on this computer, for this screen only. */
+  duties: {
+    list: () => http.get<Duty[]>('/api/proactivity/duties'),
+    answer: (key: string, said: DutyAnswer) => http.post<OkResponse>(`/api/proactivity/duties/${enc(key)}`, said),
+    closings: () => http.get<DutyClosing[]>('/api/proactivity/closings'),
+    judgeClosing: (id: number, right: boolean) => http.post<OkResponse>(`/api/proactivity/closings/${id}`, { right })
   },
 
   /** What the user's phone announced: kept on this computer, for this screen only. */

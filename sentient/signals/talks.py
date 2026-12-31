@@ -14,12 +14,13 @@ import re
 import subprocess
 import unicodedata
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from sentient.migrate import exports
 from sentient.worklog.readers import Projects, Unavailable, hide
 
 SOURCES = ("claude_code", "codex")
@@ -297,14 +298,31 @@ def _fold(text: str) -> str:
 
 
 def search(projects: Projects, folders: dict[str, str], words: str, *, since: datetime | None = None, project: str = "",
-           private: bool = False, limit: int = 10) -> dict:
+           private: bool = False, limit: int = 10, chatgpt: str = "", chatgpt_shared: bool = False) -> dict:
     """What the user typed and the assistant's last words before each message that hold ``words``, the most words and the
     newest first. The transcripts are read where they are, when asked: there is no index and nothing is written down.
-    ``held_back`` counts what a private project holds, unless ``private``."""
+    ``held_back`` counts what a private project holds, unless ``private``. ``chatgpt``: an export of the user's chats
+    there. They belong to no project, so all of them are held back until the user shares them (``chatgpt_shared``)."""
     terms = list(dict.fromkeys(_fold(words).split()))
     out: dict[str, Any] = {"found": [], "held_back": 0, "sessions": 0, "unreadable": 0}
     hits: list[tuple[int, str, dict]] = []
     wanted = projects.named(project).lower() if project else ""
+
+    def look(source: str, session: str, turns: Iterable[tuple[str, str, str, str]]) -> None:
+        for who, at, cwd, text in turns:
+            folded = _fold(text)
+            matched = [t for t in terms if t in folded]
+            if not matched or (since and datetime.fromisoformat(at) < since):
+                continue
+            name = projects.of(cwd) if cwd else ""
+            if wanted and name.lower() != wanted:
+                continue
+            shared = chatgpt_shared if source == "chatgpt" else projects.is_shared(name)
+            if not private and (not shared or projects.mentions_private(text)):
+                out["held_back"] += 1
+                continue
+            hits.append((len(matched), at, {"day": at[:10], "project": name, "source": source, "session": session, "who": who, "text": (text, folded.find(matched[0]))}))
+
     for source, folder in folders.items() if terms else ():
         base = Path(folder).expanduser()
         for session, path in _transcripts(source, base).items() if folder and base.is_dir() else ():
@@ -312,21 +330,16 @@ def search(projects: Projects, folders: dict[str, str], words: str, *, since: da
                 if since and path.stat().st_mtime < since.timestamp():
                     continue
                 out["sessions"] += 1
-                for who, at, cwd, text in _turns(source, path):
-                    folded = _fold(text)
-                    matched = [t for t in terms if t in folded]
-                    if not matched or (since and datetime.fromisoformat(at) < since):
-                        continue
-                    name = projects.of(cwd) if cwd else ""
-                    if wanted and name.lower() != wanted:
-                        continue
-                    if not private and (not projects.is_shared(name) or projects.mentions_private(text)):
-                        out["held_back"] += 1
-                        continue
-                    hits.append((len(matched), at, {"day": at[:10], "project": name, "source": source, "session": session.split("/")[-1].split(":")[-1],
-                                                    "who": who, "text": (text, folded.find(matched[0]))}))
+                look(source, session.split("/")[-1].split(":")[-1], _turns(source, path))
             except (OSError, Unavailable):
                 out["unreadable"] += 1
+    if chatgpt and terms:
+        try:
+            for session, said in exports.chatgpt_chats(Path(chatgpt).expanduser()):
+                out["sessions"] += 1
+                look("chatgpt", session, ((who, datetime.fromtimestamp(at, UTC).isoformat(timespec="seconds"), "", text) for who, at, text in said))
+        except (OSError, exports.ExportError):
+            out["unreadable"] += 1
     best = max((n for n, _, _ in hits), default=0)
     for _, _, hit in sorted((h for h in hits if h[0] == best), key=lambda h: h[1], reverse=True)[:limit]:
         text, place = hit["text"]

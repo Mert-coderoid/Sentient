@@ -3,6 +3,7 @@ import {
   IconBell,
   IconBrain,
   IconCalendarEvent,
+  IconChecklist,
   IconDeviceMobile,
   IconDevices,
   IconDots,
@@ -43,6 +44,7 @@ import {
   Tooltip
 } from '@/components/ui'
 import { ChannelBadge } from '@/features/channels/meta'
+import { useDuties } from '@/features/duties/DutiesPage'
 import { useHandset } from '@/features/handset/HandsetPage'
 import { useMeetingTexts } from '@/features/meeting-texts/MeetingTextsPage'
 import { TasksNavBadge } from '@/features/tasks/TasksNavBadge'
@@ -59,6 +61,7 @@ import { useUI } from '@/stores/ui'
 
 export const NAV: Array<{ to: string; label: string; icon: Icon; match: string }> = [
   { to: '/chat', label: 'Chat', icon: IconMessageCircle, match: '/chat' },
+  { to: '/duties', label: 'Open matters', icon: IconChecklist, match: '/duties' },
   { to: '/meeting-texts', label: 'Meeting texts', icon: IconCalendarEvent, match: '/meeting-texts' },
   { to: '/handset', label: 'Phone', icon: IconDeviceMobile, match: '/handset' },
   { to: '/tasks', label: 'Tasks', icon: IconListCheck, match: '/tasks' },
@@ -78,7 +81,7 @@ export function Sidebar({ drawer = false }: { drawer?: boolean }) {
   const collapsed = useUI((s) => s.sidebarCollapsed) && !drawer
   const navigate = useNavigate()
   const location = useLocation()
-  const optional: Record<string, boolean | undefined> = { '/meeting-texts': useMeetingTexts().data?.enabled, '/handset': useHandset().data?.enabled }
+  const optional: Record<string, boolean | undefined> = { '/duties': !!useDuties().data?.length, '/meeting-texts': useMeetingTexts().data?.enabled, '/handset': useHandset().data?.enabled }
 
   return (
     <motion.aside
