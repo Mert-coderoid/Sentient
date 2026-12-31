@@ -8,7 +8,8 @@ opened for reading, and only the ones named below.
 Formats relied on (checked 2026-10-12):
 
 **ChatGPT data export** (Settings > Data controls > Export data). A zip with ``conversations.json``, ``chat.html``,
-``user.json``, ``message_feedback.json`` and more; only ``conversations.json`` is read. It is a list of
+``user.json``, ``message_feedback.json`` and more; only ``conversations.json`` is read, or ``conversations-000.json``,
+``conversations-001.json`` ... where a big account's conversations come in several files. It is a list of
 ``{id | conversation_id, title, create_time, update_time, current_node, mapping: {node_id: {id, parent, children,
 message: {author: {role}, create_time, recipient, content: {content_type, parts | text | ...}}}}}`` (times are Unix
 seconds). The open branch is the chain from ``current_node`` up through ``parent``; edited-away branches are left out.
@@ -53,6 +54,7 @@ MESSAGE_CHARS = 1000  # of each message: long ones are mostly pasted documents, 
 SAVED_CHARS = 300  # a curated memory longer than this is read by the model instead of kept as one fact
 NEVER_READ = ("user.json", "users.json", "openclaw.json", ".env")
 
+_NUMBERED_RE = re.compile(r"^conversations-\d+\.json$")  # a big ChatGPT account's conversations come in several files
 _DAILY_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:-(.+))?\.md$", re.IGNORECASE)
 _LIST_RE = re.compile(r"^\s*(?:[-*+•]|\d{1,4}[.)])\s+")
 _DATE_PREFIX_RE = re.compile(r"^\[?(\d{4}-\d{2}-\d{2})\]?[.:]?\s*")
@@ -155,6 +157,13 @@ class _Files:
         assert self.root is not None
         p = self.root / name
         return p if p.is_file() and not p.is_symlink() and PurePosixPath(name).name not in NEVER_READ else None
+
+    def top(self) -> list[str]:
+        """Names of the files at the export's top."""
+        if self.zip is not None:
+            rest = (n[len(self.prefix):] for n in self.names if n.startswith(self.prefix))
+            return sorted(n for n in rest if "/" not in n)
+        return sorted(p.name for p in self.root.iterdir() if p.is_file() and not p.is_symlink()) if self.root else []
 
     def list(self, folder: str) -> list[str]:
         """Names of the files directly inside ``folder`` (relative to the export)."""
@@ -321,10 +330,17 @@ def saved_lines(text: str) -> list[tuple[str, str | None]]:
 
 
 def _read_chatgpt(files: _Files, export: Export) -> None:
-    data = files.json("conversations.json")
-    if data is None:
+    names = ["conversations.json"] if files.exists("conversations.json") else [n for n in files.top() if _NUMBERED_RE.match(n)]
+    if not names:
         raise ExportError("This doesn't look like a ChatGPT export: there's no conversations.json in it.")
-    convs = data if isinstance(data, list) else data.get("conversations") if isinstance(data, dict) else None
+    convs: list | None = []
+    for name in names:
+        data = files.json(name)
+        part = data if isinstance(data, list) else data.get("conversations") if isinstance(data, dict) else None
+        if not isinstance(part, list):
+            convs = None
+            break
+        convs += part
     if not isinstance(convs, list) or (convs and not any(isinstance(c, dict) and "mapping" in c for c in convs)):
         raise ExportError("This conversations.json isn't from ChatGPT. Pick the ChatGPT export zip.")
     memory_ctx: tuple[float, str] | None = None

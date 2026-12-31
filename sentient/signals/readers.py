@@ -174,6 +174,14 @@ ONE_DAYS = 60         # how far back the conversation behind a notice is looked 
 FRESH_DAYS = 14      # a conversation that was silent for longer is not opened anew
 
 
+def _folders(lines: list) -> list[str]:
+    """The folders to read, from the server's list: without bin, junk and drafts. Where one folder holds every mail, as
+    Gmail's does, only that one, because the others show the same mails again."""
+    found = [m for line in lines if isinstance(line, bytes) and (m := re.match(rb'\((.*?)\) (?:"[^"]*"|NIL) (.+)', line))]
+    everything = [m for m in found if b"\\All" in m[1].split()]
+    return [m[2].decode().strip('"') for m in everything or found if not any(flag in m[1] for flag in (*_SKIP_FOLDERS, b"\\Noselect"))]
+
+
 class Mailbox:
     """The mail account Himalaya is set up with, opened read-only: looking never marks a mail as read. Headers and texts
     stay in memory; texts are fetched only for people's recent conversations."""
@@ -204,11 +212,7 @@ class Mailbox:
         try:
             alive = set()
             since = (datetime.now(UTC) - timedelta(days=days)).strftime("%d-%b-%Y")
-            for line in box.list()[1]:
-                m = re.match(rb'\((.*?)\) (?:"[^"]*"|NIL) (.+)', line) if isinstance(line, bytes) else None
-                if m is None or any(flag in m[1] for flag in (*_SKIP_FOLDERS, b"\\Noselect")):
-                    continue
-                name = m[2].decode().strip('"')
+            for name in _folders(box.list()[1]):
                 if box.select(f'"{name}"', readonly=True)[0] != "OK":
                     continue
                 validity = int(box.response("UIDVALIDITY")[1][0] or 0)

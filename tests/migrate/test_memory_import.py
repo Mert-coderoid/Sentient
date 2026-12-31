@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import shutil
 import time
 import zipfile
@@ -104,6 +105,22 @@ def test_chatgpt_export_inside_a_folder_and_as_a_json_file(tmp_path, chatgpt_zip
     nested = _zip(FIXTURES / "chatgpt", tmp_path / "again.zip", inside="export/")
     assert len(exports.read("chatgpt", str(nested)).saved) == 3
     assert len(exports.read("chatgpt", str(FIXTURES / "chatgpt" / "conversations.json")).saved) == 3
+
+
+@pytest.mark.parametrize("zipped", [True, False])
+def test_chatgpt_export_with_its_conversations_in_several_files(tmp_path, zipped, reads):
+    """The same export cut in two gives the same: nothing is lost, and no other file is opened."""
+    whole = exports.read("chatgpt", str(FIXTURES / "chatgpt"))
+    convs = json.loads((FIXTURES / "chatgpt" / "conversations.json").read_text(encoding="utf-8"))
+    parts = tmp_path / "parts"
+    parts.mkdir()
+    (parts / "conversations-000.json").write_text(json.dumps(convs[:1]), encoding="utf-8")
+    (parts / "conversations-001.json").write_text(json.dumps(convs[1:]), encoding="utf-8")
+    (parts / "user.json").write_text(TRAP, encoding="utf-8")
+    reads.clear()
+    e = exports.read("chatgpt", str(_zip(parts, tmp_path / "parts.zip") if zipped else parts))
+    assert (e.stats, e.sources, e.saved) == (whole.stats, whole.sources, whole.saved)
+    assert reads == ["conversations-000.json", "conversations-001.json"]
 
 
 def test_claude_export(claude_zip, reads):
