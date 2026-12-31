@@ -215,6 +215,9 @@ Servis masaüstü oturumu açılmadan başlar (`loginctl enable-linger`, `defaul
 | Yazışmadan iş çıkarma | Prova: 12 uydurma yazışmanın 12'si yerel modelle doğru okundu; gerçek yazışma henüz yok |
 | Toplantı notundan iş çıkarma | Prova: uydurma notlarda 14 maddenin 14'ü bulundu (12'sinin türü doğru), hiçbiri yanlışlıkla kullanıcıya yazılmadı. Gerçek notlardan 140 satırda karar başlığı altındaki 8 satırın 8'i, görev başlığı altındaki 6 satırın 3'ü yakalandı; tür ayrımı zayıf, „değişen istek“ fazla sık seçiliyor |
 | Kullanıcıyı tanıyan sohbet | Prova: canlı verinin kopyasında 8 soru için bağlam ve araçlar kuruldu, istek 5.300–6.800 token (önce 4.739). Yeni ayarla Claude'dan gerçek cevap henüz alınmadı |
+| Uzun sohbetin sınıra sığması | Prova: reddedilen gerçek sohbet, kayıtlı araç çağrılarıyla yeniden oynatıldı; dört çağrının dördü 15.000'in altında ve cevapla bitti. Dokuz uydurma senaryo da sığdı. Claude'dan gerçek cevap henüz alınmadı |
+| Claude Code notlarında arama | Canlı dizinde 86 not; kopyada altı aramadan üçünde doğru not ilk sırada, izinli olmayan projenin notu hiç çıkmadı |
+| Kullanıcı modeli | Canlı: 31.12.2026'da 7 Haiku çağrısı 144 parça okudu, 22 kaynaklı cümle yazdı. Onaylı 25 çağrının kalanı 01–03.01.2027'de, saat 12.30'da |
 | Terminal | Canlı ayarlarla çalıştırıldı: belge bulma, servis teşhisi, Claude Code oturumuna görev iletip sonucunu okuma. Onayı betik verdi; telefondan gerçek onay henüz görülmedi |
 | Oturum açılmadan başlama | Prova: kasasız ve ekransız bir ortamda 2 saniyede açıldı; gerçek yeniden başlatma yapılmadı |
 | Çalışma başlangıcı bildirimi | Prova |
@@ -240,6 +243,7 @@ Servis masaüstü oturumu açılmadan başlar (`loginctl enable-linger`, `defaul
 - Arayüz çevirisi sözlükten gelir (`desktop/src/i18n/tr.json`); sözlükte olmayan metin İngilizce kalır.
 - HTTPS olmadığı için telefonda mikrofon ve kamera çalışmaz (bilerek ertelendi).
 - Hafıza kaydının projesi, o sırada değişen dosyalardan ve anılan projeden anlaşılır. İkisi de yoksa oturumun klasörü kullanılır ve yanlış olabilir.
+- Bir projeden öğrenilen cümle o projenin adıyla yazılır, ama kaydın ayrı bir kapsam alanı yoktur; sınır yalnız cümlenin kendisindedir.
 - Aile, cihaz ve kişisel zevk bilgisi günlüklerde yoktur; kullanıcı söylemedikçe bilinmez.
 - Toplantı konuşmalarının aranması hâlâ kusurlu: küçük parça, başlık ve tarih eklemek ölçümde iyileştirmedi. Yeniden sıralayan model denenmedi; bu işlemcide arama başına 10–25 saniye ekler (tahmin, aynı boydaki modelin hızından).
 
