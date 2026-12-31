@@ -164,6 +164,7 @@ class SignalService(Service):
         store = self.app.store
         columns = await store.columns("signals")
         await store.ensure_column("talk_places", "work", "TEXT NOT NULL DEFAULT ''")
+        await store.ensure_column("talk_places", "steps", "TEXT NOT NULL DEFAULT '{}'")
         if "postponed_to" in columns:
             await store.ensure_column("signal_closings", "withdrawn", "TEXT")
             await store.execute(  # closed before closings were kept

@@ -97,6 +97,7 @@ class Ledger:
         self.zone = resolve_tz(app.config.assistant.timezone)
         self.today: date = now.astimezone(self.zone).date()
         self.me = app.config.assistant.user_name or "the user"
+        self.my_names: list[str] = app.config.meetings.my_names
 
     async def _ask(self, question: Callable, *args: Any) -> Any:
         if not await self.allow():
@@ -347,7 +348,7 @@ class Ledger:
                         done_when="reply" if duty.mine else "their_reply", fields=fields)
 
     async def points(self, lines: list[points.NoteLine]) -> list[points.Point]:
-        return await self._ask(points.pick, self.model, lines, self.me)
+        return await self._ask(points.pick, self.model, lines, [self.me, *self.my_names])
 
     async def from_meeting(self, key: str, p: points.Point, project: str, day: date) -> None:
         mine = p.owner == "me"
@@ -438,8 +439,8 @@ class Ledger:
                     "day": at.astimezone(self.zone).date().isoformat(), "before": before if not i else ""})
             await self.store.execute("INSERT INTO talk_messages(id, session, source, at, mark, way, sifted) VALUES(?,?,?,?,?,?,?)",
                                      (s.id, s.session, s.source, s.at, s.mark, s.way, sifted))
-        await self._many("INSERT OR REPLACE INTO talk_places(session, path, size, stamp, offset, anchor, cwd, before, at, work) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                         [(p.session, p.path, p.size, p.stamp, p.offset, p.anchor, p.cwd, p.before, self.now.isoformat(), p.work) for p in talk.places])
+        await self._many("INSERT OR REPLACE INTO talk_places(session, path, size, stamp, offset, anchor, cwd, before, at, work, steps) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                         [(p.session, p.path, p.size, p.stamp, p.offset, p.anchor, p.cwd, p.before, self.now.isoformat(), p.work, p.steps) for p in talk.places])
 
     async def _became(self, step: str, *messages: str | None) -> None:
         await self._many(f"UPDATE talk_messages SET {step}_at = COALESCE({step}_at, ?) WHERE id = ?", [(self.now.isoformat(), m) for m in messages if m])
