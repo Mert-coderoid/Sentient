@@ -55,6 +55,7 @@ function createBrowserBridge(): SentientBridge {
       if (!conn.token) {
         return {
           state: 'failed',
+          needsCode: true,
           message: 'No token. Open this page with ?api=<backend url>&token=<gateway token>.'
         }
       }

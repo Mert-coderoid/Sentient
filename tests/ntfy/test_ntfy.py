@@ -54,7 +54,7 @@ async def test_a_tap_opens_a_chat_about_it_once_the_interface_has_an_address(app
     post = respx.post("http://127.0.0.1:2586").respond(200)
     await suggest(app)
     await app.ntfy.send_waiting()
-    app.config.ntfy.open_url = "https://pc.example/"
+    app.config.gateway.phone_url = "https://pc.example/"
     nid = await suggest(app, "Water the plants")
     await app.ntfy.send_waiting()
     first, second = (json.loads(c.request.content) for c in post.calls)

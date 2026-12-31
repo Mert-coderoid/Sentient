@@ -30,6 +30,7 @@ from sentient import __version__
 from sentient.app import SentientApp
 from sentient.backup import apply_pending_restore
 from sentient.gateway.auth import load_or_create_token, ws_token_ok
+from sentient.gateway.phone import PhoneDoor, Phones
 from sentient.gateway.routes import ROUTERS
 
 log = logging.getLogger(__name__)
@@ -61,6 +62,11 @@ def create_app(sentient: SentientApp | None = None) -> FastAPI:
     # bearer token, so a permissive CORS policy without credentials is safe.
     app.add_middleware(
         CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"], allow_credentials=False
+    )
+    app.state.phones = Phones()
+    app.add_middleware(
+        PhoneDoor, phones=app.state.phones, token=lambda: app.state.token,
+        login=lambda: app.state.sentient.config.gateway.phone_login,
     )
     for router in ROUTERS:
         app.include_router(router)

@@ -299,6 +299,36 @@ def duty_links(
         console.print("noted")
 
 
+@app.command("phone")
+def phone(forget: bool = typer.Option(False, "--forget", help="Disconnect every phone at once, for example when one is lost.")):
+    """Connect your phone: shows a code that works once, for ten minutes."""
+    import shutil
+    import subprocess
+
+    import httpx
+
+    from sentient.gateway import phone as door
+    from sentient.gateway.auth import load_or_create_token
+
+    cfg = load_config().gateway
+    if forget:
+        console.print(f"{door.Phones().forget()} phones disconnected")
+        return
+    if not cfg.phone_login or not cfg.phone_url:
+        console.print("[red]Set gateway.phone_login and gateway.phone_url first.[/red]")
+        raise typer.Exit(1)
+    try:
+        reply = httpx.post(f"http://127.0.0.1:{cfg.port}/api/phone/code", headers={"Authorization": f"Bearer {load_or_create_token()}"}, timeout=10)
+        code = reply.raise_for_status().json()["code"]
+    except httpx.HTTPError as exc:
+        console.print(f"[red]Sentient isn't answering: {type(exc).__name__}[/red]")
+        raise typer.Exit(1) from None
+    at = cfg.phone_url.rstrip("/")
+    if shutil.which("qrencode"):
+        subprocess.run(["qrencode", "-t", "ANSIUTF8", f"{at}/#/?code={code}"], check=False)
+    console.print(f"{at}\n{code[:4]} {code[4:]}", markup=False)
+
+
 @app.command("calendar")
 def calendars(
     add: str = typer.Option("", "--add", help="Name of a calendar to add, like work. Its secret iCal address is asked for and not shown."),

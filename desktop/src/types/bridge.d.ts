@@ -17,6 +17,8 @@ export type BackendState =
   | 'stopped' // app is quitting
 
 export interface BackendStatus {
+  /** A browser that isn't connected yet: it needs the one-time code. */
+  needsCode?: boolean
   state: BackendState
   /** Human readable detail ("Python not found", "exited with code 1"...). */
   message?: string

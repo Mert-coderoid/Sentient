@@ -323,6 +323,14 @@ class ModelsConfig(BaseModel):
 class GatewayConfig(BaseModel):
     host: str = Field("127.0.0.1", description="Bind address. The desktop app always uses loopback.")
     port: int = Field(7777, ge=0, le=65535, description="0 lets the desktop app pick a free port.")
+    phone_login: str = Field(
+        "",
+        description="Your Tailscale account. Set: requests that `tailscale serve` passes on work only for this account "
+        "and only on a phone connected with `sentient phone`.",
+    )
+    phone_url: str = Field(
+        "", description="Address of this interface from your phone. Set: a tap on a phone notice opens a chat about it."
+    )
 
 
 class OpenAIApiConfig(BaseModel):
@@ -874,9 +882,6 @@ class NtfyConfig(BaseModel):
     url: str = Field("http://127.0.0.1:2586", description="Address of the ntfy server, from this computer.")
     phone_url: str = Field("", description="The same server's address from the phone, for the buttons. Empty: as above.")
     topic: str = Field("sentient", description="Topic the phone listens to.")
-    open_url: str = Field(
-        "", description="Address of this interface from the phone. Set: a tap on a notice opens a chat about it."
-    )
     reply_topic: str = Field("", description="Topic the buttons write to. Empty: suggestions come without buttons.")
     priority: int = Field(4, ge=1, le=5, description="How loudly suggestions arrive, 1 (silent) to 5 (urgent).")
     labels: dict[str, str] = Field(

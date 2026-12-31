@@ -1,1 +1,1 @@
-**Talk about a notification.** "Talk about it" on a notification starts a chat that knows which one you mean. With `ntfy.open_url` set, a tap on the notice on your phone does the same. A notice made only from private data on your computer is never shown to the model.
+**Talk about a notification.** "Talk about it" on a notification starts a chat that knows which one you mean. With `gateway.phone_url` set, a tap on the notice on your phone does the same. A notice made only from private data on your computer is never shown to the model.

@@ -6,6 +6,7 @@ import { toast, Toaster } from 'sonner'
 import { AppShell } from '@/components/shell/AppShell'
 import { ActivityPage } from '@/features/activity/ActivityPage'
 import { EngineError, Splash } from '@/components/shell/EngineScreens'
+import { PhoneLogin } from '@/components/shell/PhoneLogin'
 import { TooltipProvider } from '@/components/ui'
 import { ChannelsPage } from '@/features/channels/ChannelsPage'
 import { ChatPage } from '@/features/chat/ChatPage'
@@ -26,7 +27,7 @@ import { installWakeListener, setAlwaysListening, useWakeStore } from '@/feature
 import { useBootstrap } from '@/hooks/core'
 import { useHotkey } from '@/hooks/useHotkey'
 import { useSmokeReady } from '@/hooks/useSmokeReady'
-import { errorMessage } from '@/lib/api'
+import { errorMessage, isApiError } from '@/lib/api'
 import { getBridge } from '@/lib/bridge'
 import { installDemoData } from '@/lib/demo'
 import { installDomainEvents } from '@/lib/events'
@@ -148,6 +149,7 @@ function EngineGate() {
   const backend = useConnection((s) => s.backend)
   const everReady = useConnection((s) => s.everReady)
   const connection = useConnection((s) => s.connection)
+  if (backend.needsCode) return <PhoneLogin />
   if (backend.state === 'failed') return <EngineError status={backend} />
   if (!everReady || !connection) return <Splash status={backend} />
   return <Outlet />
@@ -169,6 +171,7 @@ function BootstrapGate() {
   }, [data, setTheme, setAccent])
 
   if (isLoading) return <Splash status={{ state: 'starting', message: 'Loading your assistant…' }} />
+  if (isApiError(error) && error.status === 401 && !getBridge().isDesktop) return <PhoneLogin />
   if (error || !data) return <EngineError error={error} onRetry={() => void refetch()} />
   if (!data.assistant.onboarding_complete && !location.pathname.startsWith('/onboarding')) {
     return <Navigate to="/onboarding" replace />

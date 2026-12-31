@@ -1,0 +1,1 @@
+**Use Sentient from your phone over Tailscale.** Set `gateway.phone_login` and `gateway.phone_url`, run `tailscale serve`, then `sentient phone` shows a code that connects your phone once. The engine's own key is never accepted from the network, and `sentient phone --forget` disconnects every phone.
