@@ -954,6 +954,14 @@ async def test_the_tools_show_shared_duties_only(app):
     ctx = ToolContext(session_id="s", store=app.store, config=app.config, llm=app.llm, extra={"app": app})
     shown = await open_duties.fn(ctx)
     assert [d["key"] for d in shown["open"]] == ["mine"] and shown["kept_back"] == 1
+    assert "calendar" not in shown  # not connected
+    app.config.signals.calendar = app.config.signals.calendar_titles = True
+    start = datetime.now(UTC) + timedelta(hours=20)
+    for i, (title, private, days) in enumerate([("Shop call", 0, 0), ("Doctor Miller", 1, 1), ("Far away", 0, 30)]):
+        await app.store.execute("INSERT INTO signal_meetings(id, start, end, all_day, title, private, people, mark, first_seen) VALUES(?,?,?,0,?,?,?,'1','2026')",
+                                (str(i), (start + timedelta(days=days)).isoformat(), (start + timedelta(days=days, hours=1)).isoformat(), title, private, '["ann@acme.test"]'))
+    seen = (await open_duties.fn(ctx))["calendar"]
+    assert [m["summary"] for m in seen][0] == "Shop call" and len(seen) == 2 and "Miller" not in str(seen) and "acme" not in str(seen)
     assert (await close_duty.fn(ctx, key="secret"))["ok"] is False
     assert (await close_duty.fn(ctx, key="mine"))["ok"] is True
 

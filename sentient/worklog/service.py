@@ -103,7 +103,7 @@ class WorkLogService(Service):
             "- work_recent: commits, coding sessions, notes and tasks of the last 14 days, all projects or one",
             "- sessions_search: what the user typed and was answered in coding sessions of any age, by words",
             "- folder_search: their project journals and notes, by meaning, of any age",
-            *(["- open_duties: what is open, who waits for whom, and since when"] if config.signals.enabled else []),
+            *(["- open_duties: what is open, who waits for whom and since when, and the calendar"] if config.signals.enabled else []),
             "- memory_recall with everywhere=true: decisions and rules kept for one project",
             "A client's wish is not the user's own preference, a rule given for one project holds for that project, and a "
             "proposal of a coding assistant is no decision of the user. Say which source and day an answer rests on, and "

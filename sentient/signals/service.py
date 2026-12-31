@@ -498,12 +498,12 @@ class SignalService(Service):
             await self.count("calendar_minutes", round(sum(waits)), now)
         await store.set_meta("signals.calendar_read", _iso(now))
 
-    async def upcoming(self, now: datetime, hours: int = 12) -> list[dict]:
+    async def upcoming(self, now: datetime, hours: int = 12, limit: int = 8) -> list[dict]:
         """The next meetings as a model may see them: time and title, or only that the user is busy."""
         if not (self.cfg.calendar and self.cfg.calendar_titles):
             return []
         rows = await self.app.store.fetchall(
-            "SELECT * FROM signal_meetings WHERE start > ? AND start <= ? ORDER BY start LIMIT 8", (_iso(now), _iso(now + timedelta(hours=hours))))
+            "SELECT * FROM signal_meetings WHERE start > ? AND start <= ? ORDER BY start LIMIT ?", (_iso(now), _iso(now + timedelta(hours=hours)), limit))
         projects, out = self.app.worklog.projects(), []
         client = self._client(projects)
         for r in rows:
