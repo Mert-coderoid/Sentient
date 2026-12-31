@@ -109,7 +109,8 @@ class WorkLogService(Service):
             "project, a person or a decision, look it up:",
             "- work_recent: the last 14 days, all projects or one",
             "- sessions_search: coding sessions of any age, by words",
-            "- folder_search: project journals and notes of any age, by meaning",
+            "- folder_search: project journals and notes of any age, by meaning; a folder called Claude notes (X) holds what a "
+            "coding assistant wrote down in X, and a rule in it holds for X only",
             *(["- open_duties: what is open, who waits for whom, and the calendar"] if config.signals.enabled else []),
             "- memory_recall with everywhere=true: decisions and rules kept for one project",
             "A client's wish is not the user's own preference, a rule given for one project holds for that project, and a "
@@ -123,7 +124,21 @@ class WorkLogService(Service):
         """A note of one of the user's projects without secrets, contact details and mails. Other notes stay as they are."""
         if not self.cfg.enabled:
             return text
-        return readers.hide(text) if self.projects().of(file) else text
+        return readers.hide(text) if readers.coding_notes(file) or self.projects().of(file) else text
+
+    def folder_name(self, path: str | Path) -> str:
+        """What a folder of Claude Code's notes is called, so that every result says whose notes they are; "" for others.
+        Raises ``ValueError`` when the notes belong to a project the user keeps from models."""
+        name = readers.coding_notes(path)
+        if not name or not self.cfg.enabled:
+            return ""
+        projects = self.projects()
+        project = projects.of(path)
+        if project and projects.is_shared(project):
+            return f"Claude notes ({project})"
+        if not project and name == readers._flat(Path.home()):
+            return "Claude notes (general)"
+        raise ValueError("These notes belong to a project that isn't on the list of shared projects (worklog.shared_projects).")
 
     async def recent(self, since: datetime, project: str = "", *, max_chars: int = 0) -> dict:
         """``{since, commits, sessions, open_agents, notes, joplin, tasks, held_back, unavailable}``. ``held_back`` counts what a

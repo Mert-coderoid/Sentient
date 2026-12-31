@@ -255,10 +255,14 @@ class FolderService(Service):
         p = self._check_new(path, await self._rows())
         fid = new_id()
         kind = "obsidian" if is_obsidian(p) else "folder"
+        try:
+            name = self.app.worklog.folder_name(p) if getattr(self.app, "worklog", None) is not None else ""
+        except ValueError as exc:
+            raise FolderError(str(exc)) from exc
         scope = await memory_scopes.resolve(self.app, scope, memory_scopes.ALWAYS)  # an existing project's spelling
         await self.app.store.execute(
             "INSERT INTO folders(id, path, name, kind, ignore, added_at, scope) VALUES(?,?,?,?,?,?,?)",
-            (fid, str(p), p.name or str(p), kind, json.dumps(_clean_patterns(ignore)), now_iso(), folder_scope(scope)),
+            (fid, str(p), name or p.name or str(p), kind, json.dumps(_clean_patterns(ignore)), now_iso(), folder_scope(scope)),
         )
         await self._apply_visibility()
         self._watch_changed.set()  # watch it too

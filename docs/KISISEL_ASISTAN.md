@@ -62,6 +62,7 @@ Kuralların ürettiği bildirim günde en çok 5'tir; çalışma başlangıcı b
 | Mail ekleri | Yazışma okunurken, her dosya bir kez, ayrı süreçte | Hayır |
 | Proje günlükleri | Dosyadan, yalnız yeni satırlar | İzinli projelerin seçilen satırları |
 | Claude Code ve Codex | Oturum dosyalarından, yalnız yeni kullanıcı mesajları | İzinli projelerde seçilenler, süzülerek |
+| Claude Code hafıza notları | Klasör olarak dizinlenir (`Claude notes (proje)`), yalnız `folder_search` sorulunca | İzinli projelerin ve genel klasörün notları, süzülerek; her sohbete eklenmez |
 | Git, GitHub, Herdr | Yerel komutlarla | İzinli projeler |
 | Joplin, kişisel Odoo | Yerel veritabanından | İzinli defter ve projeler |
 | Tarayıcı geçmişi | Yerel dosyadan | Hayır |

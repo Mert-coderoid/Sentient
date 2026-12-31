@@ -152,6 +152,18 @@ def _letters(name: str) -> str:
 _NOT_THEIRS = {"node_modules", "venv", "env", "vendor", "site-packages", "__pycache__", "dist", "build"}  # copies of other people's work
 
 
+def coding_notes(path: str | Path) -> str:
+    """The name of the folder Claude Code keeps its notes about one working folder in (``-home-me-Work-garden``), or ""
+    for any other file: ``~/.claude/projects/<name>/memory/...``."""
+    parts = Path(path).parts
+    return next((a for before, a, b in zip(parts, parts[1:], parts[2:], strict=False)
+                 if before == "projects" and b == "memory" and a.startswith("-")), "")
+
+
+def _flat(path: str | Path) -> str:
+    return re.sub(r"[^A-Za-z0-9]", "-", str(path))  # how Claude Code writes a path as one name
+
+
 class Projects:
     """Which project a folder belongs to, and which projects a model may hear about."""
 
@@ -225,8 +237,15 @@ class Projects:
                         yield self.of(at), Path(at) / name
 
     def of(self, folder: str | Path) -> str:
-        """The folder right under a root, whatever is open inside it; "" outside every root."""
+        """The folder right under a root, whatever is open inside it; "" outside every root. A note of Claude Code belongs
+        to the project it was written in."""
         path = Path(os.path.realpath(folder)) if folder else None
+        if path and (name := coding_notes(path)):
+            for root in self.roots:
+                inside = [f for f in self.folders if (root / f).is_dir() and f"{name}-".startswith(f"{_flat(root / f)}-")]
+                if inside:
+                    return self.called(max(inside, key=len))
+            return ""
         for root in self.roots if path else []:
             if path != root and path.is_relative_to(root):
                 return self.called(path.relative_to(root).parts[0])

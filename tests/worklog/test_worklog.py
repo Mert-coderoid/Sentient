@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from sentient.app import SentientApp
+from sentient.folders.service import FolderError
 from sentient.tools.base import ToolContext
 from sentient.worklog import readers
 from sentient.worklog.tools import work_recent
@@ -507,3 +508,38 @@ async def test_a_chat_that_may_use_memory_reads_the_overview(app, root):
         async for _ in app.agent.run_turn(sid, "who am I?", channel="desktop"):
             pass
         assert ("Where to look things up about the user" in str(app.llm.calls[-1]["messages"][0]["content"])) is there
+
+
+# ---------------------------------------------------------------- what Claude Code wrote down about a project
+def notes_of(home, folder, **files: str):
+    at = home / ".claude" / "projects" / readers._flat(folder) / "memory"
+    at.mkdir(parents=True)
+    for name, text in files.items():
+        (at / f"{name}.md").write_text(text)
+    return at
+
+
+def test_a_note_of_claude_code_belongs_to_the_project_it_was_written_in(root, tmp_path):
+    for name in ("garden", "garden-shop", "acme-shop"):
+        (root / name).mkdir()
+    p = readers.Projects([str(root)], ["garden*"], [], {})
+    assert p.of(notes_of(tmp_path, root / "garden") / "a.md") == "garden"
+    assert p.of(notes_of(tmp_path, root / "garden-shop" / "addons") / "a.md") == "garden-shop"
+    assert p.of(notes_of(tmp_path, tmp_path / "elsewhere") / "a.md") == ""
+    assert readers.coding_notes(root / "garden" / "memory" / "a.md") == ""
+
+
+async def test_notes_of_claude_code_are_found_with_their_project_and_without_secrets(app, root, tmp_path):
+    for name in ("garden", "acme-shop"):
+        (root / name).mkdir()
+    key = "sk-ant-api03-" + "a1B2" * 12
+    mine = notes_of(tmp_path, root / "garden", beds=f"# Beds\nPlant the tulips in October, never in spring. Key: {key}")
+    kept = notes_of(tmp_path, root / "acme-shop", launch="# Launch\nsecret launch")
+    await app.folders.add(str(mine))
+    with pytest.raises(FolderError, match="shared projects"):
+        await app.folders.add(str(kept))
+    await app.folders.idle()
+    ctx = ToolContext(store=app.store, config=app.config, llm=app.llm, extra={"app": app})
+    found = (await app.registry.get("folder_search").fn(ctx, query="tulips October"))["results"]
+    assert found[0]["folder"] == "Claude notes (garden)" and "tulips" in found[0]["text"]
+    assert key not in str(found)
