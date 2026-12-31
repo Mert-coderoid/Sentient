@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from sentient import paths
-from sentient.sandbox import backends
+from sentient.sandbox import backends, fence
 from sentient.services import Service
 from sentient.store.db import new_id, now_iso
 from sentient.terminal import guard
@@ -209,6 +209,12 @@ class TerminalService(Service):
         refusal = chk.error or self._unattended_refusal(chk, ctx)
         if not refusal and shell is None:
             refusal = "No command shell was found on this computer, so the command could not run."
+        argv: list[str] = []
+        if not refusal:
+            try:
+                argv = await fence.fenced(self.app, guard.shell_argv(shell, chk.command), chk.folder, keep=[paths.files_dir()])
+            except fence.NoFence as exc:
+                refusal = str(exc)
         result: dict[str, Any] = {
             "ok": False, "command": chk.command, "cwd": str(chk.folder) if chk.folder else None,
             "shell": shell[0] if shell else None, "exit_code": None, "stdout": "", "stderr": "",
@@ -241,7 +247,7 @@ class TerminalService(Service):
         async with keep:
             task = asyncio.create_task(
                 backends.run_command(
-                    guard.shell_argv(shell, chk.command), cwd=chk.folder, env=env,
+                    argv, cwd=chk.folder, env=env,
                     timeout_s=float(cfg.timeout_s), max_chars=FULL_OUTPUT_CHARS, on_chunk=on_chunk,
                     # also processes that left the command's process group (setsid) on POSIX
                     extra_kill=lambda: guard.kill_marked(run_id),

@@ -117,6 +117,17 @@ class MeetingService(FolderService):
     def _meetings(self) -> list[Meeting]:
         return self._survey.meetings if self._survey else []
 
+    async def files(self) -> list[Path]:
+        """Every meeting text there is now, copies too: also right after the start, and one that was just saved."""
+        projects, survey = self._projects(), Survey(rules(self.cfg))
+        survey._read = dict(self._survey._read) if self._survey else {}
+        survey.meetings = self._meetings()
+        await asyncio.to_thread(survey.look, [r for r in projects.roots if r.is_dir()], self._more(), projects.of)
+        return [p for m in survey.meetings for p in (m.path, *m.also)]
+
+    def _more(self) -> list[Path]:
+        return [p for f in self.cfg.more_folders if (p := Path(os.path.realpath(Path(f).expanduser()))).is_dir()]
+
     def _projects(self) -> Projects:
         cfg = self.core.config.worklog
         return Projects(cfg.roots, [], [], cfg.same_project)
@@ -129,8 +140,7 @@ class MeetingService(FolderService):
                 log.info("meeting texts: %d project folder(s) aren't there, nothing is forgotten", len(missing))
                 return
             survey = self._survey or Survey(rules(self.cfg))
-            more = [p for f in self.cfg.more_folders if (p := Path(os.path.realpath(Path(f).expanduser()))).is_dir()]
-            changed = await asyncio.to_thread(survey.look, projects.roots, more, projects.of)
+            changed = await asyncio.to_thread(survey.look, projects.roots, self._more(), projects.of)
             self._survey = survey
             rows = {Path(r["path"]): r for r in await self._rows()}
             wanted = {m.base: m.project for m in survey.meetings}

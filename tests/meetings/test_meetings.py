@@ -163,7 +163,9 @@ def test_nothing_else_in_the_code_asks_for_meetings():
     root = Path(sentient.__file__).parent
     asks = {p.relative_to(root).as_posix() for p in root.rglob("*.py")
             if re.search(r"\bmeeting_texts\b|\bmeetings\.db\b|import MeetingService", p.read_text(encoding="utf-8"))}
-    assert asks == {"app.py", "gateway/routes/meetings.py", "meetings/service.py"}
+    # sandbox/fence.py only wants their paths, to hide them from commands
+    assert asks == {"app.py", "gateway/routes/meetings.py", "meetings/service.py", "sandbox/fence.py"}
+    assert "await texts.files()" in (own := (root / "sandbox/fence.py").read_text(encoding="utf-8")) and own.count("texts.") == 2
 
 
 async def test_only_the_users_own_screen_may_ask(app):

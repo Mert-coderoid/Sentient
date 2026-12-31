@@ -1153,6 +1153,11 @@ class TerminalConfig(BaseModel):
         description="Commands that never need asking. A command matches when it is exactly one of these or starts "
         "with one followed by a space, and has no ; & | < > ` $ ( ) { } or line breaks.",
     )
+    hidden_folders: list[str] = Field(
+        default_factory=list,
+        description="Folders that commands and scripts find empty, even when you allowed the command: keys, mail, browser "
+        "profiles. Needs bubblewrap (Linux); without it nothing runs. Sentient's own data is hidden wherever bubblewrap is.",
+    )
     timeout_s: int = Field(180, ge=5, le=3600, description="A command is stopped after this long.")
     max_output_chars: int = Field(
         8_000,

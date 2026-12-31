@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from sentient import paths
-from sentient.sandbox import backends
+from sentient.sandbox import backends, fence
 from sentient.sandbox.bridge import ToolBridge
 from sentient.sandbox.policy import BridgePolicy
 from sentient.sandbox.runtime import (
@@ -273,10 +273,15 @@ class SandboxService(Service):
                                     what=str(purpose or "").strip() or _first_line(code))
                         if snaps is not None else contextlib.nullcontext())
                 async with keep:
-                    outcome = await backends.run_command(
-                        backends.python_argv(run_dir), cwd=run_dir, env=backends.scrubbed_env(run_dir),
-                        timeout_s=timeout, max_chars=cfg.max_output_chars, on_chunk=on_output,
-                    )
+                    try:
+                        argv = await fence.fenced(self.app, backends.python_argv(run_dir), run_dir, keep=[run_dir, paths.files_dir()])
+                    except fence.NoFence as exc:
+                        outcome = backends.Outcome(None, False, "", "", spawn_error=str(exc))
+                    else:
+                        outcome = await backends.run_command(
+                            argv, cwd=run_dir, env=backends.scrubbed_env(run_dir),
+                            timeout_s=timeout, max_chars=cfg.max_output_chars, on_chunk=on_output,
+                        )
             res["tool_calls"] = bridge.tool_calls
             await bridge.stop()
 
