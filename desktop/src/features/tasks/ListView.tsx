@@ -221,13 +221,16 @@ function TaskRow({ task, selected, onSelect, tz, now }: { task: Task; selected: 
           {isScriptJob(task) && <ScriptBadge />}
         </div>
         <div className={cn('mt-0.5 truncate text-xs', task.status === 'error' ? 'text-danger/90' : 'text-fg-subtle')}>{taskHeadline(task)}</div>
+        <div className="mt-1.5 @lg:hidden">
+          <TaskStatusBadge task={task} />
+        </div>
         {swarm && swarm.total_agents > 0 && task.status === 'processing' && (
           <ProgressBar value={swarm.completed_agents / swarm.total_agents} tone="info" size="xs" className="mt-1.5 max-w-60" />
         )}
       </div>
       <ToolStack tools={tools} className="hidden @3xl:flex" />
       <span className="hidden w-44 shrink-0 truncate text-right text-xs tabular-nums text-fg-subtle @2xl:block">{temp ? 'Creating…' : taskTiming(task, tz, now)}</span>
-      <span className="flex w-[9.5rem] shrink-0 justify-end">
+      <span className="hidden w-[9.5rem] shrink-0 justify-end @lg:flex">
         <TaskStatusBadge task={task} />
       </span>
       <IconChevronRight size={15} className="shrink-0 text-fg-faint transition-transform group-hover:translate-x-0.5 group-hover:text-fg-subtle" />

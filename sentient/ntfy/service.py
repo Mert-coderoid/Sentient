@@ -104,6 +104,8 @@ class NtfyService(Service):
             "topic": cfg.topic, "title": self.app.config.assistant.name, "message": mask(text)[:3500],
             "priority": priority or cfg.priority, "sequence_id": nid,  # the details replace the first message
         }
+        if cfg.open_url:
+            out["click"] = f"{cfg.open_url.rstrip('/')}/#/chat?about={nid}"
         token = keychain.get_secret(BUTTON_TOKEN)
         if token and cfg.reply_topic:
             out["actions"] = [

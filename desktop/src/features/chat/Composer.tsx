@@ -22,6 +22,7 @@ import { useVoiceStatus } from '@/hooks/voice'
 import { errorMessage, isNotImplemented } from '@/lib/api'
 import type { AttachmentView } from '@/lib/chatFold'
 import type { ContextMeter } from '@/lib/types'
+import { useTouch } from '@/hooks/useNarrow'
 import { cn } from '@/lib/utils'
 import { ContextGauge } from './ContextMeter'
 import { ChatModelMenu } from './ChatModelMenu'
@@ -74,6 +75,7 @@ export function Composer({
   const [menuIndex, setMenuIndex] = useState(0)
   const [menuDismissed, setMenuDismissed] = useState(false)
   const textarea = useRef<HTMLTextAreaElement>(null)
+  const touch = useTouch()
   const fileInput = useRef<HTMLInputElement>(null)
   const navigate = useNavigate()
   const voiceStatus = useVoiceStatus()
@@ -101,8 +103,8 @@ export function Composer({
   }, [query])
 
   useEffect(() => {
-    if (autoFocus) textarea.current?.focus()
-  }, [autoFocus])
+    if (autoFocus && !touch) textarea.current?.focus() // on a phone that would open the keyboard over the chat
+  }, [autoFocus, touch])
 
   useEffect(() => {
     if (!inject) return
@@ -265,7 +267,7 @@ export function Composer({
         return
       }
     }
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !touch) {
       e.preventDefault()
       send()
     }
@@ -441,9 +443,9 @@ export function Composer({
             <IconAlertCircle size={11} /> Some files failed to upload
           </span>
         ) : streaming ? (
-          <span>{assistantName} reads what you add before its next step · Esc to stop</span>
+          <span>{assistantName} reads what you add before its next step{touch ? '' : ' · Esc to stop'}</span>
         ) : (
-          <span>Enter to send · Shift+Enter for a new line · type / for commands</span>
+          <span>{touch ? 'Type / for commands' : 'Enter to send · Shift+Enter for a new line · type / for commands'}</span>
         )}
       </div>
     </div>

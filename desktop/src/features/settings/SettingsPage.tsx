@@ -1,10 +1,11 @@
-import { IconAlertCircle, IconCheck, IconSearch, IconX } from '@tabler/icons-react'
+import { IconAlertCircle, IconCheck, IconChevronLeft, IconSearch, IconX } from '@tabler/icons-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useMemo, useState, type ComponentType } from 'react'
-import { NavLink, useParams } from 'react-router'
+import { Link, NavLink, useParams } from 'react-router'
 import { Input, ScrollArea, Spinner, Tooltip } from '@/components/ui'
 import { useSaveStatus } from '@/hooks/config'
 import { useConfigSchema } from '@/hooks/core'
+import { useNarrow } from '@/hooks/useNarrow'
 import { cn } from '@/lib/utils'
 import { schemaMatches } from './SchemaForm'
 import { SETTINGS_SECTIONS, sectionById } from './sections'
@@ -47,6 +48,7 @@ export function SettingsPage() {
   const { section } = useParams()
   const active = sectionById(section) ?? SETTINGS_SECTIONS[0]
   const [query, setQuery] = useState('')
+  const narrow = useNarrow() // one at a time there: the list, then the section
   const schema = useConfigSchema()
   const Body = SECTION_COMPONENTS[active.id]
 
@@ -62,7 +64,7 @@ export function SettingsPage() {
 
   return (
     <div className="flex h-full">
-      <nav className="flex w-60 shrink-0 flex-col border-r border-border">
+      <nav className={cn('flex shrink-0 flex-col border-r border-border', narrow ? 'w-full' : 'w-60', narrow && section && 'hidden')}>
         <div className="px-3 pb-2 pt-4">
           <h1 className="px-1 pb-3 text-lg font-semibold tracking-tight text-fg">Settings</h1>
           <Input
@@ -88,7 +90,8 @@ export function SettingsPage() {
                 key={s.id}
                 to={`/settings/${s.id}`}
                 className={cn(
-                  'flex h-8.5 items-center gap-2.5 rounded-lg px-2.5 text-sm transition-colors',
+                  'flex items-center gap-2.5 rounded-lg px-2.5 text-sm transition-colors',
+                  narrow ? 'h-11' : 'h-8.5',
                   s.id === active.id ? 'bg-active text-fg' : 'text-fg-muted hover:bg-hover hover:text-fg'
                 )}
               >
@@ -101,8 +104,13 @@ export function SettingsPage() {
         </ScrollArea>
       </nav>
 
-      <div className="min-w-0 flex-1 overflow-y-auto" id="settings-scroll">
+      <div className={cn('min-w-0 flex-1 overflow-y-auto', narrow && !section && 'hidden')} id="settings-scroll">
         <div className="mx-auto w-full max-w-[860px] px-10 pb-16 pt-7">
+          {narrow && (
+            <Link to="/settings" className="-mt-3 mb-3 flex h-10 items-center gap-1 text-sm text-fg-muted">
+              <IconChevronLeft size={16} /> All settings
+            </Link>
+          )}
           <header className="mb-7 flex items-start gap-4">
             <div className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-border bg-elevated text-accent-text shadow-soft">
               <active.icon size={20} />

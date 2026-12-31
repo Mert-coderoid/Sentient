@@ -8,6 +8,9 @@ import { Button, EmptyState, IconButton, Skeleton, Spinner } from '@/components/
 import { useBrowserView } from '@/features/browser/state'
 import { ChannelBadge } from '@/features/channels/meta'
 import { HelpersTray } from './HelpersTray'
+import { useNotifications } from '@/hooks/notifications'
+import { withNotice } from '@/lib/aboutNotice'
+import { AboutNoticeCard } from './AboutNoticeCard'
 import { useBootstrap, useConfig, useMessages, useRuleProposals, useSessions, useSetChatModel, useSetChatScope, useSideQuestion } from '@/hooks/core'
 import { qk } from '@/hooks/queryKeys'
 import { api, errorMessage, isApiError } from '@/lib/api'
@@ -168,11 +171,17 @@ function ChatView({
     return () => window.clearTimeout(t)
   }, [focusId, items.length, loadedAll])
 
+  // ?about=<notice id>: a new chat about a notice, from its card or a tap on the phone
+  const aboutId = new URLSearchParams(useLocation().search).get('about')
+  const notices = useNotifications()
+  const about = (!sessionId && aboutId && notices.data?.notifications.find((n) => n.id === aboutId)) || null
+
   const streaming = !!liveSession?.streaming
   const lastAssistantIndex = items.map((i) => i.kind).lastIndexOf('assistant')
 
   const onSend = useCallback(
-    async (text: string, files: AttachmentView[]) => {
+    async (typed: string, files: AttachmentView[]) => {
+      const text = about ? withNotice(typed, about) : typed
       if (!sessionId && (newChatModel || newChatOwnScope)) {
         // a new chat with its own model (#312) or memories (#155): create it first so even its first reply uses them
         if (creating) return
@@ -182,7 +191,7 @@ function ChatView({
           id = (await api.sessions.create({ incognito: newIncognito, model: newChatModel, memory_scope: newChatOwnScope })).session_id
         } catch (err) {
           setCreating(false)
-          setInject({ text, nonce: Date.now() }) // the message box was cleared: put the text back
+          setInject({ text: typed, nonce: Date.now() }) // the message box was cleared: put the text back
           toast.error("Couldn't start the chat", { description: errorMessage(err) })
           return
         }
@@ -206,7 +215,7 @@ function ChatView({
       const key = await send(sessionId ?? null, { text, attachments: files, incognito: !sessionId && newIncognito })
       if (!sessionId) setPendingKey(key)
     },
-    [send, sessionId, newIncognito, newChatModel, newChatOwnScope, newChatScope, navigate, creating]
+    [send, sessionId, newIncognito, newChatModel, newChatOwnScope, newChatScope, navigate, creating, about]
   )
 
   const onPick = (s: Pick<Suggestion, 'prompt' | 'autoSend'>) => {
@@ -311,7 +320,7 @@ function ChatView({
           <div className="my-auto w-full max-w-[720px]">
             {newIncognito ? (
               <IncognitoIntro usesMemory={usesMemory} />
-            ) : (
+            ) : about ? null : (
               <EmptyChat userName={bootstrap.data?.assistant.user_name} onPick={onPick} />
             )}
             <div className="mt-8">
@@ -319,8 +328,9 @@ function ChatView({
                 <span>Memories</span>
                 <ChatScopeMenu value={newChatScope} onChange={onChatScopeChange} />
               </div>
+              {about && <AboutNoticeCard notice={about} onRemove={() => navigate('/chat', { replace: true })} />}
               <Composer
-                draftKey="new"
+                draftKey={about ? `about:${about.id}` : 'new'}
                 assistantName={assistantName}
                 streaming={false}
                 busy={creating}

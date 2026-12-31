@@ -12,6 +12,7 @@ import { useLocation } from 'react-router'
 import { toast } from 'sonner'
 import { Alert, Button, EmptyState, IconButton, Input, Select, Skeleton, StatusDot } from '@/components/ui'
 import { api, errorMessage, isNotImplemented } from '@/lib/api'
+import { useNarrow } from '@/hooks/useNarrow'
 import { cn, relativeTime } from '@/lib/utils'
 import { previewMode } from '@/features/devices/preview'
 import { hostOf, prettyUrl } from '@/features/chat/cards/bits'
@@ -25,6 +26,7 @@ export function BrowserPanel() {
   const setOpen = useBrowserView((s) => s.setOpen)
   const location = useLocation()
   const opened = useRef(false)
+  const narrow = useNarrow()
 
   // `?browser=1` opens the panel (deep links and screenshots).
   useEffect(() => {
@@ -39,13 +41,13 @@ export function BrowserPanel() {
         <motion.aside
           key="browser-panel"
           initial={{ width: 0, opacity: 0 }}
-          animate={{ width: BROWSER_PANEL_WIDTH, opacity: 1 }}
+          animate={{ width: narrow ? '100vw' : BROWSER_PANEL_WIDTH, opacity: 1 }}
           exit={{ width: 0, opacity: 0 }}
           transition={{ duration: 0.22, ease: [0.2, 0.8, 0.2, 1] }}
-          className="h-full shrink-0 overflow-hidden border-l border-t border-border bg-surface"
+          className={cn('h-full shrink-0 overflow-hidden border-l border-t border-border bg-surface', narrow && 'absolute inset-y-0 right-0 z-30')}
           aria-label="Browser live view"
         >
-          <div style={{ width: BROWSER_PANEL_WIDTH }} className="flex h-full flex-col">
+          <div style={{ width: narrow ? '100vw' : BROWSER_PANEL_WIDTH }} className="flex h-full flex-col">
             <PanelBody onClose={() => setOpen(false)} />
           </div>
         </motion.aside>

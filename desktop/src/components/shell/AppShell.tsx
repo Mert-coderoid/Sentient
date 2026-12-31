@@ -6,11 +6,14 @@ import { toast } from 'sonner'
 import { BrowserPanel } from '@/features/browser/BrowserPanel'
 import { NotificationsPanel } from '@/features/notifications/NotificationsPanel'
 import { useActivityPing } from '@/hooks/useActivityPing'
+import { useNarrow } from '@/hooks/useNarrow'
 import { getBridge } from '@/lib/bridge'
 import { Button, Spinner } from '@/components/ui'
+import { cn } from '@/lib/utils'
 import { useConnection } from '@/stores/connection'
 import { AlarmBanner } from './AlarmBanner'
 import { CommandPalette } from './CommandPalette'
+import { PhoneBar, PhoneDrawer } from './PhoneShell'
 import { StoppedBanner } from './StopControls'
 import { Sidebar } from './Sidebar'
 import { TitleBar } from './TitleBar'
@@ -35,12 +38,13 @@ function useCaptureNotices() {
 export function AppShell() {
   useCaptureNotices()
   useActivityPing()
+  const narrow = useNarrow()
   return (
     <div className="flex h-full flex-col bg-bg">
-      <TitleBar />
+      {narrow ? <PhoneBar /> : <TitleBar />}
       <div className="flex min-h-0 flex-1">
-        <Sidebar />
-        <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-tl-xl border-l border-t border-border bg-surface">
+        {narrow ? <PhoneDrawer /> : <Sidebar />}
+        <main className={cn('relative flex min-w-0 flex-1 flex-col overflow-hidden border-t border-border bg-surface', !narrow && 'rounded-tl-xl border-l')}>
           <EngineBanner />
           <AlarmBanner />
           <StoppedBanner />

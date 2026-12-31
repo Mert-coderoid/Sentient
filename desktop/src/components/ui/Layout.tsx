@@ -181,7 +181,7 @@ export function PageHeader({
 }) {
   return (
     <header className={cn('flex flex-col gap-4 px-8 pb-5 pt-7', className)}>
-      <div className="flex items-start gap-3.5">
+      <div className="flex items-start gap-3.5 max-md:flex-wrap">
         {icon && (
           <div className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-border bg-elevated text-accent-text shadow-soft [&_svg]:size-5">
             {icon}
@@ -191,7 +191,7 @@ export function PageHeader({
           <h1 className="text-xl font-semibold tracking-tight text-fg">{title}</h1>
           {description && <p className="mt-1 max-w-2xl text-sm text-fg-muted">{description}</p>}
         </div>
-        {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+        {actions && <div className="flex shrink-0 items-center gap-2 max-md:w-full max-md:flex-wrap">{actions}</div>}
       </div>
       {children}
     </header>

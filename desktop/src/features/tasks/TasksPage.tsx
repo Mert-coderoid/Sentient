@@ -21,6 +21,7 @@ import {
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useMemo, type ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router'
+import { useNarrow } from '@/hooks/useNarrow'
 import { Button, EmptyState, SegmentedControl, Skeleton } from '@/components/ui'
 import { AwayBanner } from '@/features/tasks/AwayBanner'
 import { BoardView } from '@/features/tasks/BoardView'
@@ -54,6 +55,7 @@ function TasksHome() {
   const filtered = useMemo(() => applyFilters(all, { q, status, kind, source }), [all, q, status, kind, source])
   const nonArchived = useMemo(() => (status === 'archived' ? filtered : filtered.filter((t) => t.status !== 'archived')), [filtered, status])
   const selected = url.selected && !url.selected.startsWith('temp-') ? url.selected : null
+  const narrow = useNarrow()
 
   const counts = useMemo(
     () => ({
@@ -114,12 +116,14 @@ function TasksHome() {
     content = <ListView tasks={filtered} selectedId={selected} onSelect={select} tz={tz} now={now} filtersActive={url.filtersActive} onClearFilters={clearFilters} />
   }
 
+  if (narrow && selected) return <TaskDetail key={selected} taskId={selected} layout="panel" onClose={close} />
+
   return (
     <div className="flex h-full min-h-0">
       <div className="@container flex min-w-0 flex-1 flex-col">
         <header className="shrink-0 px-8 pb-3 pt-6">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 basis-full sm:basis-0">
               <h1 className="text-xl font-semibold tracking-tight text-fg">Tasks</h1>
               <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-sm text-fg-muted">
                 {all.length === 0 ? (

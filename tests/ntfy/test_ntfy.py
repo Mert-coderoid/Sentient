@@ -50,6 +50,18 @@ async def test_a_suggestion_goes_out_once_with_buttons_that_only_rate(app):
 
 
 @respx.mock
+async def test_a_tap_opens_a_chat_about_it_once_the_interface_has_an_address(app):
+    post = respx.post("http://127.0.0.1:2586").respond(200)
+    await suggest(app)
+    await app.ntfy.send_waiting()
+    app.config.ntfy.open_url = "https://pc.example/"
+    nid = await suggest(app, "Water the plants")
+    await app.ntfy.send_waiting()
+    first, second = (json.loads(c.request.content) for c in post.calls)
+    assert "click" not in first and second["click"] == f"https://pc.example/#/chat?about={nid}"
+
+
+@respx.mock
 async def test_a_failed_send_is_tried_again(app):
     respx.post("http://127.0.0.1:2586").side_effect = [respx.MockResponse(500), respx.MockResponse(200)]
     await suggest(app)

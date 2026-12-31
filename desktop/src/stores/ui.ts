@@ -12,6 +12,8 @@ interface UIState {
   theme: ThemePreference
   accent: AccentName
   paletteOpen: boolean
+  /** The sidebar as a drawer on a phone-sized screen. */
+  drawerOpen: boolean
   notificationsOpen: boolean
   /** The title bar's microphone and camera details (#170); the tray opens it too. */
   sensorsOpen: boolean
@@ -20,6 +22,7 @@ interface UIState {
   setTheme: (theme: ThemePreference) => void
   setAccent: (accent: string) => void
   setPaletteOpen: (open: boolean) => void
+  setDrawerOpen: (open: boolean) => void
   setNotificationsOpen: (open: boolean) => void
   setSensorsOpen: (open: boolean) => void
 }
@@ -31,6 +34,7 @@ export const useUI = create<UIState>()(
       theme: 'dark',
       accent: 'sentient',
       paletteOpen: false,
+      drawerOpen: false,
       notificationsOpen: false,
       sensorsOpen: false,
       toggleSidebar: () => set({ sidebarCollapsed: !get().sidebarCollapsed }),
@@ -45,6 +49,7 @@ export const useUI = create<UIState>()(
         set({ accent: a })
       },
       setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
+      setDrawerOpen: (drawerOpen) => set({ drawerOpen }),
       setNotificationsOpen: (notificationsOpen) => set({ notificationsOpen }),
       setSensorsOpen: (sensorsOpen) => set({ sensorsOpen })
     }),

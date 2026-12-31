@@ -70,7 +70,7 @@ export function Slider({ value, onValueChange, onValueCommit, min = 0, max = 1, 
 export const Tabs = TabsPrimitive.Root
 
 export function TabsList({ className, ...props }: ComponentProps<typeof TabsPrimitive.List>) {
-  return <TabsPrimitive.List className={cn('flex items-center gap-1 border-b border-border', className)} {...props} />
+  return <TabsPrimitive.List className={cn('flex items-center gap-1 border-b border-border max-md:overflow-x-auto max-md:[&>*]:shrink-0', className)} {...props} />
 }
 
 export function TabsTrigger({ className, ...props }: ComponentProps<typeof TabsPrimitive.Trigger>) {

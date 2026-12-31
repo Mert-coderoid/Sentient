@@ -52,7 +52,7 @@ import { useChat } from '@/stores/chat'
 import { useNotificationStore } from '@/stores/notifications'
 import { useUI } from '@/stores/ui'
 
-const NAV: Array<{ to: string; label: string; icon: Icon; match: string }> = [
+export const NAV: Array<{ to: string; label: string; icon: Icon; match: string }> = [
   { to: '/chat', label: 'Chat', icon: IconMessageCircle, match: '/chat' },
   { to: '/tasks', label: 'Tasks', icon: IconListCheck, match: '/tasks' },
   { to: '/activity', label: 'Activity', icon: IconActivity, match: '/activity' },
@@ -66,17 +66,17 @@ const NAV: Array<{ to: string; label: string; icon: Icon; match: string }> = [
 export const SIDEBAR_WIDTH = 256
 export const SIDEBAR_COLLAPSED = 60
 
-export function Sidebar() {
-  const collapsed = useUI((s) => s.sidebarCollapsed)
+export function Sidebar({ drawer = false }: { drawer?: boolean }) {
+  const collapsed = useUI((s) => s.sidebarCollapsed) && !drawer
   const navigate = useNavigate()
   const location = useLocation()
 
   return (
     <motion.aside
       initial={false}
-      animate={{ width: collapsed ? SIDEBAR_COLLAPSED : SIDEBAR_WIDTH }}
+      animate={{ width: drawer ? '100%' : collapsed ? SIDEBAR_COLLAPSED : SIDEBAR_WIDTH }}
       transition={{ duration: 0.2, ease: [0.2, 0.8, 0.2, 1] }}
-      className="flex h-full shrink-0 flex-col overflow-hidden bg-bg"
+      className={cn('flex flex-col overflow-hidden bg-bg', drawer ? 'min-h-0 flex-1' : 'h-full shrink-0')}
     >
       <div className={cn('flex flex-col gap-0.5 pb-2 pt-1', collapsed ? 'items-center px-2' : 'px-2.5')}>
         {collapsed ? (

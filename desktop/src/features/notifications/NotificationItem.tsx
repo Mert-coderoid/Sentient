@@ -1,4 +1,5 @@
 import {
+  IconMessageCircle,
   IconAlarm,
   IconAlertTriangle,
   IconArrowRight,
@@ -168,6 +169,21 @@ export function NotificationItem({
               </>
             )}
           </div>
+          {n.message.trim() && (
+            <Button
+              size="xs"
+              variant="ghost"
+              className="-ml-2 mt-1.5"
+              leftIcon={<IconMessageCircle size={13} />}
+              onClick={() => {
+                if (!n.read) actions.markRead.mutate(n.id)
+                onNavigate?.()
+                navigate(`/chat?about=${encodeURIComponent(n.id)}`)
+              }}
+            >
+              Talk about it
+            </Button>
+          )}
         </div>
       </div>
       <div className="absolute right-2 top-2.5 flex gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">

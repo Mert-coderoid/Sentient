@@ -1,0 +1,37 @@
+/* Phone-sized screens. Kept in one place so the pages themselves stay as upstream wrote them.
+   The width matches hooks/useNarrow.ts. */
+@media (max-width: 767px) {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+  main .px-8,
+  main .px-10 {
+    padding-inline: 1rem;
+  }
+  main .-mx-8 {
+    margin-inline: -1rem;
+  }
+  .phone-drawer kbd {
+    display: none;
+  }
+  .phone-drawer a,
+  .phone-drawer [role='link'] {
+    height: 2.75rem;
+  }
+}
+
+/* No hover on a touch screen: what only shows under the mouse has to be there already. */
+@media (hover: none) {
+  .group-hover\:opacity-100,
+  .group-hover\/turn\:opacity-100,
+  .group-hover\/user\:opacity-100 {
+    opacity: 1;
+  }
+}
+@media (pointer: coarse) {
+  /* phone browsers zoom into a smaller field when it gets the focus */
+  input,
+  textarea {
+    font-size: 16px !important;
+  }
+}

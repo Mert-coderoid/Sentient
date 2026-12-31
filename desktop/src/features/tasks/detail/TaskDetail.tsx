@@ -226,7 +226,7 @@ function DetailHeader({ task, layout, onClose, ops, missing, onShowRuns }: { tas
             </>
           )}
         </div>
-        <div className={cn('flex gap-3.5', layout === 'page' ? 'flex-row items-start' : 'flex-col')}>
+        <div className={cn('flex gap-3.5', layout === 'page' ? 'flex-col sm:flex-row sm:items-start' : 'flex-col')}>
           <div className="flex min-w-0 flex-1 items-start gap-3.5">
             <KindTile task={task} size="lg" />
             <div className="min-w-0 flex-1">
