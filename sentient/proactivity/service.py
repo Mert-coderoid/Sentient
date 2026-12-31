@@ -43,6 +43,7 @@ import logging
 import math
 import re
 import sqlite3
+from collections.abc import Callable
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
@@ -108,6 +109,12 @@ FOLLOWUP_MAX_CANDIDATES = 10      # threads per check that reach the model
 FOLLOWUP_SCAN_THREADS = 40        # recent threads read per mail account per check
 FOLLOWUP_META = "proactivity.followups_last_run"
 FOLLOWUP_SEEN_SOURCE = "followups"
+
+
+def _lines_shown(lines: dict[str, dict]) -> list[dict]:
+    return [{"id": key.removeprefix("line:"), "day": n["day"], "project": n["project"], "line": n["text"][:LINE_CHARS]}
+            | ({"typed_by_user": True} if n.get("message") else {}) | ({"answers": n["before"]} if n.get("before") else {})
+            for key, n in lines.items()]
 
 
 class SuggestionError(Exception):
@@ -1907,11 +1914,12 @@ class ProactiveEngine(Service):
                 ][:8]
         work, work_marks = await self._recent_work(now)
         signals = await self.app.signals.shared()
-        if not (upcoming or attention or expiring or work or signals):
-            await count("nothing_new")
-            return None
         seen = {_mark(entry) for entry in [*upcoming, *attention, *expiring]} | work_marks | {_signal_mark(s) for s in signals}
-        if only_new and seen <= await self._seen_marks():
+        news = bool(upcoming or attention or expiring or work or signals) and not (only_new and seen <= await self._seen_marks())
+        note_lines = await self.app.signals.note_lines(now) if only_new else {}
+        if not news and note_lines and self.app.signals.worth_sorting(note_lines, now):
+            return await self._sort_only(role, note_lines, now, count)
+        if not news:
             await count("nothing_new")
             return None
         recent_desc = await self._recent_descriptions(now)
@@ -1943,11 +1951,8 @@ class ProactiveEngine(Service):
             system += prompts.CHECK_NOTE.format(language=language_name(self.app.config.assistant.language))
         else:
             system += prompts.HEARTBEAT_CONFIDENCE_NOTE.format(threshold=self.threshold_for(0))
-        note_lines = await self.app.signals.note_lines(now) if only_new else {}
         if note_lines:  # sorted along with the check: no request of its own
-            situation["note_lines"] = [{"id": key.removeprefix("line:"), "day": n["day"], "project": n["project"], "line": n["text"][:LINE_CHARS]}
-                                       | ({"typed_by_user": True} if n.get("message") else {}) | ({"answers": n["before"]} if n.get("before") else {})
-                                       for key, n in note_lines.items()]
+            situation["note_lines"] = _lines_shown(note_lines)
             system += prompts.NOTE_LINES_NOTE
         await count("asked")
         try:
@@ -1967,11 +1972,13 @@ class ProactiveEngine(Service):
         text = (text or "").strip()
         if not text or text.strip("`\"' .").upper().startswith("NO_REPLY") or (len(text) < 40 and "NO_REPLY" in text.upper()):
             await count("stayed_quiet")
+            await self.app.signals.sort_notes(note_lines, None, now)
             return None
         try:
             parsed = parse_json_loose(text)
         except ValueError:
             await count("unreadable_answer")
+            await self.app.signals.sort_notes(note_lines, None, now)
             return None
         if note_lines:
             await self.app.signals.sort_notes(note_lines, parsed.get("notes") if isinstance(parsed, dict) else None, now)
@@ -1993,6 +2000,26 @@ class ProactiveEngine(Service):
             item={"id": f"heartbeat:{now.strftime('%Y%m%d%H%M')}", "summary": "Periodic check-in"},
             context={"universal_search_results": situation}, now=now, objection=objection,
         )
+
+    async def _sort_only(self, role: str, note_lines: dict[str, dict], now: datetime, count: Callable) -> None:
+        """A check on a quiet day: nothing happened, but what the user wrote earlier still waits to be sorted. The request
+        holds only that, at the time and within the number of the check it takes the place of."""
+        await count("asked")
+        await count("sorted_only")
+        try:
+            text = await self.app.llm.complete_text(role, [
+                {"role": "system", "content": prompts.SORT_ONLY_SYSTEM + prompts.NOTE_LINES_NOTE},
+                {"role": "user", "content": json.dumps({"today": now.astimezone(resolve_tz(self.app.config.assistant.timezone)).date().isoformat(),
+                                                        "note_lines": _lines_shown(note_lines)}, ensure_ascii=False)}])
+        except Exception as exc:
+            log.warning("the waiting lines were not sorted: %s", exc)
+            await count("failed")
+            return
+        try:
+            parsed = parse_json_loose(text or "")
+        except ValueError:
+            parsed = None
+        await self.app.signals.sort_notes(note_lines, parsed.get("notes") if isinstance(parsed, dict) else None, now)
 
     async def _unproven(self, answer: dict) -> str:
         """The reason when a model on this computer finds a claim its quote doesn't prove, or can't check it."""

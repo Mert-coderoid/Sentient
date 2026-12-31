@@ -12,6 +12,7 @@ import io
 import json
 import re
 import subprocess
+import unicodedata
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -23,6 +24,8 @@ from sentient.worklog.readers import Projects, Unavailable, hide
 SOURCES = ("claude_code", "codex")
 PIECE_CHARS = 400        # a longer message is read in pieces of whole lines
 BEFORE_CHARS = 300       # of what a message answers: a question or proposal stands at the end
+QUESTION_WORDS = 25
+EXCERPT_CHARS = 400
 SHORT_WORDS = 12         # a message this short says little without what it answers
 ANCHOR_BYTES = 200
 UNPACK_TIMEOUT_S = 60
@@ -192,13 +195,15 @@ def _said(projects: Projects, source: str, session: str, path: str, cwd: str, e:
     out = Said(e["id"], session, source, project, datetime.fromisoformat(e["at"]).astimezone(UTC).isoformat(), "", "", path, way=e.get("way", "typed"))
     if not projects.is_shared(project) or projects.mentions_private(e["text"], before):
         return replace(out, project="", sifted="private")
-    if re.match(r"/[\w:-]+(\s|$)", text) or re.match(r"<[a-z-]+>", text):
+    if re.match(r"/[\w:-]+(\s|$)|!\s*\S", text) or re.match(r"<[a-z-]+>", text):
         return replace(out, sifted="command")
     text = hide(text).strip()
     if not re.search(r"\w", _MARKS.sub("", text)):
         return replace(out, sifted="only_pasted" if text else "empty")
     if not re.search(r"[^\W\d_]{2}", text) and len(re.findall(r"\d", text)) >= 4:
         return replace(out, sifted="only_a_number")  # a code to sign in or pair with, more often than not
+    if len(text.split()) <= QUESTION_WORDS and re.fullmatch(r"(?:(?:[^.!?,;\n]|[.,](?=\S))+\?+)+\s*", text):
+        return replace(out, sifted="question")  # it asks and says nothing: no decision, promise or wish stands in it
     if len(text.split()) <= 2 and not before:
         return replace(out, sifted="answers_nothing_known")
     return replace(out, text=text, before=before)
@@ -228,7 +233,7 @@ def _claude(raw: bytes) -> Iterator[dict]:
     message, about = d.get("message") or {}, {"at": d["timestamp"], "cwd": d.get("cwd") or ""}
     if d.get("type") == "assistant":
         if text := _text([b for b in message.get("content") or [] if isinstance(b, dict) and b.get("type") == "text"]).strip():
-            yield {"spoken": text}
+            yield about | {"spoken": text}
     elif d.get("type") == "attachment":  # typed while the assistant was at work
         a = d.get("attachment") or {}
         if a.get("type") == "queued_command" and (a.get("origin") or {}).get("kind") == "human" and not a.get("isMeta"):
@@ -253,6 +258,75 @@ def _codex(raw: bytes) -> Iterator[dict]:
     elif payload.get("type") == "item_completed":
         item = payload.get("item") or {}
         if item.get("type") == "AgentMessage" and _text(item.get("content")).strip():
-            yield {"spoken": _text(item["content"])}
+            yield {"spoken": _text(item["content"]), "at": d.get("timestamp") or ""}
         elif item.get("type") == "UserMessage" and d.get("timestamp"):
             yield {"id": str(item.get("id")), "at": d["timestamp"], "text": _text(item.get("content"))}
+
+
+# ---------------------------------------------------------------- looking something up in old sessions
+def _fold(text: str) -> str:
+    """For comparing: no case, accents or dots, so that "Sirket" finds "Şirket"."""
+    return "".join(c for c in unicodedata.normalize("NFKD", text.replace("ı", "i").replace("İ", "i").replace("ß", "ss").casefold()) if not unicodedata.combining(c))
+
+
+def search(projects: Projects, folders: dict[str, str], words: str, *, since: datetime | None = None, project: str = "",
+           private: bool = False, limit: int = 10) -> dict:
+    """What the user typed and the assistant's last words before each message that hold ``words``, the most words and the
+    newest first. The transcripts are read where they are, when asked: there is no index and nothing is written down.
+    ``held_back`` counts what a private project holds, unless ``private``."""
+    terms = list(dict.fromkeys(_fold(words).split()))
+    out: dict[str, Any] = {"found": [], "held_back": 0, "sessions": 0, "unreadable": 0}
+    hits: list[tuple[int, str, dict]] = []
+    wanted = projects.named(project).lower() if project else ""
+    for source, folder in folders.items() if terms else ():
+        base = Path(folder).expanduser()
+        for session, path in _transcripts(source, base).items() if folder and base.is_dir() else ():
+            try:
+                if since and path.stat().st_mtime < since.timestamp():
+                    continue
+                out["sessions"] += 1
+                for who, at, cwd, text in _turns(source, path):
+                    folded = _fold(text)
+                    matched = [t for t in terms if t in folded]
+                    if not matched or (since and datetime.fromisoformat(at) < since):
+                        continue
+                    name = projects.of(cwd) if cwd else ""
+                    if wanted and name.lower() != wanted:
+                        continue
+                    if not private and (not projects.is_shared(name) or projects.mentions_private(text)):
+                        out["held_back"] += 1
+                        continue
+                    hits.append((len(matched), at, {"day": at[:10], "project": name, "source": source, "session": session.split("/")[-1].split(":")[-1],
+                                                    "who": who, "text": (text, folded.find(matched[0]))}))
+            except (OSError, Unavailable):
+                out["unreadable"] += 1
+    best = max((n for n, _, _ in hits), default=0)
+    for _, _, hit in sorted((h for h in hits if h[0] == best), key=lambda h: h[1], reverse=True)[:limit]:
+        text, place = hit["text"]
+        start = max(0, min(place, len(text)) - EXCERPT_CHARS // 3)
+        # secrets are hidden in the whole text first: cut out, one may no longer look like one
+        shown = " ".join(hide(text[max(0, start - 2000):start + EXCERPT_CHARS + 2000]).split())
+        near = next((i for t in terms if (i := _fold(shown).find(t)) >= 0), 0)
+        begin = max(0, near - EXCERPT_CHARS // 3)
+        out["found"].append(hit | {"text": ("… " if begin else "") + shown[begin:begin + EXCERPT_CHARS]})
+    out["words_found"] = f"{best} of {len(terms)}"
+    return out
+
+
+def _turns(source: str, path: Path) -> Iterator[tuple[str, str, str, str]]:
+    """``(who, when, folder, text)`` of a whole transcript, without what the assistant said while it was still at work."""
+    entries: Callable[[bytes], Iterator[dict]] = _claude if source == "claude_code" else _codex
+    cwd, spoken = "", None
+    with _open(path) as handle:
+        for raw in handle:
+            for e in entries(raw):
+                cwd = e.get("cwd") or cwd
+                if "spoken" in e:
+                    spoken = e
+                elif "id" in e:
+                    if spoken:
+                        yield "assistant", spoken["at"], cwd, spoken["spoken"]
+                        spoken = None
+                    yield "user", e["at"], cwd, _PASTED.sub("[pasted]", e["text"])
+        if spoken:
+            yield "assistant", spoken["at"], cwd, spoken["spoken"]

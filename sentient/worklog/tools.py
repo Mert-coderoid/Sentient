@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 from sentient.tools.base import Risk, ToolContext, ToolPlugin, tool
+from sentient.worklog.readers import Unavailable
 
 
 # Sessions and titles can quote pages and mails, so the result counts as outside content (ADR 0018).
@@ -21,6 +22,22 @@ async def work_recent(ctx: ToolContext, days: int = 1, project: str = "") -> dic
     return await svc.recent(datetime.now(UTC) - timedelta(days=min(max(int(days), 1), 14)), project)
 
 
+@tool("sessions_search", risk=Risk.read, untrusted_output=True)
+async def sessions_search(ctx: ToolContext, words: str, days: int = 0, project: str = "") -> dict:
+    """Look something up in the user's old Claude Code and Codex sessions: what they typed (`who`: user) and what the
+    coding assistant answered (`who`: assistant). Use it for "what did we decide about ...?" or "how did we solve ...?" when
+    memory and notes don't say. `words` are a few words that stand in the text, in the user's language. `days` limits how
+    far back (0: everything kept). An answer of the assistant is no decision of the user. `held_back` counts hits in
+    projects the user keeps from you."""
+    svc = getattr((ctx.extra or {}).get("app"), "worklog", None)
+    if svc is None or not svc.cfg.enabled:
+        return {"error": "Looking at your sessions is turned off in the settings."}
+    try:
+        return await svc.sessions(words, days=min(max(int(days), 0), 3650), project=project, limit=6)
+    except Unavailable as exc:
+        return {"error": str(exc)}
+
+
 class WorkLogPlugin(ToolPlugin):
     id = "worklog"
     display_name = "Your recent work"
@@ -28,4 +45,4 @@ class WorkLogPlugin(ToolPlugin):
     category = "core"
     icon = "IconGitCommit"
     selection_hint = "what the user worked on, commits, coding sessions, agents waiting for an answer, where they left off"
-    tools = [work_recent]
+    tools = [work_recent, sessions_search]

@@ -167,6 +167,16 @@ def test_a_short_number_is_an_answer(projects, work):
     assert [(s.text, s.sifted) for s in follow(projects, work)[0].said] == [("2", "")]
 
 
+@pytest.mark.parametrize(("text", "sifted"), [
+    ("is the mail here?", "question"), ("why me? can't you do it?", "question"), ("! ls -la", "command"),
+    ("use lime. is that clear?", ""), ("never do that again, will you?", ""), ("we take lime", ""), ("does v1.2 work?", "question")])
+def test_a_mere_question_or_command_line_reaches_no_model(projects, work, text, sifted):
+    c = Claude(work)
+    c.claude("I have changed the plan.")
+    c.user(text)
+    assert [s.sifted for s in follow(projects, work)[0].said] == [sifted]
+
+
 def codex(work, *messages: tuple[str, str, str], name="rollout-2026-09-15-abc") -> None:
     with (work / f"codex/2026/{name}.jsonl").open("a") as f:
         f.write(json.dumps({"type": "session_meta", "timestamp": at(0), "payload": {"cwd": str(work / "work/garden")}}) + "\n")
@@ -479,3 +489,34 @@ async def test_a_long_message_counts_as_judged_when_all_of_it_was_read(app, loca
     app.config.signals.judgements_per_day = 60
     await look(app, NOW + timedelta(hours=2))
     assert await waiting(app) == [] and (await messages(app))[0]["judged_at"]
+
+
+# ---------------------------------------------------------------- looking something up
+def lookup(projects, work, words, **more):
+    return talks.search(projects, {"claude_code": str(work / "claude"), "codex": str(work / "codex")}, words, **more)
+
+
+def test_old_sessions_are_searched_where_they_are(projects, work):
+    c = Claude(work)
+    c.claude("I looked at the şirket plan", -9000)
+    c.claude("For the Şirket I propose lime", -9000)
+    c.user("yes, lime", -8999)
+    codex(work, ("1", "UserMessage", "lime is dear"))
+    found = lookup(projects, work, "sirket LIME")
+    assert [(h["who"], h["text"], h["project"], h["session"]) for h in found["found"]] == [("assistant", "For the Şirket I propose lime", "garden", "s1")]
+    assert found["words_found"] == "2 of 2" and found["sessions"] == 2
+    assert {h["source"] for h in lookup(projects, work, "lime")["found"]} == {"claude_code", "codex"}
+    assert [h["source"] for h in lookup(projects, work, "lime", since=DAY)["found"]] == ["codex"]
+    assert lookup(projects, work, "gravel")["found"] == [] and lookup(projects, work, " ")["sessions"] == 0
+
+
+def test_a_search_shows_no_private_project_and_no_secret(projects, work):
+    Claude(work, "s2", "secret").user("lime for the house")
+    Claude(work, "s3").user("Globex wants lime")
+    key = "sk-ant-api03-" + "a1B2" * 12
+    Claude(work).user("x " * 900 + f"lime, and the key is {key}")
+    found = lookup(projects, work, "lime")
+    assert found["held_back"] == 2 and len(found["found"]) == 1
+    assert "lime" in found["found"][0]["text"] and key[:20] not in json.dumps(found) and len(found["found"][0]["text"]) <= talks.EXCERPT_CHARS + 2
+    assert len(lookup(projects, work, "lime", private=True)["found"]) == 3
+    assert len(lookup(projects, work, "lime", project="secret", private=True)["found"]) == 1

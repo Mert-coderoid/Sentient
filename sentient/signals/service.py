@@ -50,6 +50,7 @@ LEARNED = 0.04              # for each answer the user gave to this kind, up or 
 CERTAIN = 0.85              # told at once; below this a shared one waits for the check-in
 SAMPLE_EVERY_S = 600
 KEEP_DAYS = 90
+SORT_ALONE = 6              # lines that wait: half of what one check-in is shown
 JUDGED_PER_LOOK = 4         # 5 to 90 s each without a graphics card; what was begun is finished
 SHARES = {"mail": 2, "claude_code": 1, "links": 1, "memory": 1, "notes": 1, "talks": 1}  # of the day's questions, while all have work
 EVENT_DAYS = 30
@@ -703,6 +704,11 @@ class SignalService(Service):
     async def note_lines(self, now: datetime) -> dict[str, dict]:
         """Lines of shareable notes that wait to be sorted by the check-in."""
         return await Ledger(self.app, None, None, now).candidates() if self.cfg.enabled else {}
+
+    @staticmethod
+    def worth_sorting(lines: dict[str, dict], now: datetime) -> bool:
+        """Whether they are worth a request of their own: enough of them, or one that waits since yesterday."""
+        return len(lines) >= SORT_ALONE or any(n.get("since", "") < _iso(now - timedelta(days=1)) for n in lines.values())
 
     async def sort_notes(self, shown: dict[str, dict], answers: Any, now: datetime) -> None:
         """``answers``: what the check-in's model said about the lines; anything but a list means it said nothing."""

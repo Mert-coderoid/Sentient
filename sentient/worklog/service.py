@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -93,6 +93,15 @@ class WorkLogService(Service):
                 out[key] = [i for i in out[key] if wanted in {(i.get("project") or i.get("notebook", "")).lower(), projects.named(i.get("notebook", "")).lower()}]
         self._fit(out)
         return out
+
+    async def sessions(self, words: str, *, days: int = 0, project: str = "", private: bool = False, limit: int = 10) -> dict:
+        """Look ``words`` up in the user's old sessions with Claude Code and Codex, read when asked. ``private`` is only
+        for the user's own window."""
+        from sentient.signals import talks
+
+        since = datetime.now(UTC) - timedelta(days=days) if days else None
+        folders = {"claude_code": self.cfg.claude_code_dir, "codex": self.cfg.codex_dir}
+        return await asyncio.to_thread(talks.search, self.projects(), folders, words, since=since, project=project, private=private, limit=limit)
 
     async def related(self, queries: list[str], work: dict | None = None) -> list[dict]:
         """What the user noted or told Sentient earlier that matches ``queries``, found by meaning on this computer.

@@ -299,6 +299,31 @@ def duty_links(
         console.print("noted")
 
 
+@app.command("sessions")
+def old_sessions(
+    words: list[str] = typer.Argument(..., help="Words that stand in the text."),
+    days: int = typer.Option(0, "--days", min=0, help="How many days back. 0: everything there is."),
+    project: str = typer.Option("", "--project", help="Only this project."),
+    private: bool = typer.Option(False, "--private", help="Show private projects too. Don't use it where a model reads along."),
+    limit: int = typer.Option(10, "--limit", min=1, max=50, help="How many to show."),
+):
+    """Look something up in your old Claude Code and Codex sessions, on this computer and without a model."""
+    from sentient.app import SentientApp
+    from sentient.worklog.readers import Unavailable
+
+    core = SentientApp(load_config(), enable_background=False)
+    try:
+        found = asyncio.run(core.worklog.sessions(" ".join(words), days=days, project=project, private=private, limit=limit))
+    except Unavailable as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from None
+    for h in found["found"]:
+        console.print(f"{h['day']}  {h['project'] or '-'}, {h['source']} {h['session']}, {h['who']}\n        {h['text']}", markup=False, soft_wrap=True)
+    more = f", {found['held_back']} in private projects (--private)" if found["held_back"] else ""
+    more += f", {found['unreadable']} sessions couldn't be read" if found["unreadable"] else ""
+    console.print(f"{len(found['found'])} shown, {found['words_found']} words, {found['sessions']} sessions read{more}", markup=False)
+
+
 @app.command("closed")
 def closed_duties(
     days: int = typer.Option(30, "--days", min=1, max=90, help="How many days, today included."),
