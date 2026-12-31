@@ -74,6 +74,7 @@ export const UserMessage = memo(function UserMessage({ message, onRestore }: { m
       )}
       {message.text.trim() && (
         <div
+          translate="no"
           className={cn(
             'selectable max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md border px-4 py-2.5 text-md leading-relaxed',
             message.notSent ? 'border-dashed border-border-strong text-fg-subtle' : 'border-border bg-elevated text-fg shadow-soft'

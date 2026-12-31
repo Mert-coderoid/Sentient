@@ -53,7 +53,7 @@ export default defineConfig({
     base: './',
     publicDir: resolve(__dirname, 'public'),
     resolve: { alias: { '@': resolve(__dirname, 'src') } },
-    plugins: [react(), tailwindcss(), cspPlugin()],
+    plugins: [react({ jsxImportSource: '@/i18n' }), tailwindcss(), cspPlugin()],
     server: { port: 5199, strictPort: false },
     build: {
       outDir: 'out/renderer',

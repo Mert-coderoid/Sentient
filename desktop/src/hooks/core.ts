@@ -2,12 +2,21 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect } from 'react'
 import { api, isNotImplemented } from '@/lib/api'
+import { rememberLanguage } from '@/i18n'
 import { useConnection } from '@/stores/connection'
 import type { OnboardingRequest, RuleProposal, SensorState, Session, StopState } from '@/lib/types'
 import { qk } from './queryKeys'
 
 export function useBootstrap() {
-  return useQuery({ queryKey: qk.bootstrap, queryFn: api.bootstrap, staleTime: 60_000 })
+  return useQuery({
+    queryKey: qk.bootstrap,
+    queryFn: async () => {
+      const seen = await api.bootstrap()
+      rememberLanguage(seen.assistant.language)
+      return seen
+    },
+    staleTime: 60_000
+  })
 }
 
 // ---------------------------------------------------------------------------- §17 stop everything

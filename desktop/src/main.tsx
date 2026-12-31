@@ -7,6 +7,7 @@ import './styles/phone.css'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { App } from './App'
+import { prepareLanguage } from './i18n'
 import { applyTheme } from './lib/theme'
 import { useUI } from './stores/ui'
 
@@ -14,8 +15,10 @@ import { useUI } from './stores/ui'
 const { theme, accent } = useUI.getState()
 applyTheme(theme, accent)
 
-createRoot(document.getElementById('root') as HTMLElement).render(
-  <StrictMode>
-    <App />
-  </StrictMode>
+void prepareLanguage().finally(() =>
+  createRoot(document.getElementById('root') as HTMLElement).render(
+    <StrictMode>
+      <App />
+    </StrictMode>
+  )
 )

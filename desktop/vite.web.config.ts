@@ -9,6 +9,6 @@ export default defineConfig({
   root: '.',
   base: './',
   resolve: { alias: { '@': resolve(__dirname, 'src') } },
-  plugins: [react(), tailwindcss()],
+  plugins: [react({ jsxImportSource: '@/i18n' }), tailwindcss()],
   server: { port: 5199 }
 })

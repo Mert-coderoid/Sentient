@@ -111,6 +111,7 @@ export function Interjection({ text, pending }: { text: string; pending?: boolea
         {pending ? 'Sentient will see this next' : 'You added'}
       </div>
       <div
+        translate="no"
         className={cn(
           'selectable max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md border px-3.5 py-2 text-sm leading-relaxed',
           pending ? 'border-dashed border-border-strong text-fg-muted' : 'border-border bg-elevated text-fg shadow-soft'
@@ -130,7 +131,7 @@ function Unsent({ text, onRestore }: { text: string; onRestore?: (text: string) 
         <IconPlayerStop size={11} />
         Stopped. Your queued message wasn't sent.
       </div>
-      <div className="selectable max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-dashed border-border-strong px-3.5 py-2 text-sm leading-relaxed text-fg-subtle">
+      <div translate="no" className="selectable max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-dashed border-border-strong px-3.5 py-2 text-sm leading-relaxed text-fg-subtle">
         {text}
       </div>
       {onRestore && (

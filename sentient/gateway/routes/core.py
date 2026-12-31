@@ -43,8 +43,9 @@ MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
 
 @router.get("/api/health")
-async def health():
-    return {"ok": True, "version": __version__, "name": "sentient"}
+async def health(request: Request):
+    # the language is for the window's first texts, before anybody is signed in
+    return {"ok": True, "version": __version__, "name": "sentient", "language": get_core(request).config.assistant.language}
 
 
 # ----------------------------------------------------------------------------- bootstrap / onboarding
