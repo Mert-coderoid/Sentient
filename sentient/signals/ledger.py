@@ -34,7 +34,8 @@ QUIET_DAYS = {"promised": 3, "todo": 14, "agent_waiting": 0}   # without a day: 
 CANDIDATE, CANDIDATES_SHOWN, SHOWN_AT_MOST = "candidate", 6, 3
 WAITS_FOR_CHECK_IN = f"key LIKE 'line:%' AND json_extract(said, '$.state') = '{CANDIDATE}'"
 WAITS_TO_COMPARE = "key LIKE 'compare:%' AND said = 'null'"
-CAN_BE_LINKED = "done_when IN ('reply', 'their_reply', 'report') AND kind != 'conflict'"
+# of a task in Odoo events only show how far it has come: it is over when Odoo says so
+CAN_BE_LINKED = "(done_when IN ('reply', 'their_reply', 'report') AND kind != 'conflict' OR kind IN ('due_task', 'open_task'))"
 TRIES, TRIES_AT_MOST = 3, 10    # unusable answers in a row, then one try a day, then only the report shows it
 LINES_AT_ONCE, CHARS_AT_ONCE = 12, 2500
 ALIKE = 0.6                 # bge-m3: below this two short texts are hardly ever about one matter
@@ -236,7 +237,7 @@ class Ledger:
                 await self.close(c.key, "session", f"{self.me}, {c.messages[-1].at[:10]}", shown_at=c.messages[-1].at)
         else:
             before = await self.store.fetchall(
-                "SELECT key, text, quote, since, owner, vector FROM signals WHERE key LIKE ? AND closed_at IS NULL", (f"{c.key}:%",))
+                "SELECT key, text, quote, since, owner, address, vector FROM signals WHERE key LIKE ? AND closed_at IS NULL", (f"{c.key}:%",))
             for duty in found:
                 old = await self._same_duty(duty, before)
                 before = [b for b in before if b is not old]
@@ -245,12 +246,53 @@ class Ledger:
             for old in before:
                 later = [m for m in c.messages if m.at > old["since"]]
                 if later and (proof := await self._ask(self.model.settled, old["text"], later)):
+                    if await self._still_open(old, proof, {m.at for m in later}):
+                        continue
                     said = next((m for m in reversed(later) if contains(m.text, proof)), later[-1])
                     await self.close(old["key"], "reply", clean(proof, 200), shown_at=said.at)
                 # else it stays: that the model didn't list it again proves nothing
         await self.note_seen(c.key, c.mark, {"summary": clean(summary, 300), "open": [
             {"owner": "me" if o.mine else "them", "task": clean(o.task, 200), "due": o.deadline} for o in found]})
         await self._count("needs_user" if any(o.mine for o in found) else "waits_for_others" if found else "needs_nobody")
+
+    async def _still_open(self, duty: Any, proof: str, said_at: set[str]) -> bool:
+        """Whether a message that seems to end ``duty`` leaves it open: it also made a new duty of the same person that
+        rests on the very words of the proof or is the same matter. "I'll do it" is no "done"."""
+        rows = await self.store.fetchall(
+            f"SELECT * FROM signals WHERE closed_at IS NULL AND key != ? AND owner = ? AND address = ? AND since IN ({','.join('?' * len(said_at))})",
+            (duty["key"], duty["owner"], duty["address"], *said_at))
+        for new in rows:
+            same = contains(new["quote"], proof) or contains(proof, new["quote"])
+            if not same and duty["vector"] and new["vector"] and cosine(unpack(duty["vector"]), unpack(new["vector"])) >= SAME_ADDRESS:
+                same = bool(await self._ask(self.model.stage, duty["text"], f"{new['text']}\n{new['quote']}"))
+            if same:
+                await self._count("closing_held_back")
+                return True
+        return False
+
+    async def recheck(self) -> bool:
+        """A mail can end a duty before it is read for new ones. Compare what a model closed with what the same message
+        left open, each pair once, and take back what contradicts it. The user's word stands above this."""
+        for c in await self.store.fetchall(
+                "SELECT c.id, c.key, c.proof, c.shown_at, s.closed_at, c.at FROM signal_closings c JOIN signals s ON s.key = c.key"
+                " WHERE c.by IN ('reply', 'link') AND c.right IS NULL AND c.withdrawn IS NULL AND s.closed_at = c.at"):
+            duty = await self.store.fetchone("SELECT * FROM signals WHERE key = ?", (c["key"],))
+            others = await self.store.fetchone(
+                "SELECT GROUP_CONCAT(key || mark) AS k FROM (SELECT key, mark FROM signals WHERE closed_at IS NULL AND key != ? AND owner = ? AND address = ? AND since = ? ORDER BY key)",
+                (c["key"], duty["owner"], duty["address"], c["shown_at"]))
+            name = f"recheck:{c['id']}"
+            if not others["k"] or await self.seen(name, _hash(others["k"])):
+                continue
+            still = await self._still_open(duty, c["proof"], {c["shown_at"]})
+            await self.note_seen(name, _hash(others["k"]), "still open" if still else "over")
+            if still:
+                await self.store.execute("UPDATE signals SET closed_at = NULL, closed_as = NULL, proof = NULL, next_check = ? WHERE key = ?",
+                                         ((self.now + timedelta(days=1)).isoformat(), c["key"]))
+                await self.store.execute("UPDATE signal_evidence SET closed = 0, stage = 'planned' WHERE key = ? AND closed = 1", (c["key"],))
+                await self.store.execute("UPDATE signal_closings SET withdrawn = 'The same message leaves it open' WHERE id = ?", (c["id"],))
+                await self.app.proactivity.settle(f"closing:{c['id']}", self.now)
+            return True
+        return False
 
     async def _same_duty(self, duty: Open, before: list[Any]) -> Any:
         """The open row of this conversation that ``duty`` is about, if there is one."""
@@ -407,8 +449,10 @@ class Ledger:
         """Find which open duty an event is about, up to the first question: each new event against the duties open now,
         then each duty learned since against the events known before it. Nothing is compared twice. Not ``asking``: only
         settle what resembles nothing, which is nearly all and costs no question."""
-        duties = await self.store.fetchall(f"SELECT * FROM signals WHERE closed_at IS NULL AND {CAN_BE_LINKED}")
         asked = self.asked
+        if asking and await self.recheck() and self.asked > asked:
+            return True
+        duties = await self.store.fetchall(f"SELECT * FROM signals WHERE closed_at IS NULL AND {CAN_BE_LINKED}")
         for row in await self.store.fetchall("SELECT * FROM signal_events WHERE checked_at IS NULL ORDER BY at"):
             e = _event(row)
             judged = {r["key"]: r["linked"] for r in await self.store.fetchall("SELECT key, linked FROM signal_evidence WHERE ref = ?", (e.ref,))}
@@ -462,7 +506,8 @@ class Ledger:
         try:
             sure = score == SAME_NUMBER
             said = "none" if sure else await self._ask(self.model.stage, duty["text"], e.text)
-            closed = bool(said) and await self._maybe_over(duty, e, e.stage or said)
+            stage = said if e.source == "mail" and said not in ("", "none") else e.stage or said  # a mail only proves that it was written
+            closed = bool(said) and stage != "planned" and await self._maybe_over(duty, e, stage)
         except (OutOfTurns, ModelAway):
             raise
         except NotJudged:
@@ -474,7 +519,7 @@ class Ledger:
         await self.store.execute(
             "INSERT OR REPLACE INTO signal_evidence(key, ref, source, at, stage, line, private, linked, how, score, judged_at, closed)"
             " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-            (duty["key"], e.ref, e.source, e.at, (e.stage or said) if said else "none", clean(e.text, 200), int(e.private), int(bool(said)),
+            (duty["key"], e.ref, e.source, e.at, stage if said else "none", clean(e.text, 200), int(e.private), int(bool(said)),
              "number" if sure else "meaning", None if sure else round(score, 3), self.now.isoformat(), int(closed)))
         await self._count("linked" if said else "not_linked")
         return "closed" if closed else "linked" if said else "apart"
@@ -493,7 +538,9 @@ class Ledger:
             return False
         who = self.me if event.mine else duty["person"] or event.address
         proof = await self._ask(self.model.settled, duty["text"], [Message(who, event.mine, event.at, event.text)])
-        return bool(proof) and await self.close(duty["key"], "link", clean(proof, 200), shown_at=event.at, ref=event.ref)
+        if not proof or await self._still_open(duty, proof, {event.at}):
+            return False
+        return await self.close(duty["key"], "link", clean(proof, 200), shown_at=event.at, ref=event.ref)
 
 
 def _event(row: Any) -> Event:

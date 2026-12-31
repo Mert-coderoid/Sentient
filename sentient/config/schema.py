@@ -1478,6 +1478,14 @@ class WorkLogConfig(BaseModel):
     joplin_db: str = Field(
         "", description="Joplin's database file, usually ~/.config/joplin-desktop/database.sqlite. Empty: don't look at it.",
     )
+    same_project: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description="Other names of a project: folders with its code, notebooks, or how mails call it (site-* covers every "
+        "name that starts that way). What is under them counts as that project.",
+    )
+    journal_names: list[str] = Field(
+        default_factory=lambda: ["journal.md"], description="File names of project journals, in any case and up to three folders deep.",
+    )
     joplin_notebooks: list[str] = Field(
         default_factory=list, description="Joplin notebooks the assistant may read about. Notes in others are only counted.",
     )

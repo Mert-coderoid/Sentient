@@ -15,6 +15,7 @@ import re
 import sqlite3
 import time
 import tomllib
+from collections import Counter
 from collections.abc import Callable
 from contextlib import closing, suppress
 from dataclasses import dataclass, field
@@ -29,7 +30,7 @@ from sentient.proactivity import followups
 from sentient.signals.dates import due_days
 from sentient.signals.judge import Message
 from sentient.worklog import readers as work
-from sentient.worklog.readers import Projects, Unavailable, _run, clean
+from sentient.worklog.readers import Projects, Unavailable, _run, clean, hide
 
 HOUR, DAY = 3600, 86400
 
@@ -48,6 +49,7 @@ class Signal:
     mark: str = ""
     due_at: str | None = None
     fields: dict[str, Any] = field(default_factory=dict)  # names, numbers and other people's titles for the notice
+    since: str | None = None
 
 
 @dataclass
@@ -87,6 +89,7 @@ class Note:
     private: bool
     path: str
     lines: list[Line]
+    days: int = 2  # how old a new line of it may be
 
 
 @dataclass
@@ -105,12 +108,26 @@ class Event:
 
 
 @dataclass
+class Cover:
+    """What one look saw of a source. ``keys``: what is there to be read by a model on this computer; the service knows
+    which of them were. ``done``: what needs no model. Everything seen is in one of the four."""
+
+    unit: str
+    keys: set[str] = field(default_factory=set)
+    done: int = 0
+    filtered: Counter = field(default_factory=Counter)  # reason: how many were left out on purpose
+    failed: int = 0
+    days: int | None = None  # how far back it looks
+
+
+@dataclass
 class Found:
     signals: list[Signal] = field(default_factory=list)
     conversations: list[Conversation] = field(default_factory=list)
     notes: list[Note] = field(default_factory=list)
     events: list[Event] = field(default_factory=list)
     over: dict[str, tuple[str, str]] = field(default_factory=dict)  # key: (done | dropped | gone, what proves it)
+    coverage: dict[str, Cover] = field(default_factory=dict)
 
     def add(self, other: Found) -> None:
         self.signals += other.signals
@@ -118,6 +135,7 @@ class Found:
         self.notes += other.notes
         self.events += other.events
         self.over |= other.over
+        self.coverage |= other.coverage
 
 
 class Everything(Projects):
@@ -220,7 +238,7 @@ def _mail_key(thread: dict) -> str:
 
 
 def _to_read(thread: dict, me: str, fresh: str, waiting: set[str]) -> bool:
-    return (thread["messages"][-1]["date"] >= fresh or _mail_key(thread) in waiting) and _between_people(thread, me)
+    return (thread["messages"][-1]["date"] >= fresh or _mail_key(thread) in waiting) and not _left_out(thread, me)
 
 
 def _headers(raw: bytes, me: str) -> dict:
@@ -282,24 +300,36 @@ def _body(raw: bytes) -> str:
     return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(">"))[:8000]
 
 
-def _between_people(thread: dict, me: str) -> bool:
-    """Nobody's newsletter, invitation or robot, and the user is one of those who write or are written to."""
+def _left_out(thread: dict, me: str) -> str:
+    """Why nobody waits in this conversation: a newsletter, a robot, an invitation, or the user is none of those who
+    write or are written to. "" when it is between people."""
     messages = thread["messages"]
-    if any(followups.is_bulk(m) or followups.is_noreply(m["sender_email"]) or followups.is_calendar(m) for m in messages):
-        return False
+    for reason, found in (("newsletter", followups.is_bulk), ("automatic", lambda m: followups.is_noreply(m["sender_email"])),
+                          ("invitation", followups.is_calendar)):
+        if any(found(m) for m in messages):
+            return reason
     if not any(m["from_me"] for m in messages) and me not in followups.addresses(messages[-1]["to"]):
-        return False
-    return any(not m["from_me"] or set(followups.addresses(m["to"])) - {me} for m in messages)
+        return "not_to_the_user"
+    return "" if any(not m["from_me"] or set(followups.addresses(m["to"])) - {me} for m in messages) else "to_oneself"
 
 
 def mail(client: Callable[[str], str], box: Mailbox, days: int, name: str, waiting: set[str] = frozenset()) -> Found:
     """Recent conversations with people, and older ones ``waiting`` to be read. What is open in them is for the local model."""
     threads, me = box.threads(days, waiting)
-    found = Found()
+    found, cover = Found(), Cover("conversation", days=days)
+    found.coverage["mail"] = cover
     for thread in threads:
-        read = [m for m in thread["messages"][-READ_MESSAGES:] if (m.get("body") or "").strip()]
-        if not read or read[-1] is not thread["messages"][-1] or not _between_people(thread, me):
+        if reason := _left_out(thread, me):
+            cover.filtered[reason] += 1
             continue
+        if "body" not in thread["messages"][-1]:
+            cover.filtered["silent_for_long"] += 1
+            continue
+        read = [m for m in thread["messages"][-READ_MESSAGES:] if (m.get("body") or "").strip()]
+        if not read or read[-1] is not thread["messages"][-1]:
+            cover.failed += 1  # an empty mail, or one whose text can't be read
+            continue
+        cover.keys.add(_mail_key(thread))
         other = next((m for m in reversed(thread["messages"]) if not m["from_me"]), None)
         if other:
             person, address = followups._name_of(other["from"], other["sender_email"])[1], other["sender_email"]
@@ -325,12 +355,13 @@ def _receivers(m: dict, me: str, name: str) -> str:
 # ---------------------------------------------------------------------------- journals, tasks, sessions, repositories
 _NEW_ITEM = re.compile(r"\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s*)?")
 NEW_DAYS = 2          # entries this recent are read for what they decide or promise
+OLD_DAYS = 120        # a note untouched for longer isn't looked through for a close day
 MIN_LINE, MAX_LINE = 25, 500
 
 
-def note_lines(text: str, today: date, within: int, changed: date | None = None) -> list[Line]:
+def note_lines(text: str, today: date, within: int, changed: date | None = None, days: int = NEW_DAYS) -> list[Line]:
     """The lines of a note that are new or name a close day: list items and paragraphs under a dated heading, without
-    code and tables. ``changed``: the day for lines without a dated heading."""
+    code and tables. ``changed``: the day for lines without a dated heading. ``days``: how old a new one may be."""
     out: list[Line] = []
     parts: list[str] = []
     said, code = changed, False
@@ -341,10 +372,11 @@ def note_lines(text: str, today: date, within: int, changed: date | None = None)
         if len(line) < MIN_LINE:
             return
         due = next((d for d, _ in due_days(line, today, within)), None)
-        if due or (said and today - timedelta(days=NEW_DAYS) <= said <= today):
+        if due or (said and today - timedelta(days=days) <= said <= today):
             out.append(Line(line, min(said or today, today), due))
 
-    for raw in text.splitlines():
+    # hidden section by section: a mail copied into one is only recognised while its lines are together
+    for raw in "".join(map(hide, re.split(r"(?m)^(?=#)", text))).splitlines():
         if raw.lstrip().startswith(("```", "~~~")):
             close()
             code = not code
@@ -365,57 +397,93 @@ def note_lines(text: str, today: date, within: int, changed: date | None = None)
     return out
 
 
-def journals(projects: Projects, today: date, within: int, max_age_days: int = 120) -> Found:
-    """New lines of every project's ``journal.md``, and older ones with a day that comes close."""
-    found = Found()
-    for root in projects.roots:
-        for path in sorted(root.glob("*/journal.md")):
-            try:
-                age = time.time() - path.stat().st_mtime
-                if age > max_age_days * DAY or age < 300:  # someone may still be writing it
-                    continue
-                text = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
+def journals(projects: Projects, names: list[str], today: date, within: int, days: int = NEW_DAYS, known: dict | None = None) -> Found:
+    """New lines of every project's journal, and older ones with a day that comes close. ``known`` keeps the lines of
+    files that didn't change since the last look."""
+    found, files, lines_seen = Found(), Cover("file", days=OLD_DAYS), Cover("line", days=days)
+    found.coverage = {"journal": files, "journal_lines": lines_seen}
+    known = {} if known is None else known
+    for project, path in projects.files(names):
+        try:
+            changed = path.stat().st_mtime
+            age = time.time() - changed
+            if age > OLD_DAYS * DAY:
+                files.filtered["untouched_for_long"] += 1
                 continue
-            project = projects.of(path)
-            lines = note_lines(text, today, within)
-            if lines:
-                private = not projects.is_shared(project) or projects.mentions_private(*(line.text for line in lines))
-                found.notes.append(Note("journal", project, private, str(path), lines))
+            if age < 300:  # someone may still be writing it
+                files.filtered["being_written"] += 1
+                continue
+            stamp = (changed, today, within, days)
+            if known.get(path, ("",))[0] != stamp:
+                known[path] = stamp, note_lines(path.read_text(encoding="utf-8", errors="replace"), today, within, days=days)
+        except OSError:
+            files.failed += 1
+            continue
+        files.done += 1
+        lines = known[path][1]
+        if lines:
+            private = not projects.is_shared(project) or projects.mentions_private(*(line.text for line in lines))
+            found.notes.append(Note("journal", project, private, str(path), lines, days))
+            _cover_lines(lines_seen, found.notes[-1])
     return found
 
 
-def joplin(projects: Projects, db: str, notebooks: list[str], today: date, within: int) -> Found:
-    """Lines of the notes the user changed lately, in the notebooks a model may read."""
-    found = Found()
-    since = datetime.combine(today - timedelta(days=NEW_DAYS), datetime.min.time(), UTC)
+def _cover_lines(cover: Cover, note: Note) -> None:
+    if note.private:
+        cover.filtered["private"] += len(note.lines)
+    else:
+        cover.keys |= {f"line:{line.key(note.project)}" for line in note.lines}
+
+
+def joplin(projects: Projects, db: str, notebooks: list[str], today: date, within: int, days: int = NEW_DAYS) -> Found:
+    """New lines of the notes the user changed lately, in the notebooks a model may read, and older ones with a day that
+    comes close."""
+    found, notes, lines_seen = Found(), Cover("note", days=OLD_DAYS), Cover("line", days=days)
+    found.coverage = {"joplin": notes, "joplin_lines": lines_seen}
+    since = datetime.combine(today - timedelta(days=OLD_DAYS), datetime.min.time(), UTC)
     for title, body, notebook, at in work.joplin_notes(db, since):
         if notebook.lower() not in {n.lower() for n in notebooks}:
+            notes.filtered["other_notebook"] += 1
             continue
-        lines = note_lines(body, today, within, datetime.fromtimestamp(at / 1000, UTC).date())
+        notes.done += 1
+        lines = note_lines(body, today, within, datetime.fromtimestamp(at / 1000, UTC).date(), days)
         if lines:
-            found.notes.append(Note("joplin", notebook, projects.mentions_private(title, body), clean(title, 160), lines))
+            found.notes.append(Note("joplin", projects.named(notebook), projects.mentions_private(title, body), clean(title, 160), lines, days))
+            _cover_lines(lines_seen, found.notes[-1])
     return found
 
 
-def odoo_due(projects: Projects, database: str, allowed: list[str], say: Any, now: datetime, today: date, within: int) -> Found:
-    found = Found()
-    everything = Everything([], [], [])
-    tasks, _ = work.odoo_tasks(everything, database, None, now - timedelta(days=FRESH_DAYS), within, 500)
+def _pressing(task: dict, today: date, now: datetime) -> float:
+    """How much an open task without a close day matters: a day further off, a star and recent work on it each count.
+    None of them alone is a reason to speak up."""
+    lately = (now - datetime.fromisoformat(task["changed"])).days <= FRESH_DAYS
+    return 0.5 + 0.05 * bool(task["due"] and task["due"] >= today.isoformat()) + 0.15 * task["starred"] + 0.1 * lately
+
+
+def odoo_tasks(projects: Projects, database: str, allowed: list[str], say: Any, now: datetime, today: date, within: int, known: set[str]) -> Found:
+    """Every open task of the user's own Odoo. Its day is one of the things that make it pressing. ``known``: the open
+    ones of the last look."""
+    found, cover = Found(), Cover("task")
+    found.coverage["odoo"] = cover
+    tasks, _ = work.odoo_tasks(Everything([], [], []), database, None, now - timedelta(days=FRESH_DAYS), within, 5000, every_open=True)
     for t in tasks:
         key = f"task-due:{_hash(t['project'], t['task'])}"
         if t["state"].startswith("1_"):
             found.over[key] = ("dropped" if "cancel" in t["state"] else "done", f"Odoo: {t['stage'] or t['state']}, {t['changed'][:10]}")
             continue
-        if not t["due"] or date.fromisoformat(t["due"]) > today + timedelta(days=within):
-            continue
-        day = date.fromisoformat(t["due"])
+        cover.done += 1
+        due = date.fromisoformat(t["due"]) if t["due"] else None
         private = t["project"].lower() not in {a.lower() for a in allowed} or projects.mentions_private(t["task"], t["text"])
-        found.signals.append(Signal(
-            "due_task", key, "odoo", t["project"], say("due_task", project=t["project"], day=day, line=t["task"]), private,
+        if due and due <= today + timedelta(days=within):
+            kind, text = "due_task", say("due_task", project=t["project"], day=due, line=t["task"])
             # long overdue is a stale entry more often than a forgotten duty
-            nearness(max(day, today), today) if day >= today - timedelta(days=14) else 0.5, mark=t["due"], due_at=t["due"],
-            fields={"subject": clean(t["task"], 200)}))
+            value = nearness(max(due, today), today) if due >= today - timedelta(days=14) else 0.5
+        else:
+            kind, text, value = "open_task", say("open_task", project=t["project"], since=t["created"][:10], line=t["task"]), _pressing(t, today, now)
+        found.signals.append(Signal(kind, key, "odoo", t["project"], text, private, value, mark=f"{t['due']}{'*' * t['starred']}", due_at=t["due"] or None,
+                                    fields={"subject": clean(t["task"], 200)}, since=t["created"]))
+    here = {s.key for s in found.signals}
+    found.over |= dict.fromkeys(known - here - set(found.over), ("gone", "Odoo"))
     return found
 
 
@@ -428,35 +496,46 @@ def coding(projects: Projects, folder: str, herdr: bool, now: datetime, name: st
         states = {a["session"]: a["state"] for a in work.agents(everything)[0]} if herdr else {}
     except Unavailable:
         states = {}
-    found = Found()
+    found, cover = Found(), Cover("session", days=days)
+    found.coverage["claude_code"] = cover
     if states:
         found.over = dict.fromkeys(known - {f"session:{s}" for s in states}, ("gone", "Herdr"))
     for s in sessions:
         key = f"session:{s['session']}"
-        private = not projects.is_shared(s["project"]) or projects.mentions_private(s["user_said"], s["claude_said"])
+        project = projects.called(s["project"]) if s["project"] else ""
+        private = not projects.is_shared(project) or projects.mentions_private(s["user_said"], s["claude_said"])
         if s["last_speaker"] != "claude":
             found.over[key] = ("done", f"{name}, {s['at'][:10]}")
+            cover.filtered["the_user_spoke_last"] += 1
             continue
         hours = (now - datetime.fromisoformat(s["at"])).total_seconds() / HOUR
         if hours < (0.5 if states.get(s["session"]) == "blocked" else 3):
+            cover.filtered["still_going_on"] += 1
             continue
-        found.events.append(Event(f"{key}:{s['at']}", "claude_code", s["project"], private, s["at"], s["claude_said"]))
+        found.events.append(Event(f"{key}:{s['at']}", "claude_code", project, private, s["at"], s["claude_said"]))
         # a session that isn't open any more was often simply dropped
         if s["session"] in states or not states:
-            found.conversations.append(Conversation(key, "claude_code", s["project"], private, [
+            found.conversations.append(Conversation(key, "claude_code", project, private, [
                 Message(name, True, s["at"], s["user_said"]), Message("Claude", False, s["at"], s["claude_said"])], "Claude", turns=True))
+            cover.keys.add(key)
+        else:
+            cover.filtered["not_open_any_more"] += 1
     return found
 
 
-def repositories(projects: Projects, say: Any, now: datetime) -> Found:
+def repositories(projects: Projects, say: Any, now: datetime, days: int = NEW_DAYS) -> Found:
     """The user's commits of the last days, and changes that were left uncommitted for days."""
     found = Found()
     everything = Everything([str(r) for r in projects.roots], [], [])
-    commits, _, _ = work.commits(everything, now - timedelta(days=NEW_DAYS), 100)
+    commits, _, failed = work.commits(everything, now - timedelta(days=days), 500)
+    cover = found.coverage["git"] = Cover("repository", days=days, failed=failed)
     for c in commits:
-        private = not projects.is_shared(c["project"]) or projects.mentions_private(c["subject"])
-        found.events.append(Event(f"commit:{c['commit']}", "git", c["project"], private, c["at"], c["subject"], "committed"))
-    for project, folder in projects.repositories():
+        project = projects.called(c["project"])
+        private = not projects.is_shared(project) or projects.mentions_private(c["subject"])
+        found.events.append(Event(f"commit:{c['commit']}", "git", project, private, c["at"], c["subject"], "committed"))
+    seen = list(projects.repositories())
+    cover.done = len(seen) - failed
+    for project, folder in seen:
         try:
             listed = _run(["git", "-C", str(folder), "status", "--porcelain", "-z", "--untracked-files=no"], 10)
         except Unavailable:
@@ -470,10 +549,10 @@ def repositories(projects: Projects, say: Any, now: datetime) -> Found:
             if not listed.strip("\0"):
                 found.over[key] = ("done", f"Git: {folder.name}")
             continue
-        days = int((now.timestamp() - max(times)) // DAY)
-        if 2 <= days <= 21:
+        idle = int((now.timestamp() - max(times)) // DAY)
+        if 2 <= idle <= 21:
             found.signals.append(Signal(
-                "unfinished", key, "git", project, say("unfinished", project=folder.name, count=len(times), days=days),
+                "unfinished", key, "git", project, say("unfinished", project=folder.name, count=len(times), days=idle),
                 not projects.is_shared(project) or projects.mentions_private(folder.name),
                 0.7 if len(times) >= 3 else 0.6, mark=str(int(max(times)))))
     return found
@@ -493,6 +572,7 @@ def github(projects: Projects, say: Any, known: set[str]) -> Found:
                 kind, f"github:{_hash(i['html_url'])}", "github", repo, say(kind, project=repo, line=clean(i["title"], 140)),
                 projects.mentions_private(repo, i["title"]), 0.8 if kind == "review" else 0.7, mark=i["updated_at"],
                 fields={"subject": clean(i["title"], 200)}))
+    found.coverage["github"] = Cover("request", done=len(found.signals))
     if complete:
         found.over = dict.fromkeys(known - {s.key for s in found.signals}, ("gone", "GitHub"))
     return found

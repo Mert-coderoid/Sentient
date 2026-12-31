@@ -327,6 +327,8 @@ def closed_duties(
         if (right or wrong) and c["id"] not in (right, wrong):
             continue
         word = {None: "your word is missing", True: "you: right", False: "you: wrong"}[c["right"]]
+        if c["withdrawn"] and c["right"] is None:
+            word = "taken back: the same message leaves it open"
         who = f", {c['person']}" if c["person"] else ""
         lines = [f"{c['id']}  closed {c['at'][:16]} by {by[c['by']]} ({word}{', open again' if c['open_again'] else ''})",
                  f"   duty ({c['kind']}, {c['source']}{who}, since {(c['since'] or '-')[:10]}): {c['duty']}", f"   it rests on: {c['quote']}" if c["quote"] else "",
@@ -335,7 +337,7 @@ def closed_duties(
         console.print("\n".join(filter(None, lines)) + "\n", markup=False, soft_wrap=True)
     if total := numbers.get("by_models"):
         share = "no answer yet" if total["wrong_share"] is None else f"{total['wrong_share']:.0%} wrong"
-        console.print(f"closed by the local model: {total['closed']}, right {total['right']}, wrong {total['wrong']}, unanswered {total['unanswered']}: {share}", markup=False, soft_wrap=True)
+        console.print(f"closed by the local model: {total['closed']}, right {total['right']}, wrong {total['wrong']}, taken back {total['withdrawn']}, unanswered {total['unanswered']}: {share}", markup=False, soft_wrap=True)
 
 
 @app.command()

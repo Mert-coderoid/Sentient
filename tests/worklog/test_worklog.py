@@ -172,9 +172,9 @@ def test_joplin_names_only_open_notebooks(tmp_path, projects):
 def test_odoo_tasks(projects, monkeypatch):
     seen = {}
     rows = [{"name": "Buy lime", "text": "<p>for the beds</p>", "project": {"en_US": "House"}, "stage": {"en_US": "Now"},
-             "state": "01_in_progress", "due": "2026-12-31", "at": NOW.timestamp()},
-            {"name": "Tax", "text": "", "project": {"en_US": "Money"}, "stage": None, "state": None, "due": None, "at": 0},
-            {"name": "Call", "text": "Globex", "project": {"en_US": "House"}, "stage": None, "state": None, "due": None, "at": 0}]
+             "state": "01_in_progress", "due": "2026-12-31", "at": NOW.timestamp(), "created": 0, "starred": False},
+            {"name": "Tax", "text": "", "project": {"en_US": "Money"}, "stage": None, "state": None, "due": None, "at": 0, "created": 0, "starred": None},
+            {"name": "Call", "text": "Globex", "project": {"en_US": "House"}, "stage": None, "state": None, "due": None, "at": 0, "created": 0, "starred": None}]
 
     def run(args, timeout, **env):
         seen.update(env, sql=args[-1])
@@ -430,3 +430,29 @@ async def test_note_tools_hide_secrets_of_projects(app, root):
     text = "## Beds\npassword: Horse7x\nDug."
     assert "Horse7x" not in app.worklog.hide(str(folder / "journal.md"), text)
     assert app.worklog.hide("/somewhere/else.md", text) == text
+
+
+def test_one_project_under_many_names(root):
+    for name in ("garden", "addons_garden", "Blue-Shed", "blue-shed-old", "a-b", "a_b", "secret"):
+        (root / name / "sub").mkdir(parents=True)
+    p = readers.Projects([str(root)], ["garden", "addons_*", "blue-shed"], [], {"garden": ["addons_garden*", "gardn", "secret"]})
+    assert {n: p.named(n) for n in ("garden", "addons_garden_docs", "GARDN", "blueshed", "BLUE SHED", "ab", "unknown", "")} == {
+        "garden": "garden", "addons_garden_docs": "garden", "GARDN": "garden", "blueshed": "Blue-Shed", "BLUE SHED": "Blue-Shed",
+        "ab": "ab", "unknown": "unknown", "": ""}  # two folders could be "ab": nothing is joined on a guess
+    assert p.of(root / "addons_garden" / "sub") == "garden"
+    assert p.of(root / "secret") == "secret" and not p.is_shared(p.of(root / "secret"))  # a private folder gets no shared name
+    assert p.look_alikes() == [("blue-shed-old", "Blue-Shed")]
+
+
+def test_journals_are_found_whatever_their_case_and_place(root, projects):
+    for path in ("garden/JOURNAL.md", "blog-a/app/Journal.md", "blog-a/app/node_modules/x/journal.md", "blog-b/a/b/c/journal.md", "blog-b/.old/journal.md",
+                 "blog-b/journal.txt", "journal.md"):
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text("x")
+    assert [(name, str(p.relative_to(root))) for name, p in projects.files(["journal.md"])] == [
+        ("blog-a", "blog-a/app/Journal.md"), ("garden", "garden/JOURNAL.md")]
+
+
+def test_a_mail_pasted_with_its_formatting_is_hidden():
+    pasted = '<font color="#1f">From: Ann</font><br>\n<div>To: Mia</div>\n<p>the secret offer</p>'
+    assert "offer" not in readers.hide(pasted) and readers.hide("use <name> here") == "use <name> here"

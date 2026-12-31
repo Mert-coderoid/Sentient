@@ -4,6 +4,10 @@ it speaks."""
 from __future__ import annotations
 
 import json
+import os
+import sqlite3
+import time
+from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 
 import httpx
@@ -16,7 +20,7 @@ from sentient.signals.dates import due_days, named_days
 from sentient.signals.judge import CONVERSATION_CHARS, Message, NotJudged, fit
 from sentient.signals.ledger import references
 from sentient.signals.readers import Conversation, Event, Found, Line, Mailbox, Note
-from sentient.worklog.readers import Unavailable
+from sentient.worklog.readers import Projects, Unavailable
 from tests.signals.conftest import signal
 
 NOW = datetime(2026, 9, 15, 12, tzinfo=UTC)  # a Tuesday
@@ -495,11 +499,11 @@ async def test_every_closing_is_kept_with_its_proof_and_the_share_of_wrong_ones(
     assert found["reply"]["proof"] == "the flowers are watered" and found["reply"]["shown_at"] == NOW.isoformat()
     assert found["link"]["event"] == "Hi, here is the garden plan" and found["link"]["score"] >= 0.45
     numbers = (await app.signals.report(1000))["closings"]
-    assert numbers["by_models"] == {"closed": 2, "right": 0, "wrong": 0, "unanswered": 2, "wrong_share": None}
+    assert numbers["by_models"] == {"closed": 2, "right": 0, "wrong": 0, "withdrawn": 0, "unanswered": 2, "wrong_share": None}
     assert numbers["user"]["closed"] == 1 and numbers["source"]["closed"] == 1
     assert await app.signals.judge_closing(found["reply"]["id"], True) and await app.signals.judge_closing(found["link"]["id"], False)
     numbers = (await app.signals.report(1000))["closings"]
-    assert numbers["by_models"] == {"closed": 2, "right": 1, "wrong": 1, "unanswered": 0, "wrong_share": 0.5}
+    assert numbers["by_models"] == {"closed": 2, "right": 1, "wrong": 1, "withdrawn": 0, "unanswered": 0, "wrong_share": 0.5}
     assert [r["text"] for r in await rows(app, where="closed_at IS NULL")] == ["send the garden plan"]
     # open again, closed by the user since: the old answer must not open it once more
     [again] = [r["key"] for r in await rows(app, where="closed_at IS NULL")]
@@ -525,6 +529,156 @@ async def test_the_report_says_what_is_stored(app, local):
     assert storage["not_processed"]["to_read"]["rows"] == 1 and storage["not_processed"]["to_read"]["kb"] > 0
     assert storage["kept"]["events"]["rows"] == 2 and storage["kept"]["events"]["vectors_kb"] > 0
     assert storage["files_mb"]["database"] > 0 and {"folders", "memories", "duties"} <= set(storage["kept"])
+
+
+# ---------------------------------------------------------------- "I'll do it" is no "done"
+@pytest.mark.parametrize(("says", "closed"), [("done", True), ("cancelled", True), ("doing", False), ("will_do", False), ("none", False)])
+async def test_only_what_is_finished_ends_a_duty(app, local, says, closed):
+    await open_promise(app, local)
+    local.open, local.settled, local.says = [], "the plan", says
+    await look(app, NOW + timedelta(minutes=1), conversations=[talk(("Mia", "I will send the plan", 5), ("Mia", "About the plan, see below", 0))])
+    assert bool((await rows(app))[0]["closed_at"]) is closed
+
+
+async def test_a_mail_that_only_plans_ends_nothing_and_is_no_step_of_telling(app, local):
+    await plans(app, local, "send the garden plan")
+    local.stage, local.settled = ("yes", "planned"), "here is the garden plan"
+    await look(app, NOW + timedelta(minutes=1), events=[letter("mail:z:1", "Hi, here is the garden plan", 0)])
+    [pair] = await app.store.fetchall("SELECT * FROM signal_evidence")
+    assert (pair["linked"], pair["stage"], pair["closed"]) == (1, "planned", 0) and (await rows(app))[0]["closed_at"] is None
+
+
+async def test_a_mail_cannot_end_a_duty_and_promise_it_again(app, local):
+    """First the mail ends the older duty, then it is read and holds the promise: the two decisions are compared."""
+    await plans(app, local, "send the garden plan")
+    text = "I will send the garden plan soon"
+    local.stage, local.settled = ("yes", "told"), text
+    await look(app, NOW + timedelta(minutes=1), events=[letter("mail:z:1", text, 0)])
+    assert (await rows(app))[0]["closed_as"] == "done"
+    local.open = [asks(text, "promise", task="send the garden plan soon")]
+    await look(app, NOW + timedelta(minutes=2), conversations=[talk(("Mia", text, 0), key="mail:z")])
+    await look(app, NOW + timedelta(minutes=3))
+    assert [r["closed_at"] for r in await rows(app)] == [None, None]
+    [closing] = await app.signals.closings(1000)
+    assert closing["withdrawn"] and closing["right"] is None and closing["open_again"]  # not the user's word
+    numbers = (await app.signals.report(1000))["closings"]["by_models"]
+    assert (numbers["withdrawn"], numbers["unanswered"], numbers["wrong_share"]) == (1, 0, None)
+
+
+async def test_a_new_promise_known_first_holds_the_closing_back(app, local):
+    await plans(app, local, "send the garden plan")
+    text = "I will send the garden plan soon"
+    local.open = [asks(text, "promise", task="send the garden plan soon")]
+    await look(app, NOW + timedelta(minutes=1), conversations=[talk(("Mia", text, 0), key="mail:z")])
+    local.open, local.stage, local.settled = [], ("yes", "told"), text
+    await look(app, NOW + timedelta(minutes=2), events=[letter("mail:q:1", text, 0)])
+    assert [r["closed_at"] for r in await rows(app)] == [None, None] and await app.signals.closings(1000) == []
+
+
+async def test_another_promise_in_the_same_mail_changes_nothing(app, local):
+    await plans(app, local, "send the garden plan")
+    local.stage, local.settled = ("yes", "told"), "here is the garden plan"
+    await look(app, NOW + timedelta(minutes=1), events=[letter("mail:z:1", "Hi, here is the garden plan. I will call Bob", 0)])
+    local.open, local.stage = [asks("I will call Bob", "promise", task="phone uncle Bob")], ("no", "none")
+    await look(app, NOW + timedelta(minutes=2), conversations=[talk(("Mia", "I will call Bob", 0), key="mail:z")])
+    asked = len(local.asked)
+    for minute in (3, 4):
+        await look(app, NOW + timedelta(minutes=minute))
+    assert (await rows(app))[0]["closed_as"] == "done" and len(local.asked) - asked <= 1  # compared once, not at every look
+
+
+# ---------------------------------------------------------------- what the sources cover
+def work_folder(tmp_path, **files: str) -> Projects:
+    for name, text in files.items():
+        path = tmp_path / name.replace("__", "/")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.with_suffix(".md").write_text(text)
+        os.utime(path.with_suffix(".md"), (time.time() - 3600,) * 2)
+    return Projects([str(tmp_path)], ["garden"], [])
+
+
+def test_journals_are_counted_and_read_once(tmp_path):
+    today = date.today()
+    text = f"## {today} Beds\n- We use lime for the beds from now on\n\n## 2020-01-01 Old\n- Something long forgotten and done\n"
+    projects, known = work_folder(tmp_path, garden__JOURNAL=text, secret__journal=text, garden__old__journal=text), {}
+    os.utime(tmp_path / "garden/old/journal.md", (0, 0))
+    found = readers.journals(projects, ["journal.md"], today, 7, known=known)
+    files, lines = found.coverage["journal"], found.coverage["journal_lines"]
+    assert (files.done, dict(files.filtered), files.failed) == (2, {"untouched_for_long": 1}, 0)
+    assert len(lines.keys) == 1 and dict(lines.filtered) == {"private": 1}
+    known[tmp_path / "garden/JOURNAL.md"][1].clear()  # not read again while it stays the same
+    assert len(readers.journals(projects, ["journal.md"], today, 7, known=known).notes) == 1
+
+
+def test_a_note_changed_weeks_ago_still_tells_its_day(tmp_path):
+    db, today = tmp_path / "joplin.sqlite", date.today()
+    con = sqlite3.connect(db)
+    con.executescript("CREATE TABLE folders(id, title); CREATE TABLE notes(title, body, parent_id, user_updated_time, deleted_time, encryption_applied);")
+    con.executemany("INSERT INTO folders VALUES(?,?)", [("1", "Garden"), ("2", "Diary")])
+    old = (time.time() - 20 * 86400) * 1000
+    con.executemany("INSERT INTO notes VALUES(?,?,?,?,0,0)", [
+        ("Plan", f"Deadline {today + timedelta(days=3)} for the order of seeds\n\nOnly some thoughts about the colours", "1", old), ("Mine", "x", "2", old)])
+    con.commit()
+    (tmp_path / "work/garden").mkdir(parents=True)
+    found = readers.joplin(Projects([str(tmp_path / "work")], ["garden"], []), str(db), ["garden"], today, 7)
+    assert [(n.project, [line.text[:8] for line in n.lines]) for n in found.notes] == [("garden", ["Deadline"])]
+    assert found.coverage["joplin"].done == 1 and dict(found.coverage["joplin"].filtered) == {"other_notebook": 1}
+
+
+def test_open_tasks_count_without_a_day(monkeypatch):
+    def task(name: str, **more) -> dict:
+        return {"project": "House", "task": name, "text": "", "stage": "", "state": "01_in_progress", "due": "", "starred": False,
+                "created": "2026-06-01T10:00:00+00:00", "changed": "2026-06-01T10:00:00+00:00"} | more
+    tasks = [task("Paint"), task("Roof", starred=True, changed=NOW.isoformat()), task("Tax", due="2026-09-16"), task("Bank", project="Money"), task("Sold", state="1_done")]
+    monkeypatch.setattr(readers.work, "odoo_tasks", lambda *_a, **_k: (tasks, 0))
+    known = {f"task-due:{readers._hash('House', n)}" for n in ("Paint", "Sold", "Erased")}
+    found = readers.odoo_tasks(Projects([], [], []), "db", ["house"], lambda kind, **f: f"{kind} {f}", NOW, NOW.date(), 7, known)
+    by = {s.fields["subject"]: s for s in found.signals}
+    assert {n: s.kind for n, s in by.items()} == {"Paint": "open_task", "Roof": "open_task", "Tax": "due_task", "Bank": "open_task"}
+    assert by["Tax"].value > by["Roof"].value > by["Paint"].value and by["Roof"].value < 0.85  # never told at once without a day
+    assert by["Bank"].private and not by["Paint"].private and by["Paint"].since == "2026-06-01T10:00:00+00:00" and by["Paint"].due_at is None
+    assert sorted(how for how, _ in found.over.values()) == ["done", "gone"] and found.coverage["odoo"].done == 4
+
+
+async def test_an_open_task_is_shown_with_its_age_and_only_odoo_ends_it(app, local):
+    await look(app, signals=[signal("task-due:1", kind="open_task", text="Send the garden plan", value=0.5, since="2026-06-01T10:00:00+00:00")])
+    local.stage, local.settled = ("yes", "live"), "send the garden plan is done"
+    await look(app, NOW + timedelta(minutes=1), events=[Event("line:x", "journal", "garden", False, NOW.isoformat(), "send the garden plan is done")],
+               signals=[signal("task-due:1", kind="open_task", text="Send the garden plan", value=0.5, since="2026-06-01T10:00:00+00:00")])
+    [task] = await rows(app)
+    assert task["closed_at"] is None and task["since"].startswith("2026-06-01")
+    assert (await app.store.fetchone("SELECT stage FROM signal_evidence"))["stage"] == "live"
+    await look(app, NOW + timedelta(minutes=2), over={"task-due:1": ("done", "Odoo: done")})
+    assert (await rows(app))[0]["closed_as"] == "done"
+
+
+async def test_the_report_shows_what_each_source_covers(app, local):
+    app.config.signals.judgements_per_day = 0
+    talks = [talk(("Ann", "Letter", 0), key=f"mail:{i}") for i in range(3)]
+    cover = readers.Cover("conversation", {t.key for t in talks} | {"mail:read"}, filtered=Counter(newsletter=4), failed=1, days=14)
+    await look(app, conversations=talks, coverage={"mail": cover})
+    await app.store.execute("UPDATE signal_waiting SET tries = 3 WHERE key = 'mail:0'")
+    await look(app, conversations=talks, coverage={"mail": cover})
+    seen = (await app.signals.report(1))["coverage"]["mail"]
+    assert {k: seen[k] for k in ("seen", "read", "waiting", "failed", "read_share")} == {"seen": 9, "read": 1, "waiting": 2, "failed": 2, "read_share": 0.2}
+    assert seen["filtered"] == {"newsletter": 4} and seen["seen"] == seen["read"] + seen["waiting"] + seen["failed"] + 4
+
+
+async def test_after_a_break_the_days_between_are_read(app, tmp_path, monkeypatch):
+    app.config.worklog.enabled, app.config.worklog.roots = True, [str(tmp_path)]
+    app.config.worklog.claude_code_dir, app.config.worklog.herdr = str(tmp_path), False
+    asked = {}
+    monkeypatch.setattr(readers, "journals", lambda _p, _n, _t, _w, days, _k: asked.update(journal=days) or Found())
+    monkeypatch.setattr(readers, "repositories", lambda _p, _s, _n, days: asked.update(git=days) or Found())
+    monkeypatch.setattr(readers, "coding", lambda *a: asked.update(claude_code=a[-1]) or Found())
+    now = datetime.now(UTC)
+    await app.signals._read(now)
+    assert asked == {"journal": 2, "git": 2, "claude_code": 5}
+    await app.store.execute("UPDATE signal_counts SET day = ?", ((now - timedelta(days=9)).date().isoformat(),))
+    await app.signals._read(now)
+    assert asked == {"journal": 9, "git": 9, "claude_code": 9}
+    await app.signals._read(now)
+    assert asked["journal"] == 2
 
 
 # ---------------------------------------------------------------- nothing starves, nothing gets lost

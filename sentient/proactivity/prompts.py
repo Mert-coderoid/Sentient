@@ -177,7 +177,8 @@ How to judge. Look across everything at once, not only for failures. Worth telli
 - a chance that shows only when two independent sources are read together
 signals are open duties and findings of this computer: who_acts says whose turn it is, since when it was said, progress
 how far later records show it has come. A step such as committed or tested doesn't mean that it is live or that the
-person waiting knows. time_has_come false: tell it only if something else makes it matter now. earlier_answers shows what the user thought of
+person waiting knows. An open_task has no close day; one untouched for months may be forgotten or no longer wanted, so
+say since when it is open and never call it urgent. time_has_come false: tell it only if something else makes it matter now. earlier_answers shows what the user thought of
 earlier suggestions: more like the useful ones, nothing like the useless, known or wrong ones.
 Do not tell the user what they did themselves an hour ago. One suggestion at most, the one with the greatest use.
 

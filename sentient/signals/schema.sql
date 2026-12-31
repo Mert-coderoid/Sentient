@@ -106,7 +106,17 @@ CREATE TABLE IF NOT EXISTS signal_closings (
     shown_at    TEXT,                     -- when the message or event that proves it was written
     proof       TEXT NOT NULL,
     right       INTEGER,                  -- the user's word: 1 rightly closed, 0 wrongly; NULL: not answered
-    right_at    TEXT
+    right_at    TEXT,
+    withdrawn   TEXT                      -- why it was taken back here: the same message leaves the thing open
+);
+
+-- What the last look of each day saw of each source: JSON, see ``readers.Cover``.
+CREATE TABLE IF NOT EXISTS signal_coverage (
+    day     TEXT NOT NULL,
+    source  TEXT NOT NULL,
+    at      TEXT NOT NULL,
+    numbers TEXT NOT NULL,
+    PRIMARY KEY (day, source)
 );
 
 CREATE TABLE IF NOT EXISTS signal_counts (

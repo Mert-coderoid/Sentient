@@ -9,6 +9,7 @@ from typing import Any
 # comes only rewritten and translated. ``tell_*`` is about a person, ``note_*`` about the user's own notes.
 _EN = {
     "due_task": "Due {day}, {project}: {line}",
+    "open_task": "Open task in {project} since {since}: {line}",
     "unfinished": "{project} has {count} changed files that were never committed, untouched for {days} days. Commit them or throw them away",
     "review": "Your review is wanted in {project}: {line}",
     "assigned": "Assigned to you in {project}: {line}",
@@ -18,6 +19,7 @@ _EN = {
     "tell_waiting_on_them": "{person} hasn't answered you for {days} days. Send a reminder if you still need it: {task}.",
     "tell_promised_to_you": "{person} promised you this and it hasn't come yet: {task}. You may want to ask.",
     "tell_agent_waiting": "{project}, Claude is waiting for your answer: {task}.",
+    "tell_open_task": "This task in {project} is still open: {task}.",
     "tell_due_task": "This task in {project} is due: {task}.",
     "tell_seen_before": "You have a note in {project} on what you are reading: {task}.",
     "tell_review": "{project}: your review is wanted. Subject: {task}.",
@@ -50,6 +52,7 @@ _EN = {
 }
 _TR = {
     "due_task": "Son gün {day}, {project}: {line}",
+    "open_task": "{project} projesinde {since} tarihinden beri açık görev: {line}",
     "unfinished": "{project} projesinde {count} dosyadaki değişiklik {days} gündür kaydedilmeden duruyor. Commit et ya da vazgeç",
     "review": "{project} deposunda senden inceleme bekleniyor: {line}",
     "assigned": "{project} deposunda sana atanmış: {line}",
@@ -59,6 +62,7 @@ _TR = {
     "tell_waiting_on_them": "{person} {days} gündür sana cevap vermedi. Hâlâ gerekiyorsa hatırlat. Beklediğin şey: {task}.",
     "tell_promised_to_you": "{person} sana bunun için söz verdi ama henüz gelmedi: {task}. Sormak isteyebilirsin.",
     "tell_agent_waiting": "{project} projesinde Claude senden cevap bekliyor: {task}.",
+    "tell_open_task": "{project} projesindeki bu görev hâlâ açık: {task}.",
     "tell_due_task": "{project} projesindeki bu görevin günü geldi: {task}.",
     "tell_seen_before": "Şu an okuduğun konuda {project} projesinde bir notun var: {task}.",
     "tell_review": "{project}: senden inceleme bekleniyor. Konu: {task}.",

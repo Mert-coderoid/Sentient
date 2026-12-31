@@ -22,6 +22,7 @@ class LocalModels:
         self.open: list[dict] = []
         self.settled, self.kinds, self.relation, self.stage = "", [], "unrelated", ("no", "none")
         self.proven, self.languages, self.status = "yes", [], 200
+        self.says = "done"  # what the words in ``settled`` state
         self.other = "\0"   # a duty that is always another matter
         self.broken = "\0"  # a text it answers with nonsense
         self.translation = "Ann'e planı gönder."
@@ -36,7 +37,7 @@ class LocalModels:
         if self.broken in self.texts[-1]:
             return httpx.Response(200, json={"message": {"content": "nonsense"}})
         said = {
-            "summary": {"summary": "s", "open": self.open}, "settled": {"settled": "yes" if self.settled else "no", "quote": self.settled},
+            "summary": {"summary": "s", "open": self.open}, "quote": {"quote": self.settled, "says": self.says if self.settled else "none"},
             "lines": {"lines": self.kinds}, "relation": {"relation": self.relation}, "added": {"added": "", "proven": self.proven},
             "same_matter": {"same_matter": "no" if self.other in self.texts[-1] else self.stage[0], "stage": self.stage[1]},
             "language": {"language": self.languages[0] if self.languages else "Turkish"},

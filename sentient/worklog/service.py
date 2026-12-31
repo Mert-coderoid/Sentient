@@ -47,7 +47,7 @@ class WorkLogService(Service):
         """What may be shown, by the settings as they are now."""
         cfg = self.cfg
         readers.learn_secrets(cfg.secret_files)
-        return readers.Projects(cfg.roots, cfg.shared_projects, cfg.private_words)
+        return readers.Projects(cfg.roots, cfg.shared_projects, cfg.private_words, cfg.same_project)
 
     def hide(self, file: str, text: str) -> str:
         """A note of one of the user's projects without secrets, contact details and mails. Other notes stay as they are."""
@@ -90,7 +90,7 @@ class WorkLogService(Service):
         if project:
             wanted = project.strip().lower()
             for key in KINDS:
-                out[key] = [i for i in out[key] if (i.get("project") or i.get("notebook", "")).lower() == wanted]
+                out[key] = [i for i in out[key] if wanted in {(i.get("project") or i.get("notebook", "")).lower(), projects.named(i.get("notebook", "")).lower()}]
         self._fit(out)
         return out
 

@@ -13,6 +13,7 @@ import subprocess
 from collections.abc import Iterator
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from functools import cached_property
 from pathlib import Path
 
 from sentient.integrations.redact import hide_secrets
@@ -55,6 +56,7 @@ _MAIL = re.compile(
     r"(?:freundlichen? gr[uü][sß]|viele gr|beste gr|liebe gr|best regards|kind regards|saygılar).*",
     re.IGNORECASE | re.MULTILINE,
 )
+_HTML = re.compile(r"</?(?:a|b|br|div|em|font|h\d|i|img|li|o:p|ol|p|pre|span|strong|table|tbody|td|th|tr|u|ul)\b[^>\n]{0,400}>", re.IGNORECASE)
 _known: tuple[str, ...] = ()
 
 
@@ -88,7 +90,7 @@ def learn_secrets(patterns: list[str]) -> int:
 
 def hide(text: str) -> str:
     """``text`` without secrets, contact details and copied mails; its lines stay."""
-    text = text or ""
+    text = _HTML.sub("", text or "")  # a mail pasted with its formatting is still a mail
     for value in _known:
         text = text.replace(value, _HIDDEN)
     text = hide_secrets(_MAIL.sub("[mail]", text))
@@ -107,21 +109,77 @@ def clean(text: str, limit: int) -> str:
     return f"{text[:head]} … {text[-(limit - head):]}"
 
 
+def _letters(name: str) -> str:
+    return re.sub(r"[\W_]", "", name.lower())
+
+
+_NOT_THEIRS = {"node_modules", "venv", "env", "vendor", "site-packages", "__pycache__", "dist", "build"}  # copies of other people's work
+
+
 class Projects:
     """Which project a folder belongs to, and which projects a model may hear about."""
 
-    def __init__(self, roots: list[str], shared: list[str], private_words: list[str]):
+    def __init__(self, roots: list[str], shared: list[str], private_words: list[str], same: dict[str, list[str]] | None = None):
         self.roots = [Path(os.path.realpath(Path(r).expanduser())) for r in roots]
         self.shared = [s.lower() for s in shared]
         words = [re.escape(w.strip()) for w in private_words if w.strip()]
         self._private = re.compile("|".join(words), re.IGNORECASE) if words else None
+        self._same = {project: [n.lower() for n in (project, *names)] for project, names in (same or {}).items()}
+
+    @cached_property
+    def folders(self) -> list[str]:
+        """The project folders there are."""
+        return sorted({p.name for root in self.roots if root.is_dir() for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")})
+
+    def named(self, name: str) -> str:
+        """The project a name stands for: another folder, a notebook or a client's name, as the settings say, or else
+        the one folder written the same but for case, spaces and dashes."""
+        low = name.strip().lower()
+        if not low:
+            return ""
+        for project, names in self._same.items():
+            if any(fnmatch.fnmatchcase(low, n) for n in names):
+                return project
+        alike = [f for f in self.folders if _letters(f) == _letters(low)]
+        return alike[0] if len(alike) == 1 else name
+
+    def called(self, folder: str) -> str:
+        """The project a folder right under a root belongs to. One a model may not hear about never gets a shared name."""
+        project = self.named(folder)
+        return folder if self.is_shared(project) and not self.is_shared(folder) else project
+
+    def look_alikes(self) -> list[tuple[str, str]]:
+        """``(folder, project)`` where a folder's name holds a whole other one and the settings don't say whether they
+        belong together. Nothing is joined on a guess."""
+        out = []
+        for folder in self.folders:
+            words = re.split(r"[\W_]+", folder.lower())
+            for other in self.folders:
+                parts = re.split(r"[\W_]+", other.lower())
+                inside = len(parts) < len(words) and any(words[i:i + len(parts)] == parts for i in range(len(words)))
+                if inside and len(_letters(other)) >= 5 and self.named(folder) == folder:
+                    out.append((folder, other))
+        return out
+
+    def files(self, names: list[str], depth: int = 3) -> Iterator[tuple[str, Path]]:
+        """``(project, file)`` for every file so named, in whatever case and up to so many folders deep."""
+        wanted = {n.lower() for n in names}
+        for root in self.roots:
+            if not root.is_dir():
+                raise Unavailable(f"The project folder {root.name} isn't there.")
+            for at, folders, files in os.walk(root):
+                level = len(Path(at).relative_to(root).parts)
+                folders[:] = sorted(f for f in folders if not f.startswith(".") and f.lower() not in _NOT_THEIRS) if level < depth else []
+                for name in sorted(files):
+                    if level and name.lower() in wanted:
+                        yield self.of(at), Path(at) / name
 
     def of(self, folder: str | Path) -> str:
         """The folder right under a root, whatever is open inside it; "" outside every root."""
         path = Path(os.path.realpath(folder)) if folder else None
         for root in self.roots if path else []:
             if path != root and path.is_relative_to(root):
-                return path.relative_to(root).parts[0]
+                return self.called(path.relative_to(root).parts[0])
         return ""
 
     def is_shared(self, project: str) -> bool:
@@ -136,7 +194,7 @@ class Projects:
                 raise Unavailable(f"The project folder {root.name} isn't there.")
             for pattern in ("*/.git", "*/*/.git"):
                 for git in sorted(root.glob(pattern)):
-                    yield git.relative_to(root).parts[0], git.parent
+                    yield self.called(git.relative_to(root).parts[0]), git.parent
 
 
 def _run(args: list[str], timeout: float, **env: str) -> str:
@@ -301,18 +359,19 @@ def joplin(projects: Projects, db: str, notebooks: list[str], since: datetime, l
 
 
 _TASKS = """SELECT json_build_object('name', t.name, 'text', left(coalesce(t.description, ''), 4000), 'project', p.name,
- 'stage', s.name, 'state', t.state, 'due', to_char(t.date_deadline, 'YYYY-MM-DD'),
+ 'stage', s.name, 'state', t.state, 'starred', t.priority = '1', 'created', extract(epoch from t.create_date at time zone 'utc'), 'due', to_char(t.date_deadline, 'YYYY-MM-DD'),
  'at', extract(epoch from t.write_date at time zone 'utc'))
 FROM project_task t LEFT JOIN project_project p ON p.id = t.project_id LEFT JOIN project_task_type s ON s.id = t.stage_id
 WHERE t.active AND (t.write_date >= to_timestamp({since}) at time zone 'utc'
- OR (t.state NOT LIKE '1\\_%' AND t.date_deadline <= to_timestamp({due}) at time zone 'utc'))
+ OR (t.state NOT LIKE '1\\_%' AND ({every_open} OR t.date_deadline <= to_timestamp({due}) at time zone 'utc')))
 ORDER BY t.write_date DESC"""
 
 
 def odoo_tasks(
-    projects: Projects, database: str, allowed: list[str] | None, since: datetime, due_days: int, limit: int
+    projects: Projects, database: str, allowed: list[str] | None, since: datetime, due_days: int, limit: int, every_open: bool = False
 ) -> tuple[list[dict], int]:
-    """Tasks of the user's own Odoo that changed since then or are due soon: ``(items, held back)``.
+    """Tasks of the user's own Odoo that changed since then or are due soon: ``(items, held back)``. ``every_open``: and
+    all others that aren't finished.
     ``allowed`` None: every project, for rules on this computer."""
 
     def name(value: object) -> str:  # translated fields are a dict of languages
@@ -320,7 +379,7 @@ def odoo_tasks(
 
     due = datetime.now(UTC) + timedelta(days=due_days)
     out = _run(["psql", "-X", "-d", database, "-v", "ON_ERROR_STOP=1", "-Atc",
-                _TASKS.format(since=int(since.timestamp()), due=int(due.timestamp()))],
+                _TASKS.format(since=int(since.timestamp()), due=int(due.timestamp()), every_open=every_open)],
                GIT_TIMEOUT_S, PGOPTIONS="-c default_transaction_read_only=on")
     shared = {a.lower() for a in allowed or []}
     items, held = [], 0
@@ -329,6 +388,6 @@ def odoo_tasks(
         if (allowed is not None and project.lower() not in shared) or projects.mentions_private(name(t["name"]), text):
             held += 1
             continue
-        items.append({"project": project, "changed": _iso(t["at"]), "task": clean(name(t["name"]), 160), "stage": name(t["stage"]),
+        items.append({"project": project, "changed": _iso(t["at"]), "created": _iso(t["created"]), "starred": bool(t["starred"]), "task": clean(name(t["name"]), 160), "stage": name(t["stage"]),
                       "state": t["state"] or "", "due": t["due"] or "", "text": clean(text, 240)})
     return items[:limit], held

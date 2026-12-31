@@ -53,6 +53,7 @@ KEEP_DAYS = 90
 JUDGED_PER_LOOK = 4         # 5 to 90 s each without a graphics card; what was begun is finished
 SHARES = {"mail": 2, "claude_code": 1, "links": 1, "memory": 1, "notes": 1}  # of the day's questions, while all have work
 EVENT_DAYS = 30
+CATCH_UP_DAYS = 30          # after a break, look back at most so far
 TELL_AGAIN_DAYS = 7
 TOLD_AT_MOST = 3
 WORDING_TRIES = 3
@@ -104,6 +105,7 @@ class SignalService(Service):
         self._unsaid: dict[tuple[str, str], int] = {}
         self._failures: dict[str, int] = {}
         self._mailbox: Mailbox | None = None
+        self._journals: dict[Path, tuple] = {}
         self._looking = asyncio.Lock()
 
     @property
@@ -126,6 +128,7 @@ class SignalService(Service):
         store = self.app.store
         columns = await store.columns("signals")
         if "postponed_to" in columns:
+            await store.ensure_column("signal_closings", "withdrawn", "TEXT")
             await store.execute(  # closed before closings were kept
                 "INSERT INTO signal_closings(key, at, how, by, ref, shown_at, proof) SELECT s.key, s.closed_at, s.closed_as, CASE WHEN e.ref IS NOT NULL THEN 'link'"
                 " WHEN s.proof = ? THEN 'user' ELSE 'source' END, e.ref, e.at, COALESCE(s.proof, '') FROM signals s LEFT JOIN signal_evidence e ON e.key = s.key AND e.closed = 1"
@@ -173,6 +176,7 @@ class SignalService(Service):
             for key, (how, proof) in found.over.items():
                 await ledger.close(self.app, key, how, proof, now, by="source")
             await self._understand(found, set(failed), now)
+            await self._cover(found, now)
             await self._upkeep(now)
             told = await self.tell_next(now) if self.app.config.proactivity.enabled else None
             return {"found": len(found.signals) + len(found.conversations) + len(found.notes), "unavailable": failed, "told": told}
@@ -189,25 +193,32 @@ class SignalService(Service):
 
         def back(source: str, days: int) -> int:
             """How far to look so that nothing that still waits falls out of sight."""
-            return max([days, *((now - datetime.fromisoformat(at)).days + 1 for at in waiting[source].values())])
+            return max([since(source, days), *((now - datetime.fromisoformat(at)).days + 1 for at in waiting[source].values())])
+
+        last = {r["name"][5:]: date.fromisoformat(r["day"]) for r in await self.app.store.fetchall(
+            "SELECT name, MAX(day) AS day FROM signal_counts WHERE name LIKE 'runs:%' GROUP BY name")}
+
+        def since(source: str, days: int) -> int:
+            """``days``, or back to the day of the last look when the computer was off for longer."""
+            return max(days, min(CATCH_UP_DAYS, (today - last.get(source, today)).days))
 
         def tell(kind: str, **fields: Any) -> str:
             return say(assistant.language, kind, **fields)
 
         jobs: dict[str, tuple[Callable, tuple]] = {
-            "journal": (readers.journals, (projects, today, cfg.due_days)),
-            "git": (readers.repositories, (projects, tell, now)),
+            "journal": (readers.journals, (projects, work.journal_names, today, cfg.due_days, since("journal", readers.NEW_DAYS), self._journals)),
+            "git": (readers.repositories, (projects, tell, now, since("git", readers.NEW_DAYS))),
         }
         if cfg.mail_account:
             if self._mailbox is None or (self._mailbox.config, self._mailbox.account) != (cfg.mail_config, cfg.mail_account):
                 self._mailbox = Mailbox(cfg.mail_config, cfg.mail_account)
-            jobs["mail"] = (readers.mail, (self._client(), self._mailbox, back("mail", self.app.config.proactivity.followups.max_age_days), me, set(waiting["mail"])))
+            jobs["mail"] = (readers.mail, (self._client(projects), self._mailbox, back("mail", self.app.config.proactivity.followups.max_age_days), me, set(waiting["mail"])))
         if work.claude_code_dir:
             jobs["claude_code"] = (readers.coding, (projects, work.claude_code_dir, work.herdr, now, me, await self._open_keys("claude_code"), back("claude_code", 5)))
         if work.joplin_db:
-            jobs["joplin"] = (readers.joplin, (projects, work.joplin_db, work.joplin_notebooks, today, cfg.due_days))
+            jobs["joplin"] = (readers.joplin, (projects, work.joplin_db, work.joplin_notebooks, today, cfg.due_days, since("joplin", readers.NEW_DAYS)))
         if work.odoo_database:
-            jobs["odoo"] = (readers.odoo_due, (projects, work.odoo_database, work.odoo_projects, tell, now, today, cfg.due_days))
+            jobs["odoo"] = (readers.odoo_tasks, (projects, work.odoo_database, work.odoo_projects, tell, now, today, cfg.due_days, await self._open_keys("odoo")))
         if cfg.github:
             jobs["github"] = (readers.github, (projects, tell, await self._open_keys("github")))
 
@@ -228,6 +239,29 @@ class SignalService(Service):
         if cfg.browser_histories:
             found.signals += await self._pages(projects, tell, now)
         return found, failed
+
+    async def _cover(self, found: Found, now: datetime) -> None:
+        """Keep how much of each source was seen, read, left out, still waits or can't be read: the last look of a day."""
+        store = self.app.store
+        waiting = {r["key"]: r["tries"] for r in await store.fetchall("SELECT key, tries FROM signal_waiting")}
+        for source, c in found.coverage.items():
+            here = c.keys & set(waiting)
+            stuck = sum(waiting[k] >= ledger.TRIES for k in here)
+            read = c.done + len(c.keys - set(waiting))
+            numbers = {"unit": c.unit, "days": c.days, "seen": read + len(here) + c.failed + sum(c.filtered.values()), "read": read,
+                       "filtered": dict(sorted(c.filtered.items())), "waiting": len(here) - stuck, "failed": c.failed + stuck}
+            await store.execute("INSERT OR REPLACE INTO signal_coverage(day, source, at, numbers) VALUES(?,?,?,?)",
+                                (self._now_local(now).date().isoformat(), source, _iso(now), json.dumps(numbers)))
+
+    async def coverage(self) -> dict[str, dict]:
+        """The last look at each source: everything ``seen`` was read, left out on purpose, still waits or failed.
+        ``read_share`` is of what was not left out."""
+        out = {}
+        for r in await self.app.store.fetchall("SELECT source, at, numbers, MAX(day) FROM signal_coverage GROUP BY source ORDER BY source"):
+            n = json.loads(r["numbers"])
+            wanted = n["seen"] - sum(n["filtered"].values())
+            out[r["source"]] = n | {"read_share": round(n["read"] / wanted, 2) if wanted else None, "at": r["at"]}
+        return out
 
     async def _open_keys(self, source: str) -> set[str]:
         return {r["key"] for r in await self.app.store.fetchall("SELECT key FROM signals WHERE source = ? AND closed_at IS NULL", (source,))}
@@ -281,7 +315,7 @@ class SignalService(Service):
             await book.queue(found.conversations, found.notes, failed)
             await book.remember(found.events + [
                 Event(f"line:{line.key(n.project)}", n.source, n.project, n.private, _iso(min(now, book.end_of(line.said))), line.text)
-                for n in found.notes for line in n.lines if (book.today - line.said).days <= readers.NEW_DAYS])
+                for n in found.notes for line in n.lines if (book.today - line.said).days <= n.days])
             await book.link(asking=False)
             here = {c.key: c for c in found.conversations}
             lanes: dict[str, Callable] = {
@@ -330,11 +364,11 @@ class SignalService(Service):
                 True, 0.76, mark=heading, fields={"subject": heading}))
         return list(out.values())
 
-    def _client(self) -> Callable[[str], str]:
-        """Which client a text names: "" when none."""
+    def _client(self, projects: Projects) -> Callable[[str], str]:
+        """Which client a text names, called like the client's project: "" when none."""
         names = [re.escape(c.strip()) for c in self.cfg.clients if c.strip()]
         pattern = re.compile("|".join(names), re.IGNORECASE) if names else None
-        return lambda text: re.sub(r"[\W_]", "", m[0].lower()) if pattern and (m := pattern.search(text or "")) else ""
+        return lambda text: projects.named(re.sub(r"[\W_]", "", m[0].lower())) if pattern and (m := pattern.search(text or "")) else ""
 
     async def _store(self, found: list[Signal], now: datetime) -> None:
         """What a source states by itself. One the user or its source closed opens again only when something new happened."""
@@ -344,15 +378,15 @@ class SignalService(Service):
             if before.get(s.key) != s.mark:
                 await self.count(f"event:{s.source}", 1, now)
             await store.execute(
-                "INSERT INTO signals(key, kind, source, project, text, private, value, mark, due_at, first_seen, last_seen, next_check, done_when, fields)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'source',?) ON CONFLICT(key) DO UPDATE SET kind = excluded.kind, source = excluded.source,"
+                "INSERT INTO signals(key, kind, source, project, text, private, value, mark, due_at, first_seen, last_seen, next_check, done_when, fields, since)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'source',?,?) ON CONFLICT(key) DO UPDATE SET kind = excluded.kind, source = excluded.source,"
                 " project = excluded.project, text = excluded.text, private = excluded.private, value = excluded.value, due_at = excluded.due_at,"
-                " last_seen = excluded.last_seen, fields = excluded.fields,"
+                " last_seen = excluded.last_seen, fields = excluded.fields, since = excluded.since,"
                 " next_check = CASE WHEN mark = excluded.mark THEN next_check ELSE excluded.next_check END,"
                 " closed_at = CASE WHEN mark = excluded.mark THEN closed_at END, closed_as = CASE WHEN mark = excluded.mark THEN closed_as END,"
                 " proof = CASE WHEN mark = excluded.mark THEN proof END, mark = excluded.mark",
                 (s.key, s.kind, s.source, s.project, s.text, int(s.private), s.value, s.mark, s.due_at, stamp, stamp, stamp,
-                 json.dumps(s.fields, ensure_ascii=False)))
+                 json.dumps(s.fields, ensure_ascii=False), s.since))
 
     async def _upkeep(self, now: datetime) -> None:
         store, today, old_day = self.app.store, self._now_local(now).date().isoformat(), _iso(now - timedelta(days=KEEP_DAYS))
@@ -366,6 +400,7 @@ class SignalService(Service):
         await store.execute(f"DELETE FROM signal_verdicts WHERE at < ? AND NOT ({ledger.WAITS_FOR_CHECK_IN}) AND NOT ({ledger.WAITS_TO_COMPARE})", (old_day,))
         await store.execute("DELETE FROM signal_events WHERE at < ? AND checked_at IS NOT NULL", (_iso(now - timedelta(days=EVENT_DAYS)),))
         await store.execute("DELETE FROM resource_samples WHERE at < ?", (old_day,))
+        await store.execute("DELETE FROM signal_coverage WHERE at < ?", (old_day,))
 
     # ------------------------------------------------------------------ telling
     async def tell_next(self, now: datetime) -> str | None:
@@ -434,7 +469,7 @@ class SignalService(Service):
         pair = await store.fetchone(
             f"SELECT 'closing:' || c.id AS item, c.by, COALESCE(c.shown_at, c.at) AS at, v.source, v.text AS line, v.private, 1 AS closed, 1 AS linked, {fields}"
             " signal_closings c JOIN signals s ON s.key = c.key LEFT JOIN signal_events v ON v.ref = c.ref"
-            f" WHERE c.by IN ({MODEL_CLOSED}) AND c.right IS NULL AND {new} 'closing:' || c.id) ORDER BY c.at DESC LIMIT 1") or await store.fetchone(
+            f" WHERE c.by IN ({MODEL_CLOSED}) AND c.right IS NULL AND c.withdrawn IS NULL AND {new} 'closing:' || c.id) ORDER BY c.at DESC LIMIT 1") or await store.fetchone(
             f"SELECT 'link:' || e.key || '|' || e.ref AS item, '' AS by, e.at, e.source, e.line, e.private, 0 AS closed, e.linked, {fields}"
             " signal_evidence e JOIN signals s ON s.key = e.key LEFT JOIN signal_events v ON v.ref = e.ref WHERE e.related IS NULL AND e.closed = 0"
             f" AND e.how != '' AND {new} 'link:' || e.key || '|' || e.ref) ORDER BY (SELECT COUNT(*) FROM signal_evidence o"
@@ -624,7 +659,7 @@ class SignalService(Service):
         """What was closed without the user, newest first, with the words that proved it. Private ones too: for the user's
         own window, never for a model."""
         rows = await self.app.store.fetchall(
-            "SELECT c.id, c.key, c.at, c.how, c.by, c.shown_at, c.proof, c.right, s.kind, s.source, s.project, s.person, s.text AS duty, s.quote, s.since, s.due_at,"
+            "SELECT c.id, c.key, c.at, c.how, c.by, c.shown_at, c.proof, c.right, c.withdrawn, s.kind, s.source, s.project, s.person, s.text AS duty, s.quote, s.since, s.due_at,"
             " s.closed_at IS NULL AS open_again, v.source AS event_source, v.text AS event, e.score, e.stage, MAX(s.private, COALESCE(v.private, 0)) AS private"
             " FROM signal_closings c JOIN signals s ON s.key = c.key LEFT JOIN signal_events v ON v.ref = c.ref"
             " LEFT JOIN signal_evidence e ON e.key = c.key AND e.ref = c.ref WHERE c.by != 'user' AND c.at >= ? ORDER BY c.at DESC, c.id DESC",
@@ -716,6 +751,7 @@ class SignalService(Service):
             "asked_for": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("asked:")},
             "waiting": await self._waiting(now), "delays": await self._delays(since),
             "withdrawn": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("withdrawn:")},
+            "coverage": await self.coverage(), "names_to_check": await self._names_to_check(),
             "links": await self._link_numbers(since), "closings": await self._closing_numbers(since), "storage": await self._storage(),
             "duties": await self._duty_numbers(counts, now),
             "learned": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("learned:")},
@@ -731,6 +767,16 @@ class SignalService(Service):
             "models": await asyncio.to_thread(CallLimits(limits).usage, first.isoformat()) if limits.enabled else [],
             "resources": _use(samples),
         }
+
+    async def _names_to_check(self) -> list[str]:
+        """Folders that may belong to another project: until the settings say so, they count as projects of their own."""
+        if not self.app.config.worklog.enabled:
+            return []
+        try:
+            found = await asyncio.to_thread(self.app.worklog.projects().look_alikes)
+        except (Unavailable, OSError):
+            return []
+        return [f"{folder}: part of {project}?" for folder, project in found]
 
     async def _duty_numbers(self, counts: dict[str, int], now: datetime) -> dict:
         rows = await self.app.store.fetchall("SELECT owner, due_at, last_seen FROM signals WHERE closed_at IS NULL")
@@ -777,16 +823,16 @@ class SignalService(Service):
         None without any. ``by_models`` sums up what a local model decided."""
         out: dict[str, dict] = {}
         for r in await self.app.store.fetchall(
-                "SELECT by, COUNT(*) AS closed, SUM(right = 1) AS right, SUM(right = 0) AS wrong FROM signal_closings WHERE at >= ? GROUP BY by", (since,)):
+                "SELECT by, COUNT(*) AS closed, SUM(right = 1) AS right, SUM(right = 0) AS wrong, SUM(right IS NULL AND withdrawn IS NOT NULL) AS withdrawn FROM signal_closings WHERE at >= ? GROUP BY by", (since,)):
             for name in [r["by"], *(["by_models"] if f"'{r['by']}'" in MODEL_CLOSED else [])]:
-                n = out.setdefault(name, {"closed": 0, "right": 0, "wrong": 0})
+                n = out.setdefault(name, {"closed": 0, "right": 0, "wrong": 0, "withdrawn": 0})
                 for k in n:
                     n[k] += r[k] or 0
         out.pop("user", None) if not out.get("user", {}).get("closed") else None
         for name, n in out.items():
             answered = n["right"] + n["wrong"]
             if name != "user":
-                n |= {"unanswered": n["closed"] - answered, "wrong_share": round(n["wrong"] / answered, 2) if answered else None}
+                n |= {"unanswered": n["closed"] - answered - n["withdrawn"], "wrong_share": round(n["wrong"] / answered, 2) if answered else None}
         return out
 
     async def _storage(self) -> dict:
