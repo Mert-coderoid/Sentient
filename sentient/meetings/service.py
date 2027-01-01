@@ -250,6 +250,21 @@ class MeetingService(FolderService):
         return list(out.values())[:RESULTS]
 
     # ------------------------------------------------------------------ what was agreed
+    async def read_so_far(self) -> tuple[int, int]:
+        """How many notes are to be read, and how many of them were read to the end."""
+        if not self._open:
+            return 0, 0
+        r = await self.app.store.fetchone("SELECT COUNT(*) AS n, COALESCE(SUM(done != ''), 0) AS done FROM meeting_due")
+        return r["n"], r["done"]
+
+    async def read_since(self, first: date) -> list[tuple[str, str]]:
+        """``(project, day)`` of the meetings since ``first`` whose notes were all read to the end, newest first."""
+        if not self._open:
+            return []
+        return [(r["project"], r["day"]) for r in await self.app.store.fetchall(
+            "SELECT p.project, p.day FROM meeting_points p JOIN meeting_due d ON d.file = p.file WHERE p.day >= ? GROUP BY p.project, p.day"
+            " HAVING MIN(d.done != '') = 1 ORDER BY p.day DESC", (first.isoformat(),))]
+
     async def _note_due(self, today: date) -> dict[str, str]:
         """The notes to read, each with the version that was read to the end. ``points_days`` says which meetings are new
         enough to begin with; one that was found in time stays on the list, also when it is changed long after."""

@@ -65,6 +65,7 @@ from sentient.memory.scripts import (
     script_words,
 )
 from sentient.memory.topics import DEFAULT_TOPIC, TOPICS, normalize_topics
+from sentient.memory.turned_down import TurnedDown
 from sentient.memory.vectors import VecTable, cosine, pack
 from sentient.store.db import Store, now_iso
 
@@ -1090,6 +1091,10 @@ def _analysis_from(raw: Any) -> tuple[list[str] | None, str, str | None]:
     return topics, memory_type, (str(duration) if duration else None)
 
 
+TAKEN_AWAY = "something you deleted or corrected before"  # where a held memory came from, for the review card
+USER_SAYS = frozenset({"manual", "user_model", "onboarding"})  # sources that are the user's own hand or answer
+
+
 class FactMemory:
     def __init__(self, store: Store, llm: LLMProvider, config: SentientConfig, bus: Any = None):
         self.store = store
@@ -1106,6 +1111,7 @@ class FactMemory:
         # while no model can do it, again after it worked (#474)
         self.on_no_model: Any = None
         self._no_model_told: set[str] = set()
+        self.turned_down = TurnedDown(store, lambda: config.assistant.user_name)
 
     async def ensure_schema(self) -> None:
         await ensure_memory_schema(self.store)
@@ -1382,14 +1388,15 @@ class FactMemory:
             self.publish("DELETE", fid, row["content"] if row else None)
         return deleted
 
-    async def erase(self, fid: int, *, notify: bool = False) -> bool:
+    async def erase(self, fid: int, *, notify: bool = False, by_user: bool = False) -> bool:
         """Delete a memory the user (or a forget) took away, with everything derived from it (#152): its vector, its
         merged copies and source links (:meth:`forget`), the chat summaries made of the messages it came from that
         repeat it, the nightly journal's lines about it, the user model's evidence from it (an inferred insight with
         nothing else behind it goes), the memory chips on replies and task runs that had it in mind, and (through
         ``on_erase``) the lines of USER.md and MEMORY.md that say it. Its own previous wording goes with it. Text found
         by its words is left alone when a memory still in use says it as well or better (#456): deleting one of two
-        similar memories never strips the other's lines or evidence."""
+        similar memories never strips the other's lines or evidence. ``by_user``: the user took it away themselves, so it
+        isn't learned again by itself (:mod:`sentient.memory.turned_down`)."""
         await self.ensure_schema()
         row = await self.store.fetchone(
             "SELECT id, content, previous_content, source_ref, state, superseded_by FROM facts WHERE id = ?", (fid,)
@@ -1410,6 +1417,8 @@ class FactMemory:
         refs = [_load_ref(r["source_ref"]) for r in rows] + [_load_ref(r["ref"]) for r in links]
         ids = [int(r["id"]) for r in rows]
         live_refs = [r for r in refs if r]
+        if by_user:
+            await self.turned_down.add(row["content"])
         # Record the intended cleanup before the irreversible deletion (#462).
         pending = None
         try:
@@ -1678,6 +1687,20 @@ class FactMemory:
         return fact
 
     # ------------------------------------------------------------------ sources (#153)
+    async def explain(self, fid: int, why: str = "", until: str = "") -> None:
+        """Why a decision was made and the last day it holds, kept with where it was said. An unreadable day is left out."""
+        row = await self.store.fetchone("SELECT source_ref FROM facts WHERE id = ?", (fid,))
+        if row is None:
+            return
+        ref = _load_ref(row["source_ref"]) or {}
+        if why := " ".join(why.split())[:400]:
+            ref["why"] = why
+        try:
+            ends = datetime.combine(datetime.fromisoformat(until.strip()).date() + timedelta(days=1), datetime.min.time(), UTC).isoformat()
+        except ValueError:
+            ends = None
+        await self.store.execute("UPDATE facts SET source_ref = ?, expires_at = COALESCE(?, expires_at) WHERE id = ?", (json.dumps(ref) if ref else None, ends, fid))
+
     async def link_sources(
         self, fid: int, sources: list[str], *, merged_from: int | None = None, refs: dict[str, dict] | None = None
     ) -> None:
@@ -1949,6 +1972,12 @@ class FactMemory:
         fact = name_the_user(fact, user)  # the memory tool and the Memory screen save words as given (#475)
         scope = memory_scopes.normalize(scope, memory_scopes.PERSONAL) or memory_scopes.PERSONAL
         refs: dict[str, dict] = {source: ref} if ref else {}
+        if source in USER_SAYS or (own_words and reviews.grounded(fact, own_words, user)):
+            await self.turned_down.lift(fact)
+        elif await self.turned_down.since(fact):
+            if own_words is None:
+                return {"action": "SKIP", "id": None, "content": fact}
+            review = review or reviews.note(TAKEN_AWAY, fact, session_id)
         if review is not None and own_words and reviews.grounded(fact, own_words, user):
             log.info("kept from the user's own words although the chat read outside content: %r", fact)
             review = None
@@ -2223,11 +2252,14 @@ class FactMemory:
     async def update_content(self, fid: int, content: str, *, use_llm: bool = True) -> dict:
         """v2 update_memory: new content, re-analyzed topics/expiry, re-embedded; id kept."""
         content = content.strip()
-        row = await self.store.fetchone("SELECT id FROM facts WHERE id = ?", (fid,))
+        row = await self.store.fetchone("SELECT id, content FROM facts WHERE id = ?", (fid,))
         if row is None:
             raise KeyError(fid)
         if not content:
             raise ValueError("content is empty")
+        await self.turned_down.lift(content)
+        if row["content"] != content:
+            await self.turned_down.add(row["content"])
         topics, memory_type, duration = (
             await self.analyze(content) if use_llm else ([DEFAULT_TOPIC], "long-term", None)
         )
@@ -2608,6 +2640,7 @@ class FactMemory:
         if row is None:
             return None
         text = " ".join(str(content or "").split()) or row["content"]
+        await self.turned_down.lift(text)
         # it is approved into the scope it was held in (#155): only a memory there or in always counts as the same
         in_scope, scope_params = _in_scopes(memory_scopes.recall_scopes(await self.scope_of(fid)))
         same = await self.store.fetchone(
@@ -2664,7 +2697,7 @@ class FactMemory:
     async def discard(self, fid: int) -> bool:
         """The user turned a held fact down: it is deleted. False when ``fid`` is not pending."""
         row = await self.store.fetchone("SELECT content FROM facts WHERE id = ? AND status = 'pending'", (fid,))
-        if row is None or not await self.erase(fid):
+        if row is None or not await self.erase(fid, by_user=True):
             return False
         self.publish("DELETE", fid, row["content"], reason="discarded")
         return True

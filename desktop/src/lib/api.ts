@@ -112,6 +112,7 @@ import type {
   Duty,
   DutyAnswer,
   DutyClosing,
+  UnsaidDuty,
   FindAnswer,
   FindAsk,
   FoundItem,
@@ -771,6 +772,8 @@ export const api = {
   duties: {
     list: () => http.get<Duty[]>('/api/proactivity/duties'),
     answer: (key: string, said: DutyAnswer) => http.post<OkResponse>(`/api/proactivity/duties/${enc(key)}`, said),
+    unsaid: () => http.get<UnsaidDuty[]>('/api/proactivity/unsaid'),
+    judgeSilence: (key: string, should: boolean) => http.post<OkResponse>(`/api/proactivity/unsaid/${enc(key)}`, { should }),
     closings: () => http.get<DutyClosing[]>('/api/proactivity/closings'),
     judgeClosing: (id: number, right: boolean) => http.post<OkResponse>(`/api/proactivity/closings/${id}`, { right })
   },

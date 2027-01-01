@@ -62,6 +62,13 @@ async def _kept_elsewhere(ctx: ToolContext, scopes: list[str]) -> str:
     return ", ".join(s["label"] for s in sorted(known, key=lambda s: -s["count"])[:8])
 
 
+def _validity(f: dict) -> dict:
+    """Since and until when a memory holds, why, and what it replaced: an old decision must not pass for today's."""
+    why = (f.get("ref") or {}).get("why")
+    return {k: v for k, v in {"since": str(f.get("updated_at") or "")[:10], "until": str(f.get("expires_at") or "")[:10], "why": why,
+                              "before": f.get("previous_content")}.items() if v}
+
+
 @tool("memory_recall", risk=Risk.read)
 async def memory_recall(ctx: ToolContext, query: str, limit: int = 8, everywhere: bool = False) -> list[dict]:
     """Search what you remember about the user. Use when a question depends on personal
@@ -78,16 +85,17 @@ async def memory_recall(ctx: ToolContext, query: str, limit: int = 8, everywhere
                          "question may be about one of them."}]
     return [
         {"id": f["id"], "fact": f["content"], "topics": f["topics"], "similarity": f["similarity"]}
-        | ({"kept_for": memory_scopes.label(f.get("scope"))} if scope and f.get("scope") not in (scope, memory_scopes.ALWAYS) else {})
+        | _validity(f) | ({"kept_for": memory_scopes.label(f.get("scope"))} if scope and f.get("scope") not in (scope, memory_scopes.ALWAYS) else {})
         for f in facts
     ]
 
 
 @tool("memory_remember", risk=Risk.write, internal=True)
-async def memory_remember(ctx: ToolContext, fact: str) -> dict:
+async def memory_remember(ctx: ToolContext, fact: str, why: str = "", until: str = "") -> dict:
     """Save one atomic fact about the user in third person (e.g. "Maya's sister lives in Pune").
     Call this whenever you learn something lasting about the user. One fact per call.
-    Existing facts on the same subject are updated instead of duplicated."""
+    Existing facts on the same subject are updated instead of duplicated. For a decision: `why` is the user's reason, in
+    their words, and `until` (YYYY-MM-DD) only when they said how long it holds. Never guess either."""
     if ctx.memory is None:
         return {"error": "memory unavailable"}
     if await ctx.is_incognito():  # nothing is kept from an incognito chat (#154)
@@ -102,6 +110,8 @@ async def memory_remember(ctx: ToolContext, fact: str) -> dict:
         fact, source="conversation", notify=True, review=held, own_words=own, session_id=ctx.session_id,
         scope=await memory_scopes.for_context(ctx),  # the chat's or task's scope (#155); personal when neither
     )
+    if out.get("id") is not None and out.get("action") in {"ADD", "UPDATE"} and (why.strip() or until.strip()):
+        await ctx.memory.explain(int(out["id"]), why, until)
     if out.get("status") == "pending":
         out = {**out, "note": INSTRUCTION_NOTE if out.get("reason") == review.INSTRUCTION else HELD_NOTE}
     if not ctx.memory_allowed:  # a run without memory learns nothing stored from the answer (#547)
@@ -211,7 +221,7 @@ async def memory_forget(ctx: ToolContext, fact_id: int) -> dict:
     if not await mem.fact_exists(fact_id):  # identify a missing memory before trying to erase it (#536)
         return {"deleted": False, "id": fact_id}
     try:
-        ok = await mem.erase(fact_id, notify=True)
+        ok = await mem.erase(fact_id, notify=True, by_user=True)
     except Exception:
         if await mem.fact_exists(fact_id):
             log.exception("forgetting memory %s failed before it was deleted", fact_id)

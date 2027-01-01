@@ -82,6 +82,10 @@ _EN = {
     "prepare_counts": "{mine} matters are waiting for you, {theirs} for them.",
     "prepare_all": "All of it: sentient prep {project}",
     "why_prepare": "The meeting stands in your calendar. The summary was made on this computer from what is open; nothing left it.",
+    "after_meeting": "The notes of the meeting about {project} on {day} are read: {mine} for you to do, {theirs} for others. They are on the page of open matters.",
+    "why_after": "Read from your meeting notes on this computer; nothing left it.",
+    "unsaid": "I kept {count} open matters to myself. Have a look whether I should have told you.",
+    "why_unsaid": "You can only rate what you hear. This shows whether I keep quiet about the wrong things. They are on the page of open matters.",
     "busy": "busy",
 }
 _TR = {
@@ -159,6 +163,10 @@ _TR = {
     "prepare_counts": "{mine} iş senden, {theirs} iş karşı taraftan bekleniyor.",
     "prepare_all": "Tamamı: sentient prep {project}",
     "why_prepare": "Toplantı takviminde duruyor. Özet bu bilgisayardaki açık işlerden çıkarıldı, dışarı bir şey gitmedi.",
+    "after_meeting": "{day} tarihli {project} toplantısının notları okundu: sana {mine}, başkalarına {theirs} iş kaldı. Hepsi Açık işler sayfasında.",
+    "why_after": "Toplantı notlarından bu bilgisayarda çıkarıldı, dışarı bir şey gitmedi.",
+    "unsaid": "Sana söylemediğim {count} açık iş var. Söylemeli miydim, bir bakar mısın?",
+    "why_unsaid": "Yalnız duyduğun şeyi puanlayabilirsin. Bu liste, yanlış konularda susup susmadığımı gösterir. Açık işler sayfasında duruyor.",
     "busy": "dolu",
 }
 _DAYS = ("Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar")

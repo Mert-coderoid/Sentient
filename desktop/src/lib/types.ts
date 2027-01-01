@@ -2393,6 +2393,9 @@ export interface Duty {
 export type DutyAnswer = { state: 'done' | 'dropped' | 'open' } | { state: 'postponed'; days: number }
 
 /** Something that was closed without the user. `right`: their word on it, null while they haven't said. */
+/** An open matter the assistant kept to itself, and why. */
+export type UnsaidDuty = Pick<Duty, 'key' | 'source' | 'project' | 'person' | 'text' | 'private'> & { reason: 'low' | 'later' | 'full' }
+
 export interface DutyClosing {
   id: number
   key: string

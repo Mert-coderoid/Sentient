@@ -31,7 +31,7 @@ import httpx
 
 from sentient.llm.limits import CallLimits
 from sentient.services import Service
-from sentient.signals import calendar, ledger, readers, talks
+from sentient.signals import calendar, ledger, readers, talks, unsaid
 from sentient.signals.judge import LocalModel, Message, ModelAway, NotJudged, copies, translate
 from sentient.signals.ledger import Ledger, OutOfTurns
 from sentient.signals.prepare import Prepared, prepare, subject
@@ -329,6 +329,26 @@ class SignalService(Service):
             n = json.loads(r["numbers"])
             wanted = n["seen"] - sum(n["filtered"].values())
             out[r["source"]] = n | {"read_share": round(n["read"] / wanted, 2) if wanted else None, "at": r["at"]}
+        return out
+
+    async def sight(self, now: datetime) -> dict:
+        """What the assistant's answers can rest on, in counts only: sources read in full, read in part with what is missing,
+        unreadable today, and turned off."""
+        out: dict[str, Any] = {"whole": [], "in_part": {}, "unreadable_at_times_today": [], "turned_off": [s for s, on in {
+            "mail": self.cfg.mail_account or self.cfg.more_mail_accounts, "calendar": self.cfg.calendar, "github": self.cfg.github,
+            "phone": self.app.config.handset.enabled, "meeting notes": self.app.config.meetings.enabled, "coding sessions": self.cfg.read_sessions}.items() if not on]}
+        for name, c in (await self.coverage()).items():
+            short = {k: c[k] for k in ("waiting", "failed") if c[k]} | ({"left_out_by_rule": n} if (n := sum(c["filtered"].values())) else {})
+            if short:
+                out["in_part"][name] = {"unit": c["unit"], "seen": c["seen"], "read": c["read"], **short}
+            else:
+                out["whole"].append(name)
+        notes, read = await self.app.meeting_texts.read_so_far()
+        if notes > read:
+            out["in_part"]["meeting notes"] = {"seen": notes, "read": read, "waiting": notes - read}
+        day = self._now_local(now).date().isoformat()
+        out["unreadable_at_times_today"] = [r["name"].split(":", 1)[1] for r in await self.app.store.fetchall(
+            "SELECT name FROM signal_counts WHERE day = ? AND name LIKE 'unread:%' AND n > 0", (day,))]
         return out
 
     async def _open_keys(self, source: str) -> set[str]:
@@ -706,6 +726,8 @@ class SignalService(Service):
         )
         if told["n"] >= cfg.notices_per_day or (told["last"] or "") > _iso(now - timedelta(minutes=cfg.gap_minutes)):
             return None
+        if key := await unsaid.after_meeting(self, now):
+            return key
         scores = await pro.preference_scores()
         # an unwanted notice stays quiet for a while; what it was about stays open
         unwanted = {r["item_id"] for r in await store.fetchall(
@@ -733,21 +755,21 @@ class SignalService(Service):
             if value >= cfg.min_value and (r["private"] or not stated or r["value"] >= CERTAIN):
                 ranked.append((value, r))
         for value, r in sorted(ranked, key=lambda v: v[0], reverse=True):
-            unsaid = (r["key"], r["mark"])
-            if self._unsaid.get(unsaid, 0) >= WORDING_TRIES:
+            this = (r["key"], r["mark"])
+            if self._unsaid.get(this, 0) >= WORDING_TRIES:
                 continue
             try:
                 text, why = await self._words(r, now)
             except (NotJudged, Unavailable) as exc:
                 log.warning("a notice could not be put into words: %s", exc)
-                self._unsaid[unsaid] = self._unsaid.get(unsaid, 0) + 1
+                self._unsaid[this] = self._unsaid.get(this, 0) + 1
                 await self.count("not_worded", 1, now)
                 continue
             await pro.tell(key=r["key"], kind=f"signal_{r['kind']}", text=text, value=min(1.0, value), now=now, why=why,
                            source=PRIVATE_SOURCE if r["private"] else SHARED_SOURCE)
             await store.execute("UPDATE signals SET told_mark = mark, told_at = ?, next_check = ?, postponed_to = NULL WHERE key = ?", (_iso(now), self._again(r, today), r["key"]))
             return r["key"]
-        return await self._ask_back(now)
+        return await unsaid.weekly(self, now) or await self._ask_back(now)
 
     async def _ask_back(self, now: datetime) -> str | None:
         """When there is nothing else to say: was something closed rightly, were two things really one matter? The user's
@@ -1052,7 +1074,7 @@ class SignalService(Service):
             "asked_for": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("asked:")},
             "waiting": await self._waiting(now), "delays": await self._delays(since),
             "withdrawn": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("withdrawn:")},
-            "coverage": await self.coverage(), "names_to_check": await self._names_to_check(),
+            "quality": await unsaid.quality(self, since), "coverage": await self.coverage(), "names_to_check": await self._names_to_check(),
             "typed_to_assistants": await self._talk_numbers(since), "decisions": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("decision:")},
             "files": {"read": counts.get("files_read", 0), "known_already": counts.get("files_known", 0), "seconds": round(counts.get("ms:files", 0) / 1000, 1),
                       "skipped": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("files_skipped:")}, "mails_not_fetched": counts.get("files_unfetched", 0)},

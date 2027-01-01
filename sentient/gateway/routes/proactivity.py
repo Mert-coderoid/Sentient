@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Request
 from sentient.gateway.deps import AUTH, get_core
 from sentient.proactivity.brief import BriefError
 from sentient.proactivity.service import SuggestionError
+from sentient.signals import unsaid
 
 router = APIRouter(prefix="/api/proactivity", tags=["proactivity"], dependencies=AUTH)
 
@@ -72,6 +73,22 @@ async def judge_link(request: Request, body: dict):
     if undone is None:
         raise HTTPException(404, "There is no such pair.")
     return {"ok": True, "undone": undone}
+
+
+@router.get("/unsaid")
+async def not_told(request: Request):
+    """A few open things of this week that were not told, private ones too."""
+    return await unsaid.listed(get_core(request).signals)
+
+
+@router.post("/unsaid/{key}")
+async def judge_silence(request: Request, key: str, body: dict):
+    """The user's word on whether ``key`` should have been told."""
+    if not isinstance(body.get("should"), bool):
+        raise HTTPException(400, "should must be true or false")
+    if not await unsaid.rate(get_core(request).signals, key, body["should"]):
+        raise HTTPException(404, "There is nothing to answer under this key.")
+    return {"ok": True}
 
 
 @router.get("/closings")

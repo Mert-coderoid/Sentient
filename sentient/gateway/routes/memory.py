@@ -322,7 +322,7 @@ async def delete_memory(request: Request, memory_id: int):
     if not await mem.fact_exists(memory_id):  # identify a missing memory before trying to erase it (#534)
         raise HTTPException(404, f"memory {memory_id} not found")
     try:
-        deleted = await mem.erase(memory_id, notify=True)  # with everything derived from it (#152)
+        deleted = await mem.erase(memory_id, notify=True, by_user=True)  # with everything derived from it (#152)
     except Exception:
         if await mem.fact_exists(memory_id):
             log.exception("deleting memory %s failed before it was deleted", memory_id)
