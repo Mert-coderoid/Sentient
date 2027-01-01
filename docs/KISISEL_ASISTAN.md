@@ -19,7 +19,7 @@ kaynaklar ──► bakış (20 dakikada bir) ──► defter (SQLite) ──�
 ```
 
 1. **Bakış** (`signals/service.py`, `look`): 20 dakikada bir her kaynağı okur. Önceki hâlinden farkı bulur, yeni olmayan hiçbir şey işlenmez.
-2. **Anlama** (`signals/ledger.py`): Yeni yazışmayı, not satırını ve kod asistanına yazılan mesajı yerel model okur. Bir bakışta en çok 4 soru başlar, günde en çok 60. Sıra kaynaklar arasında paylaşılır.
+2. **Anlama** (`signals/ledger.py`): Yeni yazışmayı, not satırını ve kod asistanına yazılan mesajı yerel model okur. Bir bakışta en çok 4 soru başlar, günde en çok 60; bilgisayar boştayken ek çalışma olur. Sıra kaynaklar arasında paylaşılır.
 3. **Defter** (`signals` tablosu): Her iş bir sahibe, bir kaynağa ve dayandığı cümleye bağlıdır. İş yalnız kanıtla ya da kullanıcının sözüyle kapanır.
 4. **Saatli kontrol** (`proactivity/service.py`, `heartbeat`): 09.00, 14.00 ve 19.00'da tek Sonnet çağrısı. Aynı çağrı hem öneri arar hem yerel modelin seçtiği en çok 12 satırı türüne ayırır. Yeni bir şey yoksa çağrı yapılmaz; yalnız bekleyen satır varsa çağrı sadece onları taşır.
 5. **Hafıza** (`facts` tablosu): Karar, kural, sorun, ihtiyaç ve çözüm olarak ayrılan satırlar kaynağıyla kaydedilir. Kelimeler satırda aynen geçmiyorsa kayıt yapılmaz. Yerel model iki kayıt arasında yalnız çelişki şüphesini işaretler, hiçbir kaydı devre dışı bırakmaz; kararı gece bakımı ya da kullanıcı verir.
@@ -74,7 +74,7 @@ Kuralların ürettiği bildirim günde en çok 5'tir; çalışma başlangıcı b
 
 | Model | Nerede | İş | Sınır |
 |---|---|---|---|
-| Qwen3 4B Instruct | Bu bilgisayar | Yazışma ve satır okuma, kanıt ve dil denetimi | Günde 60 soru |
+| Qwen3 4B Instruct | Bu bilgisayar | Yazışma ve satır okuma, kanıt ve dil denetimi | Günde 60 soru; bilgisayar boştayken ayrıca en çok 120 dakika |
 | BGE-M3 | Bu bilgisayar | Benzer kayıtları bulma | Yalnız yeni metin |
 | Hy-MT2 | Bu bilgisayar | Bildirim cümlesini Türkçeleştirme | Bildirim başına |
 | Tesseract, Whisper | Bu bilgisayar | Görüntü ve ses okuma | Dosya başına 45 saniye, günde 40 dosya; ses yalnız istenince |
@@ -88,6 +88,10 @@ Aylık 30 dolarlık sınır bütün çağrıları kapsar. Harcama defteri okunam
 Günlük 4 Sonnet hakkının tamamı planlıdır: 09.00, 14.00 ve 19.00 kontrolleri ile günde en çok bir acil kontrol. Deneme kurulumları (`environment: test` ya da `dev`) aynı toplamdan sayılır ama canlının payına dokunamaz: `daily_test_automatic_calls` ve `monthly_test_usd` ayarları 0'dır, yani deneme kurulumu ücretli çağrı yapamaz. Bir deneme gerekirse bu iki ayar bilerek açılır; toplam sınır yine değişmez.
 
 Yerel modelin günde 60 sorusunun 10'u bildirim denetimine, kalan 50'nin en az yarısı gündüze ayrılır (`signals/service.py`, `_allowed`). Böylece gece biriken eski kayıtlar gündüz gelen mailin sırasını tüketemez.
+
+Bilgisayar 10 dakika kullanılmazsa yerel model bu 60 sorunun dışında günde en çok 120 dakika daha çalışır (`signals/idle.py`). Masaüstü yalnız „boşta“ ve „geri geldi“ der, tuşlar görülmez. Kullanıcı dönünce başlamış soru biter, yenisi başlamaz. Günlük süre yeniden başlatmayla sıfırlanmaz.
+
+Sırada bekleyen mesaj sessizce silinmez: kuyruk dolarsa raporda dolu olduğu yazılır, en eski kayıt da sıra alır.
 
 ### Bir istekte ne kadar yer var
 
@@ -177,6 +181,8 @@ Komutlar ve betikler `terminal.hidden_folders` içindeki klasörleri, Sentient'i
 
 Kodu yalnız `gateway.phone_login` hesabı isteyebilir, 10 dakikada en çok 3 kez. Kod isteğin cevabında ve günlükte yer almaz. Her yeni bağlantı ntfy ile haber verilir (`gateway/trusted.py`).
 
+Bilgisayara ulaşılamadığında sayfa açılır, yazılan mesaj telefonda bekler ve bağlantı gelince bir kez gider (`desktop/public/sw.js`, `lib/offline.ts`). Tarayıcı bunu yalnız HTTPS'te ya da aynı bilgisayarda çalıştırır; telefonda HTTPS kararını bekler. HTTPS olmadan da açık duran sayfa mesajı saklar.
+
 Bildirime dokununca:
 
 - **Paylaşılabilen bildirim** normal sohbette açılır. Aynı bildirim sonra hep aynı sohbete götürür.
@@ -185,6 +191,18 @@ Bildirime dokununca:
 ## Bilgisayar açılınca
 
 Servis masaüstü oturumu açılmadan başlar (`loginctl enable-linger`, `default.target`). Otomatik giriş yoktur. Şifre kasası oturum açılana kadar kilitlidir: telefon sayfası, bildirimler, yerel model ve arama çalışır, Claude cevap vermez ve bunu söyler. Oturum açılınca servis kasayı kendiliğinden bulur (`secrets.py`). KDE Connect'e dayanan işler de oturum ister.
+
+## Yedek
+
+Her gün bir yedek alınır. Yedek, boş bir klasöre geri yüklenip sınanmadan sayılmaz (`backup/service.py`).
+
+| Kayıp | Ne kurtarır | Ne kaybolur |
+|---|---|---|
+| Yanlış silme, bozuk güncelleme | Aynı diskteki günlük yedek | En çok bir gün |
+| Disk ya da bilgisayar | Telefondaki şifreli kopya (`telefona-yedek`; hazır, **henüz kapalı**) | Son kopyadan sonrası |
+| Parola | Yok | Telefondaki kopya açılamaz; parola bilgisayar dışında da durmalıdır |
+
+Anahtarlar, toplantı dizini ve telefon kayıtları yedekte yoktur. Anahtarlar yeniden girilir, toplantı dizini dosyalardan yeniden kurulur, telefon kayıtları geri gelmez.
 
 ## Bozulunca ne olur
 
@@ -234,16 +252,22 @@ Servis masaüstü oturumu açılmadan başlar (`loginctl enable-linger`, `defaul
 | Onay, görev, hatırlatma ve „cevabın hazır“ bildirimi | Test: telefon kopunca iş sürüyor, onay bildirim olarak bekliyor, sonuç haber veriliyor. Hatırlatma canlıda ntfy'a ulaştı (31.12.2026); gerçek bir onay ve görev henüz görülmedi |
 | Komut ve betiklerden gizlenen klasörler | Canlı hesapta ölçüldü (31.12.2026): 22 klasör boş, 4 dosya ve 133 toplantı metni 0 bayt göründü; Git, servisler ve Herdr çalıştı |
 | Toplantı metinlerinde arama | Canlı; 127 metin, 2.536 bölüm. Özetlerden alınan 40 başlığın 39'unda doğru toplantı ilk sırada. Konuşma metninin kendisi: 120 başlıkta ilk 12'ye girme %52'den %83'e, ilk 3'e girme %18'den %57'ye çıktı (kopyada). Canlıda aynı 40 başlığın 31'inde ilk 12'de, önce 19 |
-| Telefon ekranı | Uydurma verili kopyada, 393 piksel genişlikte ve dokunarak denendi: menü, sohbet, dosya ekleme, geçmiş, görev, hafıza, bildirim, ayarlar. Gerçek telefonda denenmedi |
+| Telefon ekranı | Uydurma verili kopyada, 393 piksel genişlikte 34 sayfa gezildi; hata, yana kayma ve dışarı istek yok. Gerçek telefonda yalnız bağlantı görüldü, sayfalar tek tek denenmedi |
 | Kullanıcı cevabından öğrenme | Prova, uydurma puanla 12 gün ileri: „Gereksiz“ ve „Zaten biliyorum“ denen iş yeniden söylenmedi, puansız olan 8. gün yeniden söylendi |
-| Ortak yerel arama, son bakıştan beri yenilikler, kaldığım yer | Canlı serviste cevap verdi; aramanın kendisi canlı verinin kopyasında denendi. Mail araması 8–20 saniye, kod oturumları yaklaşık 5, diğer kaynaklar 0,2 saniye |
+| Ortak yerel arama, son bakıştan beri yenilikler, kaldığım yer | Canlı. Hızlı kaynaklar 0,2–0,3 saniye, mail yaklaşık 3, kod oturumları 7. Kelimesi geçmeyen sonuç „yalnız anlamca yakın“ diye ayrılır |
 | Mesajın bir kez çalışması, bağlantı yokken beklemesi | Prova: telefon boyutunda tarayıcı, durdurulup açılan motor ve taklit model; mesaj bir kez ulaştı. Gerçek telefonda henüz görülmedi |
 | Silinen ya da düzeltilen bilginin yeniden öğrenilmemesi | Test; canlı verinin kopyasında silinen kaydın izi kaldı |
 | Kaynakların görülme durumu (`my_sources`) | Kopyada çalıştı; canlı sohbette henüz sorulmadı |
 | „Sana söylemediklerim“ listesi | Test, ekranı uydurma işlerle; canlıdaki ilk liste haftanın ilk uygun bakışında |
 | Toplantıdan kalanların tek bildirimi | Test; son üç günün okunmuş gerçek toplantısında görülecek |
-| Erişim, anlama ve fayda ölçüsü (`sentient report`) | Canlı verinin kopyasında: erişim ölçülebiliyor, anlama ve fayda için kullanıcı cevabı henüz yok |
-| Günlük yedek ve geri yükleme | Canlı verinin kopyasında: dört veritabanının içeriği birebir aynı, kopuk ilişki yok. Canlıda günlük yedek açık |
+| Erişim, anlama ve fayda ölçüsü (`sentient report`) | Canlı: son bakışta 117 kaydın 117'si okundu. Anlama ve fayda için kullanıcı cevabı 0, başarı sayılmaz |
+| Günlük yedek ve geri yükleme | Canlı: gerçek iki yedek boş klasöre geri yüklendi, içerik aynı, kopuk ilişki yok |
+| Yedeğin telefona gitmesi | Prova: gerçek yedek şifrelendi, telefonun yerine geçen klasörden geri okunup yüklendi. Gerçek telefona yalnız küçük bir deneme dosyası gidip geldi |
+| Bilgisayar boştayken ek çalışma | Canlı; 01.01.2027 03.06'da kendiliğinden başladı, 7,9 dakikada 13 soru |
+| Word, Excel, PDF ve sunu hazırlama | Prova, uydurma belgelerle; „12,50“ ve „12,50 €“ artık doğru okunuyor |
+| Bağlantı yokken açılan sayfa | Prova, telefon boyutunda tarayıcıyla; gerçek telefonda HTTPS olmadan çalışmaz |
+| Claude.ai dışa aktarımında arama | Prova, uydurma arşivle; gerçek dosya yok |
+| Silinen bilginin geri gelmemesi, aynı işin iki kaynakta görülmesi, yanlış kapatmayı geri alma | Test |
 | Türkçe, İngilizce ve Almanca görüntü okuma | Paketler 31.12.2026'da kuruldu, örnek görüntüler okundu (Almancada bir harf yanlış); gerçek bir ekte henüz görülmedi |
 
 ### Bilinen zayıflıklar
@@ -256,7 +280,8 @@ Servis masaüstü oturumu açılmadan başlar (`loginctl enable-linger`, `defaul
 - HTTPS olmadığı için telefonda mikrofon ve kamera çalışmaz (bilerek ertelendi).
 - Hafıza kaydının projesi, o sırada değişen dosyalardan ve anılan projeden anlaşılır. İkisi de yoksa oturumun klasörü kullanılır ve yanlış olabilir.
 - Bir projeden öğrenilen kural yalnız o projenin sohbetine girer. Kapsam cümlede geçen proje adından anlaşılır; adı yazmayan cümle her yerde geçerli sayılır.
-- Yedek aynı disktedir: yanlış silmeye karşı korur, disk bozulmasına karşı korumaz.
+- Telefon kopyası açılana kadar yedek aynı disktedir: yanlış silmeye karşı korur, disk bozulmasına karşı korumaz.
+- Arayüz gezisinde açılmayan ileri ayarların bazı açıklamaları İngilizce kalabilir.
 - Aile, cihaz ve kişisel zevk bilgisi günlüklerde yoktur; kullanıcı söylemedikçe bilinmez.
 - Toplantı konuşmalarının aranması hâlâ kusurlu: küçük parça, başlık ve tarih eklemek ölçümde iyileştirmedi. Yeniden sıralayan model denenmedi; bu işlemcide arama başına 10–25 saniye ekler (tahmin, aynı boydaki modelin hızından).
 
