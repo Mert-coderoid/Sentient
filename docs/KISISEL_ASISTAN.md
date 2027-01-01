@@ -2,7 +2,7 @@
 
 Bu belge, çatalın Sentient'e eklediği proaktif asistanı anlatır: parçalar, veri akışı, model kullanımı, sınırlar ve doğrulama durumu. Genel mimari için [ARCHITECTURE.md](ARCHITECTURE.md), dışarı ne gittiği için [PRIVACY.md](PRIVACY.md).
 
-Durum: 31.12.2026. Kişisel ayarlar ve veriler bu depoda değildir.
+Durum: 01.01.2027. Süren ve ertelenen işler [YOL_HARITASI.md](YOL_HARITASI.md) içindedir. Kişisel ayarlar ve veriler bu depoda değildir.
 
 ## Ne yapar
 
@@ -236,6 +236,14 @@ Servis masaüstü oturumu açılmadan başlar (`loginctl enable-linger`, `defaul
 | Toplantı metinlerinde arama | Canlı; 127 metin, 2.536 bölüm. Özetlerden alınan 40 başlığın 39'unda doğru toplantı ilk sırada. Konuşma metninin kendisi: 120 başlıkta ilk 12'ye girme %52'den %83'e, ilk 3'e girme %18'den %57'ye çıktı (kopyada). Canlıda aynı 40 başlığın 31'inde ilk 12'de, önce 19 |
 | Telefon ekranı | Uydurma verili kopyada, 393 piksel genişlikte ve dokunarak denendi: menü, sohbet, dosya ekleme, geçmiş, görev, hafıza, bildirim, ayarlar. Gerçek telefonda denenmedi |
 | Kullanıcı cevabından öğrenme | Prova, uydurma puanla 12 gün ileri: „Gereksiz“ ve „Zaten biliyorum“ denen iş yeniden söylenmedi, puansız olan 8. gün yeniden söylendi |
+| Ortak yerel arama, son bakıştan beri yenilikler, kaldığım yer | Canlı serviste cevap verdi; aramanın kendisi canlı verinin kopyasında denendi. Mail araması 8–20 saniye, kod oturumları yaklaşık 5, diğer kaynaklar 0,2 saniye |
+| Mesajın bir kez çalışması, bağlantı yokken beklemesi | Prova: telefon boyutunda tarayıcı, durdurulup açılan motor ve taklit model; mesaj bir kez ulaştı. Gerçek telefonda henüz görülmedi |
+| Silinen ya da düzeltilen bilginin yeniden öğrenilmemesi | Test; canlı verinin kopyasında silinen kaydın izi kaldı |
+| Kaynakların görülme durumu (`my_sources`) | Kopyada çalıştı; canlı sohbette henüz sorulmadı |
+| „Sana söylemediklerim“ listesi | Test, ekranı uydurma işlerle; canlıdaki ilk liste haftanın ilk uygun bakışında |
+| Toplantıdan kalanların tek bildirimi | Test; son üç günün okunmuş gerçek toplantısında görülecek |
+| Erişim, anlama ve fayda ölçüsü (`sentient report`) | Canlı verinin kopyasında: erişim ölçülebiliyor, anlama ve fayda için kullanıcı cevabı henüz yok |
+| Günlük yedek ve geri yükleme | Canlı verinin kopyasında: dört veritabanının içeriği birebir aynı, kopuk ilişki yok. Canlıda günlük yedek açık |
 | Türkçe, İngilizce ve Almanca görüntü okuma | Paketler 31.12.2026'da kuruldu, örnek görüntüler okundu (Almancada bir harf yanlış); gerçek bir ekte henüz görülmedi |
 
 ### Bilinen zayıflıklar
@@ -247,7 +255,8 @@ Servis masaüstü oturumu açılmadan başlar (`loginctl enable-linger`, `defaul
 - Arayüz çevirisi sözlükten gelir (`desktop/src/i18n/tr.json`); sözlükte olmayan metin İngilizce kalır.
 - HTTPS olmadığı için telefonda mikrofon ve kamera çalışmaz (bilerek ertelendi).
 - Hafıza kaydının projesi, o sırada değişen dosyalardan ve anılan projeden anlaşılır. İkisi de yoksa oturumun klasörü kullanılır ve yanlış olabilir.
-- Bir projeden öğrenilen cümle o projenin adıyla yazılır, ama kaydın ayrı bir kapsam alanı yoktur; sınır yalnız cümlenin kendisindedir.
+- Bir projeden öğrenilen kural yalnız o projenin sohbetine girer. Kapsam cümlede geçen proje adından anlaşılır; adı yazmayan cümle her yerde geçerli sayılır.
+- Yedek aynı disktedir: yanlış silmeye karşı korur, disk bozulmasına karşı korumaz.
 - Aile, cihaz ve kişisel zevk bilgisi günlüklerde yoktur; kullanıcı söylemedikçe bilinmez.
 - Toplantı konuşmalarının aranması hâlâ kusurlu: küçük parça, başlık ve tarih eklemek ölçümde iyileştirmedi. Yeniden sıralayan model denenmedi; bu işlemcide arama başına 10–25 saniye ekler (tahmin, aynı boydaki modelin hızından).
 
@@ -257,4 +266,4 @@ Her mesajdan sonra hafıza çıkarma, mail başına model çağrısı, otomatik 
 
 ### Sonraki aşama
 
-Gmail ve ChatGPT için kod hazır, hesap ve dosya bağlı değildir. Toplantı ses kayıtları bağlı değildir.
+[YOL_HARITASI.md](YOL_HARITASI.md). Toplantı ses kayıtları bağlı değildir.
