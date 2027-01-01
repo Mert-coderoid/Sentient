@@ -427,6 +427,8 @@ async def test_without_other_wordings_the_model_on_this_computer_gives_them(work
         assert by(await work.find.search("zirkonyum", local=True), "duty")
     assert asked == ["Turkish", "German", "English"]  # each question once
     await work.find.search("zirkonyum", also=["something"], local=True)
+    told = await find_everywhere.fn(work.agent.tool_context(None, "desktop"), words="zirkonyum", sources=["duty"])
+    assert told["results"]  # the chat asks for it by itself
     await work.find.search("4711 22", local=True)
     cfg.translator_url = "http://somewhere.example:1"
     assert (await work.find.search("raflar", local=True))["unavailable"] == {} and asked == ["Turkish", "German", "English"]  # never off this computer

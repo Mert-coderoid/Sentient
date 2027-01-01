@@ -20,7 +20,6 @@ Durum: 01.01.2027. Yapılanların ayrıntısı ve doğrulama basamakları [KISIS
 
 | İş | Hazır olan | Eksik olan |
 |---|---|---|
-| SMS geçmişi | Okuma, kişi adları, eleme, bildirimle birleştirme | Kullanıcının kararı (`handset.sms_app`) |
 | NotebookLM | Hazır araçlar incelendi | Google'a veri göndermek ayrı karar; kalite ve hız ancak oturum açılınca ölçülür |
 | Dosya taşıma ve adlandırma | Önizleme, geri alma | Her liste için ayrı onay |
 | Yedeğin ikinci yeri | `telefona-yedek`: şifreli kopya, geri okuma ve deneme geri yüklemesi; zamanlayıcı hazır ve kapalı | Parola ve açılması (2. adım) |

@@ -59,7 +59,7 @@ async def find_everywhere(ctx: ToolContext, words: str = "", person: str = "", s
     if not words.strip() and not person.strip():
         return {"error": "Give words or a person to look for."}
     try:
-        found = await find.search(words, since=since, until=until, person=person, sources=sources or (), also=also or ())
+        found = await find.search(words, since=since, until=until, person=person, sources=sources or (), also=also or (), local=True)
     except ValueError:
         return {"error": "Days must be written like 2027-01-31."}
     projects = (ctx.extra or {})["app"].worklog.projects()

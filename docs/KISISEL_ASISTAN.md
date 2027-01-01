@@ -64,7 +64,7 @@ Ayrı özel sohbet yoktur. `find_everywhere` mail, mail eki, telefon mesajı, to
 
 ### Hesap, geçmiş ve ilişki
 
-- **Anlamla ve kelimeyle arama tektir.** İş, olay, not, görev, belge, toplantı ve hafıza aynı listede birleşir (Reciprocal Rank Fusion). Model soruyu başka dillerdeki karşılığıyla birlikte verir; bu, ek model çağrısı değildir. Aynı kanıt bir sohbette ikinci kez yazılmaz. Commit ve oturumlar yalnız kelimeyle aranır.
+- **Anlamla ve kelimeyle arama tektir.** İş, olay, not, görev, belge, toplantı ve hafıza aynı listede birleşir (Reciprocal Rank Fusion). Model soruyu başka dillerdeki karşılığıyla birlikte verebilir; bu, ek model çağrısı değildir. Vermezse bu bilgisayardaki çeviri modeli soruyu `signals.search_languages` dillerine çevirir (en çok 3 saniye; olmazsa arama çevirisiz sürer). Aynı kanıt bir sohbette ikinci kez yazılmaz. Commit ve oturumlar yalnız kelimeyle aranır.
 - **Toplamı model yapmaz.** `count_up`: harcama, süre, açık iş, toplantı sözü, garanti ve „o gün durum neydi“. Her cevap neyi kapsadığını ve neyi dışarıda bıraktığını söyler. Yalnız modelin okuduğu tutar ayrı toplanır.
 - **Harcama, kesilen faturadır; yapılan ödeme değildir.** Bir fatura ancak fatura olduğu, kullanıcıya kesildiği ve tutarı kanıtlanırsa toplanır. Diğerleri nedeniyle ayrı sayılır: başkasına kesilmiş, alıcısı bilinmiyor, belki fatura değil, tutarı okunamadı, kopyaları farklı tutar söylüyor. Kullanıcı faturayı adıyla seçse de bu kural değişmez. Alıcıyı kullanıcı düzeltebilir.
 - **Her kaydın kalıcı kimliği vardır.** Aramada aynı kaynağın iki kaydı, sözleri aynı olsa da iki sonuçtur; ikinci bir kaynağın yalnız tekrar ettiği kayıt birleşir ve kimliği korunur. Aynı numaralı iki fatura ancak göndereni aynıysa, gönderen bilinmiyorsa günü ve tutarı da aynıysa tek faturadır. SMS konuşması numarayla tanınır; rehberdeki ad yalnız etikettir.
@@ -284,7 +284,7 @@ Anahtarlar, toplantı dizini ve telefon kayıtları yedekte yoktur. Anahtarlar y
 | Kullanıcı modeli | Canlı: 31.12.2026'da 7, 01.01.2027'de 9 Haiku çağrısı hatasız bitti. Onaylı 25 çağrının kalanı 02.01.2027'de, saat 12.30'da |
 | Görevin kayıt kimliğiyle izlenmesi | Canlı: 15 Odoo görevi eski anahtardan `odoo:<veritabanı>:<kayıt>` anahtarına taşındı, hepsi açık kaldı. Bağlı bildirim ve puanın taşınması testte; canlıda öyle bir satır yoktu |
 | Joplin yapılacakları ve Joplin'in kendi görüntü metni | Test; canlıda 25 notun hiçbiri yapılacak değil |
-| SMS geçmişi | Test, uydurma KDE Connect ile. Gerçek telefonda yalnız sayım yapıldı: 73 konuşma, kullanıcının yazdıkları dahil. Canlıda kapalı |
+| SMS geçmişi | Test, uydurma KDE Connect ile. 01.01.2027'de canlıda açıldı: son 90 günün 23 mesajının tamamı okundu (telefondan bağımsız sayımla aynı), 9'u elendi, 14'ü saklandı; yeni iş ya da bildirim çıkmadı |
 | Elektronik fatura ve sipariş verisi | Gerçek dosyalarda, yazmadan: 149 PDF'in 40'ında bulundu, 40'ında gönderen, alıcı, tutar ve tarih okundu; kuralın 2 yanlış tarihi ve 4 türü düzeldi |
 | Terminal | Canlı ayarlarla çalıştırıldı: belge bulma, servis teşhisi, Claude Code oturumuna görev iletip sonucunu okuma. Onayı betik verdi; telefondan gerçek onay henüz görülmedi |
 | Oturum açılmadan başlama | Prova: kasasız ve ekransız bir ortamda 2 saniyede açıldı; gerçek yeniden başlatma yapılmadı |
@@ -322,7 +322,8 @@ Anahtarlar, toplantı dizini ve telefon kayıtları yedekte yoktur. Anahtarlar y
 | Silinen bilginin geri gelmemesi, aynı işin iki kaynakta görülmesi, yanlış kapatmayı geri alma | Test |
 | Türkçe, İngilizce ve Almanca görüntü okuma | Paketler 31.12.2026'da kuruldu, örnek görüntüler okundu (Almancada bir harf yanlış); gerçek bir ekte henüz görülmedi |
 
-| Hesaplar ve geçmişe dönük soru (`count_up`) | Prova: gerçek verinin kopyasında altısı da çalıştı. Faturaların çoğu kullanıcının adına değil ya da tutarı okunamıyor; harcama toplamı bu yüzden küçük bir kısmı kapsar |
+| Hesaplar ve geçmişe dönük soru (`count_up`) | Prova: gerçek verinin kopyasında altısı da çalıştı. 01.01.2027 sayımı: fatura sanılan 67 belgenin 35'ini yalnız metindeki bir kelime fatura gösteriyor (görüntü, tablo, saat çizelgesi). Kalan 32'den yerel model okuyunca 24'ü başkasına kesilmiş çıktı, 5'inin alıcısı bilinmiyor, 2'si kopya, 1'i kullanıcının |
+| Soruyu yerel modelin çevirmesi | Prova: gerçek verinin kopyasında, kayıt kimliğiyle ölçüldü (91 soru, ilk 5'te bulma). Çevirisiz / yerel çeviri / hazır çeviri: Türkçe %66 / %67 / %73, İngilizce %42 / %60 / %73, Almanca %23 / %49 / %73. Hazır çeviri canlıda yoktur, yalnız üst sınırdır; sorular modelle yazıldığı için sonuç iyimserdir |
 | Yarıda kalan dış işlem | Test: eski kod aynı maili iki kez gönderiyordu, yeni kod onay bekliyor |
 | Claude Code'a verilen işin kalıcı kaydı | Test; canlıda henüz iş verilmedi |
 | Günlük hayat senaryoları (`sentient bench assistant`) | Uydurma veri: 16/16; model cevabı değil, araçların verdiği bilgi ölçülür |
