@@ -445,7 +445,6 @@
  "Called again and you answered": "Yeniden aradı, sen açtın",
  "Called once": "Bir kez çağrıldı",
  "Called {} times": "{} kez çağrıldı",
- "Calls you make yourself can't be seen from here. When somebody calls again and you answer, their missed calls are settled by themselves.": "Senin başlattığın aramalar buradan görülemiyor. Arayan kişi yeniden arar ve sen açarsan cevapsız araması kendiliğinden kapanır.",
  "Came afterwards:": "Sonradan gelen:",
  "Camera": "Kamera",
  "Camera off": "Kamera kapalı",
@@ -2321,7 +2320,6 @@
  "Nothing found.": "Hiçbir şey bulunamadı.",
  "Nothing from, or involving, these addresses reaches Sentient.": "Bu adreslerden gelen ya da onları içeren hiçbir şey Sentient'e ulaşmaz.",
  "Nothing has changed yet": "Henüz bir şey değişmedi",
- "Nothing has come from the phone yet. Allow KDE Connect to read notifications in the phone's settings.": "Telefondan henüz hiçbir şey gelmedi. Telefonun ayarlarında KDE Connect'e bildirim erişimi ver.",
  "Nothing here": "Burada bir şey yok",
  "Nothing here yet": "Burada henüz bir şey yok",
  "Nothing here.": "Burada bir şey yok.",
@@ -5279,5 +5277,13 @@
  "Read the original": "Aslını okudu",
  "Would read the original": "Aslını okurdu",
  "Document": "Belge",
- "Files in order": "Dosya düzeni"
+ "Files in order": "Dosya düzeni",
+ "Joplin note": "Joplin notu",
+ "Odoo task": "Odoo görevi",
+ "Git commit": "Git kaydı",
+ "Dropped": "Vazgeçildi",
+ "The phone has never passed on a notification, so messages of WhatsApp can't be seen. Allow KDE Connect to read notifications in the phone's settings.": "Telefon henüz hiç bildirim iletmedi, bu yüzden WhatsApp mesajları görülemiyor. Telefonun ayarlarında KDE Connect'e bildirim erişimi ver.",
+ "The phone passes on notifications, but none of the chosen apps had one yet.": "Telefon bildirimleri iletiyor, ancak seçtiğin uygulamalardan henüz bildirim gelmedi.",
+ "Calls you make can't be seen from here. A missed call is settled by itself only when the phone says that you answered a later one.": "Senin başlattığın aramalar buradan görülemiyor. Cevapsız arama, ancak telefon sonraki aramayı açtığını bildirirse kendiliğinden kapanır.",
+ "You: ": "Sen: "
 }

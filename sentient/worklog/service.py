@@ -106,7 +106,7 @@ class WorkLogService(Service):
             "## Where to look things up about the user",
             "Memories hold only part of what is known. Before you say you don't know something about the user, their work, a "
             "project, a person or a decision, look it up:",
-            *(["- find_everywhere: every source at once (mails, phone messages, meetings, files, calendar, duties, sessions, chats), by "
+            *(["- find_everywhere: every source at once (mails, phone messages, meetings, files, notes, tasks, commits, calendar, duties, sessions, chats), by "
                "words or by person; open_source then reads the original"] if config.signals.enabled else []),
             "- work_recent: the last 14 days, all projects or one",
             "- sessions_search: coding sessions of any age, by words",

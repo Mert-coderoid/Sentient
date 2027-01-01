@@ -41,14 +41,14 @@ def _kept_back(projects: Any, item: dict) -> bool:
 
 @tool("find_everywhere", risk=Risk.read, untrusted_output=True)
 async def find_everywhere(ctx: ToolContext, words: str = "", person: str = "", since: str = "", until: str = "", sources: list[str] | None = None) -> dict:
-    """Search all of the user's sources at once: mail with attachments, phone messages, meeting texts, documents, files and journals, calendar,
-    open and closed duties, coding sessions, earlier chats, memories. The first step for any question about a person, a client, a
+    """Search all of the user's sources at once: mail with attachments, phone messages, meeting texts, documents, files and journals, Joplin notes, Odoo
+    tasks, Git commits, calendar, open and closed duties, coding sessions, earlier chats, memories. The first step for any question about a person, a client, a
     project, a promise, a document or "what was ...?".
     `words`: few words that stand in the text, in its language (a German client writes German). `person`: a name; alone it gives
-    the newest with that person. `since`, `until`: YYYY-MM-DD. `sources`: only these of mail, phone, meeting, document, file, calendar,
-    duty, session, chat, memory, event. Open what matters with open_source before you answer; an excerpt is no proof. Nothing
+    the newest with that person. `since`, `until`: YYYY-MM-DD. `sources`: only these of mail, phone, meeting, document, file, note,
+    task, commit, calendar, duty, session, chat, memory, event. Open what matters with open_source before you answer; an excerpt is no proof. Nothing
     found may mean other words: try those, or one source. Name sources in `unavailable` and `off`. In phone messages
-    the user's own replies are missing."""
+    the user's own replies are missing, except in SMS marked `mine`."""
     find = _find(ctx)
     if find is None:
         return NOT_ASKED
@@ -65,7 +65,7 @@ async def find_everywhere(ctx: ToolContext, words: str = "", person: str = "", s
             kept += 1
             continue
         shown.append({k: v for k, v in {
-            "ref": _ref(item["source"], item["open"]) if set(item["open"]) & {"file", "meeting", "session", "mail", "document"} else None,
+            "ref": _ref(item["source"], item["open"]) if set(item["open"]) & {"file", "meeting", "session", "mail", "document", "note", "task", "commit"} else None,
             "source": item["source"], "kind": item["kind"], "at": item["at"][:16], "project": item["project"], "person": item["person"][:120], "document_id": item["open"].get("document"),
             "by_the_user": item["mine"] or None, "title": item["title"][:160], "text": item["text"][:TEXT_CHARS], "only_similar": item["near"] or None}.items() if v})
     return {"results": shown[:SHOWN], "more": max(0, len(shown) - SHOWN), "searched": found["searched"], "unavailable": found["unavailable"], "off": found["off"],

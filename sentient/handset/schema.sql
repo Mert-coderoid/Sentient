@@ -43,3 +43,10 @@ CREATE TABLE IF NOT EXISTS phone_dropped (
     n           INTEGER NOT NULL,
     PRIMARY KEY (day, why)
 );
+-- Every message of the phone's own store that was looked at, kept or not, so that it is looked at once.
+CREATE TABLE IF NOT EXISTS phone_sms (
+    id          TEXT PRIMARY KEY,
+    chat        TEXT NOT NULL,
+    at          TEXT NOT NULL,
+    password    INTEGER NOT NULL          -- 1: about a password. A short answer to it isn't kept, whichever of the two arrives first
+);

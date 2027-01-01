@@ -25,9 +25,26 @@ class Gone:
 
 @dataclass(frozen=True)
 class Call:
-    what: str  # "ringing" or "missed"
+    what: str  # ringing | missed | talking: the line is open, also while the user's own call still rings | ended
     number: str
     name: str
+
+
+@dataclass(frozen=True)
+class Sms:
+    """A short message of the phone's own store: sent ones too, and those that came while nobody listened."""
+
+    thread: int
+    id: int
+    number: str  # or a name, when a company sent it
+    text: str
+    at: float    # seconds
+    mine: bool
+
+
+@dataclass(frozen=True)
+class Other:
+    """A notification of an app that isn't on the list. Only that there was one."""
 
 
 @dataclass(frozen=True)

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import sqlite3
+import subprocess
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -18,6 +20,7 @@ from sentient.ask_tools import find_everywhere, open_source
 from sentient.gateway import mcp_token
 from sentient.gateway.app import create_app
 from sentient.signals import readers
+from sentient.worklog import readers as wl
 from sentient.worklog.readers import Unavailable
 from tests.conftest import FakeProvider
 
@@ -62,7 +65,7 @@ def by(found: dict, source: str) -> list[dict]:
 async def test_every_source_is_asked_and_what_stays_here_is_marked(app):
     found = await app.find.search(WORD)
     assert {i["source"] for i in found["results"]} == {"file", "duty", "phone", "session", "chat"} and found["unavailable"] == {}
-    assert found["off"] == ["meeting", "mail", "document"]  # told, not passed over
+    assert found["off"] == ["meeting", "mail", "document", "note", "task"]  # told, not passed over
     private = {(i["source"], i["project"]): i["private"] for i in found["results"]}
     assert private[("file", "garden")] is False and private[("file", "secret")] is True and private[("phone", "")] is True
 
@@ -82,6 +85,52 @@ async def test_a_person_alone_brings_the_newest_of_every_source(app):
     found = (await app.find.search("", person="Eva"))["results"]
     assert {i["source"] for i in found[:2]} == {"duty", "phone"}
     assert [i["text"] for i in found if i["source"] == "duty"][:2] == ["matter 29", "matter 28"]
+
+
+@pytest.fixture
+def work(app, tmp_path, monkeypatch):
+    """A note with a scanned picture and a finished to-do, two tasks, and a commit in a shared and in a private project."""
+    db = tmp_path / "joplin.sqlite"
+    with sqlite3.connect(db) as con:
+        con.executescript("CREATE TABLE folders(id, title); CREATE TABLE notes(id, title, body, parent_id, user_updated_time, user_created_time, is_todo, todo_due, todo_completed, deleted_time,"
+                          " encryption_applied); CREATE TABLE note_resources(note_id, resource_id, is_associated); CREATE TABLE resources(id, ocr_text, encryption_applied);")
+        con.executemany("INSERT INTO folders VALUES(?,?)", [("1", "Garden"), ("2", "Diary")])
+        con.executemany("INSERT INTO notes VALUES(?,?,?,?,?,0,?,0,?,0,0)", [("n1", "Receipt", "a scan", "1", 1.7e12, 0, 0), ("n2", f"Order {WORD}", "", "1", 1.7e12, 1, 1.7e12), ("n3", f"{WORD} wish", "", "2", 1.7e12, 0, 0)])
+        con.execute("INSERT INTO resources VALUES('r', ?, 0)", (f"{WORD} shovel, password: hunter2secret",))
+        con.execute("INSERT INTO note_resources VALUES('n1', 'r', 1)")
+    tasks = [{"id": i, "project": p, "task": f"{WORD} {i}", "text": "behind the shed", "stage": "", "state": state, "due": "", "starred": False, "created": "2026-12-01T00:00:00+00:00", "changed": "2026-12-02T00:00:00+00:00"}
+             for i, p, state in ((1, "House", "01_in_progress"), (2, "House", "1_done"), (3, "Money", "1_done"))]
+    monkeypatch.setattr(wl, "odoo_tasks", lambda *a, **k: (tasks, 0))
+    for name in ("garden", "secret"):
+        git = ["git", "-C", str(tmp_path / f"work/{name}")]
+        for args in (["init", "-q"], ["config", "user.email", "me@example.org"], ["config", "user.name", "Me"], ["add", "."], ["commit", "-q", "-m", f"Build shelves\n\nholds the {WORD} boxes in {name}"]):
+            subprocess.run([*git, *args], check=True, capture_output=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", f"Count {WORD}"], check=True, capture_output=True)  # no body
+    cfg = app.config.worklog
+    cfg.joplin_db, cfg.joplin_notebooks, cfg.odoo_database, cfg.odoo_projects = str(db), ["garden"], "mine", ["House"]
+    return app
+
+
+async def test_notes_tasks_and_commits_are_found_and_opened(work):
+    found = await work.find.search(WORD, sources=["note", "task", "commit"])
+    assert found["unavailable"] == {} and set(found["searched"]) == {"note", "task", "commit"}
+    assert {(i["title"], i["kind"], i["kept"]) for i in by(found, "note")} == {("Receipt", "", False), (f"Order {WORD}", "done", False), (f"{WORD} wish", "", True)}
+    assert {(i["title"], i["kind"], i["kept"]) for i in by(found, "task")} == {(f"{WORD} 1", "open", False), (f"{WORD} 2", "done", False), (f"{WORD} 3", "done", True)}
+    assert sorted((i["project"], i["title"], i["kept"]) for i in by(found, "commit")) == [
+        ("garden", "Build shelves", False), ("garden", f"Count {WORD}", False), ("secret", "Build shelves", True), ("secret", f"Count {WORD}", True)]
+    texts = {(i["source"], i["title"]): (await work.find.original(i["open"]))["text"] for i in found["results"]}
+    assert "shovel" in texts[("note", "Receipt")] and "hunter2secret" not in texts[("note", "Receipt")] + json.dumps(found)
+    assert "behind the shed" in texts[("task", f"{WORD} 2")] and "1_done" in texts[("task", f"{WORD} 2")]
+    assert "journal.md" in texts[("commit", "Build shelves")]
+    for where in ({"note": "n9"}, {"task": 99}, {"commit": ["garden", "--output=x"]}, {"commit": ["elsewhere", "0123456"]}):
+        assert await work.find.original(where) is None
+
+
+async def test_a_chat_gets_no_note_task_or_commit_that_is_kept_back(work):
+    got = await find_everywhere.fn(work.agent.tool_context(None, "desktop"), words=WORD, sources=["note", "task", "commit"])
+    assert {r["title"] for r in got["results"]} == {"Receipt", f"Order {WORD}", f"{WORD} 1", f"{WORD} 2", "Build shelves", f"Count {WORD}"} and got["kept_back"] == 4
+    opened = await open_source.fn(work.agent.tool_context(None, "desktop"), ref=next(r["ref"] for r in got["results"] if r["title"] == "Build shelves"))
+    assert WORD in opened["text"]
 
 
 async def test_a_source_that_cannot_be_read_is_named_and_the_others_answer(app, monkeypatch):

@@ -2434,9 +2434,10 @@ export interface HandsetMessage {
   text: string
   at: ISODate
   late: boolean // it was showing already when the phone came into reach
+  mine?: boolean // the user wrote it; only short messages tell
 }
 
-export type FoundSource = 'file' | 'memory' | 'duty' | 'event' | 'calendar' | 'chat' | 'meeting' | 'phone' | 'session' | 'mail' | 'document'
+export type FoundSource = 'file' | 'memory' | 'duty' | 'event' | 'calendar' | 'chat' | 'meeting' | 'phone' | 'session' | 'mail' | 'document' | 'note' | 'task' | 'commit'
 
 /** One result of the search over everything, or one thing that is new. `open`: how to get to the original. */
 export interface FoundItem {
@@ -2550,6 +2551,8 @@ export interface Handset {
   here: boolean
   problem: string | null
   heard_at: ISODate | null
+  notified_at: ISODate | null // any notification, also of an app that isn't read
+  sms: boolean // short messages come from the phone's own store
   keep_days: number
   chats: HandsetChat[]
   calls: HandsetCall[]

@@ -233,7 +233,7 @@ async def test_a_source_that_is_silent_or_unreadable_closes_nothing(app):
     assert (await rows(app))[0]["closed_as"] == "done"
     assert (await app.store.fetchone("SELECT status FROM proactive_suggestions"))["status"] == "replaced"
     await look(app, signals=[signal("a")])
-    assert (await rows(app))[0]["closed_at"]  # the same version doesn't come back
+    assert (await rows(app))[0]["closed_at"] is None and len(await told(app)) == 1  # its source lists it again: open, but nothing new to say
     await look(app, signals=[signal("a", mark="2", project="shop")])
     assert [(r["closed_at"], r["project"]) for r in await rows(app)] == [(None, "shop")]
 
@@ -629,31 +629,68 @@ def test_journals_are_counted_and_read_once(tmp_path):
 def test_a_note_changed_weeks_ago_still_tells_its_day(tmp_path):
     db, today = tmp_path / "joplin.sqlite", date.today()
     con = sqlite3.connect(db)
-    con.executescript("CREATE TABLE folders(id, title); CREATE TABLE notes(title, body, parent_id, user_updated_time, deleted_time, encryption_applied);")
+    con.executescript("CREATE TABLE folders(id, title); CREATE TABLE notes(id, title, body, parent_id, user_updated_time, user_created_time, is_todo, todo_due, todo_completed,"
+                      " deleted_time, encryption_applied); CREATE TABLE note_resources(note_id, resource_id, is_associated); CREATE TABLE resources(id, ocr_text, encryption_applied);")
     con.executemany("INSERT INTO folders VALUES(?,?)", [("1", "Garden"), ("2", "Diary")])
-    old = (time.time() - 20 * 86400) * 1000
-    con.executemany("INSERT INTO notes VALUES(?,?,?,?,0,0)", [
-        ("Plan", f"Deadline {today + timedelta(days=3)} for the order of seeds\n\nOnly some thoughts about the colours", "1", old), ("Mine", "x", "2", old)])
+    old, soon, far = (time.time() - 20 * 86400) * 1000, (time.time() + 2 * 86400) * 1000, (time.time() - 300 * 86400) * 1000
+    line = f"Deadline {today + timedelta(days=3)} for the order of seeds\n\nOnly some thoughts about the colours"
+    con.executemany("INSERT INTO notes VALUES(?,?,?,?,?,?,?,?,?,0,0)", [
+        ("a", "Plan", line, "1", old, old, 0, 0, 0), ("b", "Mine", "x", "2", old, old, 0, 0, 0), ("c", "Water the beds", "", "1", far, far, 1, soon, 0),
+        ("d", "Mow", line, "1", old, old, 1, soon, old), ("e", "Secret wish", "", "2", old, old, 1, 0, 0)])
     con.commit()
     (tmp_path / "work/garden").mkdir(parents=True)
-    found = readers.joplin(Projects([str(tmp_path / "work")], ["garden"], []), str(db), ["garden"], today, 7)
-    assert [(n.project, [line.text[:8] for line in n.lines]) for n in found.notes] == [("garden", ["Deadline"])]
+    found = readers.joplin(Projects([str(tmp_path / "work")], ["garden"], []), str(db), ["garden"], lambda kind, **f: f"{kind} {f['line']}", NOW, today, 7, {"joplin:d", "joplin:gone"})
+    assert [(n.project, [line.text[:8] for line in n.lines]) for n in found.notes] == [("garden", ["Deadline"])]  # what a finished to-do says is over
     assert found.coverage["joplin"].done == 1 and dict(found.coverage["joplin"].filtered) == {"other_notebook": 1}
+    assert [(s.key, s.kind, s.text, s.private, s.due_at) for s in found.signals] == [  # open for as long as it is, however long nobody touched it
+        ("joplin:e", "open_task", "open_task Secret wish", True, None), ("joplin:c", "due_task", "due_task Water the beds", False, (today + timedelta(days=2)).isoformat())]
+    assert {k: how for k, (how, _) in found.over.items()} == {"joplin:d": "done", "joplin:gone": "gone"}
+
+
+def task(number: int, name: str, **more) -> dict:
+    return {"id": number, "project": "House", "task": name, "text": "", "stage": "", "state": "01_in_progress", "due": "", "starred": False,
+            "created": "2026-06-01T10:00:00+00:00", "changed": "2026-06-01T10:00:00+00:00"} | more
+
+
+def odoo(monkeypatch, tasks: list[dict], known: set[str] = frozenset()) -> Found:
+    monkeypatch.setattr(readers.work, "odoo_tasks", lambda *_a, **_k: (tasks, 0))
+    return readers.odoo_tasks(Projects([], [], []), "db", ["house"], lambda kind, **f: f"{kind} {f}", NOW, NOW.date(), 7, known)
 
 
 def test_open_tasks_count_without_a_day(monkeypatch):
-    def task(name: str, **more) -> dict:
-        return {"project": "House", "task": name, "text": "", "stage": "", "state": "01_in_progress", "due": "", "starred": False,
-                "created": "2026-06-01T10:00:00+00:00", "changed": "2026-06-01T10:00:00+00:00"} | more
-    tasks = [task("Paint"), task("Roof", starred=True, changed=NOW.isoformat()), task("Tax", due="2026-09-16"), task("Bank", project="Money"), task("Sold", state="1_done")]
-    monkeypatch.setattr(readers.work, "odoo_tasks", lambda *_a, **_k: (tasks, 0))
-    known = {f"task-due:{readers._hash('House', n)}" for n in ("Paint", "Sold", "Erased")}
-    found = readers.odoo_tasks(Projects([], [], []), "db", ["house"], lambda kind, **f: f"{kind} {f}", NOW, NOW.date(), 7, known)
+    tasks = [task(1, "Paint"), task(2, "Roof", starred=True, changed=NOW.isoformat()), task(3, "Tax", due="2026-09-16"), task(4, "Bank", project="Money"), task(5, "Sold", state="1_done")]
+    found = odoo(monkeypatch, tasks, {"odoo:db:1", "odoo:db:5", "odoo:db:6"})
     by = {s.fields["subject"]: s for s in found.signals}
     assert {n: s.kind for n, s in by.items()} == {"Paint": "open_task", "Roof": "open_task", "Tax": "due_task", "Bank": "open_task"}
     assert by["Tax"].value > by["Roof"].value > by["Paint"].value and by["Roof"].value < 0.85  # never told at once without a day
     assert by["Bank"].private and not by["Paint"].private and by["Paint"].since == "2026-06-01T10:00:00+00:00" and by["Paint"].due_at is None
-    assert sorted(how for how, _ in found.over.values()) == ["done", "gone"] and found.coverage["odoo"].done == 4
+    assert {k: how for k, (how, _) in found.over.items()} == {"odoo:db:5": "done", "odoo:db:6": "gone"} and found.coverage["odoo"].done == 4
+
+
+def test_a_task_is_known_by_its_record_not_by_its_name(monkeypatch):
+    twins = odoo(monkeypatch, [task(1, "Call back"), task(2, "Call back"), task(3, "Call back", state="1_done")])
+    assert [s.key for s in twins.signals] == ["odoo:db:1", "odoo:db:2"] and list(twins.over) == ["odoo:db:3"]
+    renamed = odoo(monkeypatch, [task(1, "Call the roofer back", project="Garden")], {"odoo:db:1"})
+    assert [s.key for s in renamed.signals] == ["odoo:db:1"] and not renamed.over
+
+
+async def test_tasks_kept_under_their_name_keep_all_that_hangs_on_them(app, local, monkeypatch):
+    def by_name(name: str) -> str:
+        return f"task-due:{readers._hash('House', name)}"
+    await look(app, signals=[signal(by_name(n), kind="open_task", text=n, value=0.5, since=day) for n, day in (("Roof", "2026-06-02T10:00:00+00:00"), ("Gone", "2026-06-01T10:00:00+00:00"))])
+    roof, store = by_name("Roof"), app.store
+    await store.execute("INSERT INTO signal_evidence(key, ref, source, at, stage, line, private, related) VALUES(?, 'commit:1', 'git', 'x', 'built', 'x', 0, 1)", (roof,))
+    await store.execute("INSERT INTO signal_closings(key, at, how, by, proof, right) VALUES(?, 'x', 'done', 'link', 'x', 0)", (roof,))
+    await store.execute("INSERT INTO links(a, b, relation, origin, at) VALUES('document:1', ?, 'asks_for', 'user', 'x')", (f"duty:{roof}",))
+    found = odoo(monkeypatch, [task(1, "Roof"), task(2, "Roof", created="2026-06-02T10:00:00+00:00")], {roof, by_name("Gone")})
+    await look(app, NOW + timedelta(minutes=1), signals=found.signals, over=found.over, renamed=found.renamed)
+    now = {r["key"]: r["closed_as"] for r in await rows(app)}
+    assert now == {"odoo:db:2": None, "odoo:db:1": None, by_name("Gone"): "gone"}  # of two with one name, the one that began when the kept one did
+    for table in ("signal_evidence", "signal_closings"):
+        assert [r["key"] for r in await store.fetchall(f"SELECT key FROM {table} WHERE key LIKE 'odoo:%'")] == ["odoo:db:2"]
+    assert (await store.fetchone("SELECT b FROM links"))["b"] == "duty:odoo:db:2"
+    await look(app, NOW + timedelta(minutes=2), signals=found.signals, over=found.over, renamed=found.renamed)  # and once is enough
+    assert len(await rows(app)) == 3
 
 
 async def test_an_open_task_is_shown_with_its_age_and_only_odoo_ends_it(app, local):
@@ -665,6 +702,12 @@ async def test_an_open_task_is_shown_with_its_age_and_only_odoo_ends_it(app, loc
     assert task["closed_at"] is None and task["since"].startswith("2026-06-01")
     assert (await app.store.fetchone("SELECT stage FROM signal_evidence"))["stage"] == "live"
     await look(app, NOW + timedelta(minutes=2), over={"task-due:1": ("done", "Odoo: done")})
+    assert (await rows(app))[0]["closed_as"] == "done"
+    again = signal("task-due:1", kind="open_task", text="Send the garden plan", value=0.5, since="2026-06-01T10:00:00+00:00")
+    await look(app, NOW + timedelta(minutes=3), signals=[again])  # put back to open there
+    assert (await rows(app))[0]["closed_at"] is None
+    await app.signals.close_duty("task-due:1", "done", asked=True)
+    await look(app, NOW + timedelta(minutes=4), signals=[again])  # the user's own word stands
     assert (await rows(app))[0]["closed_as"] == "done"
 
 

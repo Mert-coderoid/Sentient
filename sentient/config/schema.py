@@ -1657,11 +1657,16 @@ class HandsetConfig(BaseModel):
         default_factory=list, description="Packages of the phone app, for missed calls that came while the phone was out of reach, "
         "for example com.google.android.dialer.",
     )
+    sms_app: str = Field(
+        "", description="Package of the SMS app, for example com.google.android.apps.messaging. When set, short messages are also read from the "
+        "phone's own store, for as many days as they are kept: your own ones too, and those that came while the phone was out of reach. "
+        "Their senders get the names of your contacts. Chats of RCS and of messengers aren't in that store. Takes effect when Sentient starts.",
+    )
     keep_days: int = Field(90, ge=1, le=3650, description="Forget messages and calls after so many days.")
     duties: bool = Field(
         False, description="Let the local model of signals look for open requests and promises in chats with one person (never in "
         "groups). What it finds stays private like mail: no model outside this computer sees it. It shares the day's number of local "
-        "questions. Your own answers can't be seen here, so nothing is taken for certain.",
+        "questions. Your own answers in messengers can't be seen here, so nothing is taken for certain.",
     )
 
 

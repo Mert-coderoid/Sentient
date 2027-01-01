@@ -18,7 +18,7 @@ from typing import Any
 from sentient.folders.service import content_words, excerpt
 from sentient.outgoing.secret_text import mask
 from sentient.signals import talks
-from sentient.signals.readers import Mailbox
+from sentient.signals.readers import Everything, Mailbox
 from sentient.tools.builtin.time_tool import resolve_tz
 from sentient.worklog import readers
 from sentient.worklog.readers import Unavailable
@@ -63,7 +63,7 @@ class Find:
         self.sources: dict[str, Callable[[Ask], Awaitable[list[Item]]]] = {
             "file": self._files, "memory": self._memories, "duty": self._duties, "event": self._events, "calendar": self._calendar,
             "chat": self._chats, "meeting": self._meetings, "phone": self._phone, "session": self._sessions, "mail": self._mails,
-            "document": self._documents,
+            "document": self._documents, "note": self._notes, "task": self._tasks, "commit": self._commits,
         }
 
     # ------------------------------------------------------------------ searching
@@ -105,6 +105,7 @@ class Find:
     def _on(self, source: str) -> bool:
         cfg = self.app.config
         return {"meeting": cfg.meeting_texts.enabled, "document": cfg.documents.enabled, "phone": cfg.handset.enabled, "session": cfg.worklog.enabled,
+                "note": cfg.worklog.enabled and bool(cfg.worklog.joplin_db), "task": cfg.worklog.enabled and bool(cfg.worklog.odoo_database), "commit": cfg.worklog.enabled,
                 "mail": cfg.signals.enabled and bool(cfg.signals.mail_account or cfg.signals.more_mail_accounts)}.get(source, True)
 
     def _fits(self, item: Item, ask: Ask) -> bool:
@@ -234,8 +235,8 @@ class Find:
 
     async def _phone(self, ask: Ask) -> list[Item]:
         store = self.app.handset.store
-        rows = await store.fetchall("SELECT m.who, m.text, m.at, c.name, c.app FROM phone_messages m JOIN phone_chats c ON c.id = m.chat ORDER BY m.id DESC LIMIT 5000")
-        return self._by_words(((f"{r['who']} {r['name']} {r['text']}", Item("phone", r["app"], "", self._cut(r["text"], ask), r["at"], person=r["who"] or r["name"], private=True,
+        rows = await store.fetchall("SELECT m.who, m.text, m.at, m.mine, c.name, c.app FROM phone_messages m JOIN phone_chats c ON c.id = m.chat ORDER BY m.at DESC LIMIT 5000")
+        return self._by_words(((f"{r['who']} {r['name']} {r['text']}", Item("phone", r["app"], "", self._cut(r["text"], ask), r["at"], person=r["who"] or r["name"], private=True, mine=bool(r["mine"]),
                                                                          open={"path": "/handset"})) for r in rows), ask)
 
     async def _sessions(self, ask: Ask) -> list[Item]:
@@ -246,6 +247,39 @@ class Find:
         projects = self.app.worklog.projects()
         return [Item("session", h["who"], "", h["text"], h.get("at") or h["day"], h["project"], private=not projects.is_shared(h["project"]),
                      open={"session": h["session"], "place": h["source"]}) for h in found["found"]]
+
+    async def _notes(self, ask: Ask) -> list[Item]:
+        cfg, projects = self.app.config.worklog, self.app.worklog.projects()
+        allowed = {n.lower() for n in cfg.joplin_notebooks}
+        rows = []
+        for n in await asyncio.to_thread(readers.joplin_notes, cfg.joplin_db, datetime.fromtimestamp(0, UTC)):
+            text = f"{n.body}\n{n.pictures}".strip()
+            kept = n.notebook.lower() not in allowed or projects.mentions_private(n.title, text)
+            rows.append((f"{n.title} {n.notebook} {text}", Item("note", ("done" if n.done else "open") if n.todo else "", n.title, self._cut(text, ask), datetime.fromtimestamp(n.changed, UTC).isoformat(timespec="seconds"),
+                                                                projects.named(n.notebook), private=kept, kept=kept, open={"note": n.id})))
+        return self._by_words(rows, ask)
+
+    async def _own_tasks(self) -> list[dict]:
+        cfg = self.app.config.worklog
+        return (await asyncio.to_thread(readers.odoo_tasks, Everything([], [], []), cfg.odoo_database, None, datetime.fromtimestamp(0, UTC), 0, 5000, True, 4000))[0]
+
+    async def _tasks(self, ask: Ask) -> list[Item]:
+        projects, allowed = self.app.worklog.projects(), {p.lower() for p in self.app.config.worklog.odoo_projects}
+        rows = []
+        for t in await self._own_tasks():
+            kept = t["project"].lower() not in allowed or projects.mentions_private(t["task"], t["text"])
+            state = ("dropped" if "cancel" in t["state"] else "done") if t["state"].startswith("1_") else "open"
+            rows.append((f"{t['task']} {t['project']} {t['text']}", Item("task", state, t["task"], self._cut(t["text"], ask), t["changed"], t["project"], private=kept, kept=kept, open={"task": t["id"]})))
+        return self._by_words(rows, ask)
+
+    async def _commits(self, ask: Ask) -> list[Item]:
+        projects, work = self.app.worklog.projects(), self.app.config.worklog
+        everything = Everything(work.roots, ["*"], [], work.same_project)
+        since = datetime.fromisoformat(ask.since).replace(tzinfo=UTC) - timedelta(days=1) if ask.since else None
+        found = await asyncio.to_thread(readers.commits_about, everything, ask.words, since, 200)
+        return self._by_words(((f"{c['text']} {c['project']}", Item("commit", "", c["subject"], self._cut(c["text"], ask), c["at"], c["project"], mine=True,
+                                                                    private=(kept := not projects.is_shared(c["project"]) or projects.mentions_private(c["text"])), kept=kept,
+                                                                    open={"commit": [c["project"], c["commit"]]})) for c in found), ask)
 
     async def _mails(self, ask: Ask) -> list[Item]:
         boxes, out, failed = self.app.signals.mailboxes(), [], []
@@ -281,8 +315,17 @@ class Find:
         if doc := where.get("document"):
             one = await self.app.documents.one(str(doc))
             return None if one is None else {"title": one["name"], "text": await self.app.documents.text(str(doc))}
+        cfg = self.app.config.worklog
+        if (note := where.get("note")) and self._on("note"):
+            n = next((n for n in await asyncio.to_thread(readers.joplin_notes, cfg.joplin_db, datetime.fromtimestamp(0, UTC)) if n.id == note), None)
+            return None if n is None else {"title": n.title, "text": mask(f"{n.body}\n\n{n.pictures}".strip())[:OPENED_CHARS]}
+        if (task := where.get("task")) and self._on("task"):
+            t = next((t for t in await self._own_tasks() if t["id"] == task), None)
+            return None if t is None else {"title": t["task"], "text": mask("\n".join(f"{k}: {t[k]}" for k in ("project", "stage", "state", "due", "created", "changed", "text") if t[k]))}
+        if (commit := where.get("commit")) and len(commit) == 2 and self._on("commit"):
+            text = await asyncio.to_thread(readers.commit, Everything(cfg.roots, ["*"], [], cfg.same_project), str(commit[0]), str(commit[1]))
+            return None if text is None else {"title": f"{commit[0]} {commit[1]}", "text": mask(text)[:OPENED_CHARS]}
         if session := where.get("session"):
-            cfg = self.app.config.worklog
             folder = {"claude_code": cfg.claude_code_dir, "codex": cfg.codex_dir, **self.app.worklog.exported()}.get(str(where.get("place")))
             text = await asyncio.to_thread(talks.whole, str(where["place"]), folder, str(session), OPENED_CHARS) if folder else None
             return None if text is None else {"title": str(session), "text": text}
@@ -323,7 +366,7 @@ class Find:
             items.append(Item("file", "", r["title"] or path.stem, "", self._changed(r["mtime_ns"]), project, private=bool(project) and not projects.is_shared(project), open={"file": str(path)}))
         if self._on("phone") and self.app.handset.store is not None:
             for r in listed("phone", await self.app.handset.store.fetchall(
-                    "SELECT c.name, c.app, COUNT(*) AS n, MAX(m.at) AS at FROM phone_messages m JOIN phone_chats c ON c.id = m.chat WHERE m.at > ? GROUP BY c.id ORDER BY at DESC LIMIT ?", (since, NEWS_EACH + 1))):
+                    "SELECT c.name, c.app, COUNT(*) AS n, MAX(m.at) AS at FROM phone_messages m JOIN phone_chats c ON c.id = m.chat WHERE m.at > ? AND m.mine = 0 GROUP BY c.id ORDER BY at DESC LIMIT ?", (since, NEWS_EACH + 1))):
                 items.append(Item("phone", r["app"], "", str(r["n"]), r["at"], person=r["name"], private=True, open={"path": "/handset"}))
         return {"since": since, "until": now.isoformat(timespec="seconds"), "more": more, "first": not await store.get_meta(LOOKED), "items": [asdict(i) for i in sorted(items, key=lambda i: i.at, reverse=True)]}
 

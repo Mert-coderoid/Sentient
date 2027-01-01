@@ -46,10 +46,12 @@ export function HandsetPage() {
               )}
               {phone.problem && <span className="text-warning">{phone.problem}</span>}
             </div>
-            {!phone.heard_at && (
+            {!phone.notified_at ? (
               <Card className="px-4 py-3 text-sm text-fg">
-                Nothing has come from the phone yet. Allow KDE Connect to read notifications in the phone's settings.
+                The phone has never passed on a notification, so messages of WhatsApp can't be seen. Allow KDE Connect to read notifications in the phone's settings.
               </Card>
+            ) : (
+              !phone.heard_at && <Card className="px-4 py-3 text-sm text-fg">The phone passes on notifications, but none of the chosen apps had one yet.</Card>
             )}
 
             <Part title="Missed calls" count={open.length}>
@@ -62,7 +64,7 @@ export function HandsetPage() {
                 </Fold>
               )}
               <p className="text-xs text-fg-subtle">
-                Calls you make yourself can't be seen from here. When somebody calls again and you answer, their missed calls are settled by themselves.
+                Calls you make can't be seen from here. A missed call is settled by itself only when the phone says that you answered a later one.
               </p>
             </Part>
 
@@ -193,6 +195,7 @@ function ChatCard({ chat }: { chat: HandsetChat }) {
         </span>
         {!open && (
           <span translate="no" className="mt-1 line-clamp-2 whitespace-pre-wrap break-words text-sm text-fg-muted">
+            {chat.last.mine && <span translate="yes">You: </span>}
             {chat.last.text}
           </span>
         )}
@@ -207,7 +210,8 @@ function ChatCard({ chat }: { chat: HandsetChat }) {
             {all.data?.messages.map((m) => (
               <li key={m.id} className="rounded-lg bg-hover px-3 py-2">
                 <span className="flex flex-wrap gap-x-2 text-xs text-fg-muted">
-                  <span translate="no">{[chat.group || m.who !== chat.name ? m.who : '', formatDateTime(m.at)].filter(Boolean).join(' · ')}</span>
+                  <span translate="no">{[!m.mine && (chat.group || m.who !== chat.name) ? m.who : '', formatDateTime(m.at)].filter(Boolean).join(' · ')}</span>
+                  {m.mine && <span>You</span>}
                   {m.late && <span>came after a break</span>}
                 </span>
                 <span translate="no" className="selectable whitespace-pre-wrap break-words text-sm text-fg">

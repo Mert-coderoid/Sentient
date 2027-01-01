@@ -4,6 +4,7 @@
 import asyncio
 import shutil
 import subprocess
+import time
 
 import pytest
 
@@ -19,13 +20,17 @@ from sentient.handset.bus import (
     NOTES,
     ROOT,
     SHARE,
+    SMS,
+    TEXTS,
     Call,
     Gone,
     NoPhone,
+    Other,
     Phone,
     Reach,
     Shared,
     Showing,
+    Sms,
     package,
 )
 
@@ -52,6 +57,7 @@ def bus():
 class MadeUp:
     def __init__(self, conn, notes: dict[str, dict]):
         self.conn, self.notes, self.asked = conn, notes, []
+        self.texts: dict[int, list[tuple]] = {}  # the phone's store; KDE Connect itself holds only what it was told
 
     async def serve(self):
         while True:
@@ -61,6 +67,19 @@ class MadeUp:
                 continue
             if f["member"] == "activeNotifications":
                 await self.conn.send(new_method_return(m, "as", (list(self.notes),)))
+            elif f["member"] == "activeConversations":
+                await self.conn.send(new_method_return(m, "av", ([],)))
+            elif f["member"] == "requestAllConversationThreads":
+                await self.conn.send(new_method_return(m))
+                for all_of_it in self.texts.values():
+                    await self.tell("", TEXTS, "conversationCreated", "v", (("(isa(s)xiixixa(xsss))", all_of_it[-1]),))
+            elif f["member"] == "requestConversation" and f["interface"] == SMS:
+                await self.conn.send(new_method_return(m))
+                await self.tell("", TEXTS, "conversationLoaded", "xt", (m.body[0], len(self.texts[m.body[0]])))
+            elif f["member"] == "requestConversation":
+                await self.conn.send(new_method_return(m))
+                for one in self.texts[m.body[0]]:
+                    await self.tell("", TEXTS, "conversationUpdated", "v", (("(isa(s)xiixixa(xsss))", one),))
             elif f["member"] == "devices":
                 await self.conn.send(new_method_return(m, "as", (["abc"],)))
             elif f["member"] == "Get" and m.body[0] == DEVICE:
@@ -85,15 +104,16 @@ class MadeUp:
         await self.tell(f"/notifications/{number}", NOTE, "ready")
 
 
-async def heard(address: str, showing: dict, act) -> tuple[list, MadeUp, BaseException | None]:
+async def heard(address: str, showing: dict, act, texts: dict | None = None) -> tuple[list, MadeUp, BaseException | None]:
     conn = await open_dbus_connection(address)
     async with DBusRouter(conn) as r:  # to ask for the name; its own loop is stopped after
         await Proxy(message_bus, r).RequestName(BUS)
     fake, got = MadeUp(conn, showing), []
+    fake.texts = texts or {}
     serving = asyncio.create_task(fake.serve())
     async with open_dbus_router(address) as router:
         async def listen():
-            async for one in Phone(router, await Phone.only_one(router), ["chat.app"]).listen():
+            async for one in Phone(router, await Phone.only_one(router), ["chat.app"], 90 if texts else 0).listen():
                 got.append(one)
 
         task = asyncio.create_task(listen())
@@ -118,7 +138,7 @@ async def test_only_apps_on_the_list_are_asked_for_their_words(bus):
         await phone.post("3", note("chat.app", "Tom", "Can you call me?", 2))
 
     got, phone, _ = await heard(bus, {"1": note("chat.app", "Eva", "The offer is ready")}, act)
-    assert got == [Reach(True), Showing(key("chat.app"), "chat.app", "Eva", "The offer is ready", "chat.app", True, False),
+    assert got == [Reach(True), Showing(key("chat.app"), "chat.app", "Eva", "The offer is ready", "chat.app", True, False), Other(),
                    Showing(key("chat.app", 2), "chat.app", "Tom", "Can you call me?", "chat.app", True, False)]
     assert [name for k, name in phone.asked if k == key("bank.app")] == ["internalId"]
 
@@ -153,3 +173,40 @@ async def test_a_file_sent_from_the_phone_is_heard(bus):
 
     got, *_ = await heard(bus, {}, act)
     assert got[-1] == Shared("file:///home/mia/Downloads/scan%201.pdf")
+
+
+def text(n: int, words: str, days: float, kind: int = 1, thread: int = 7, to: tuple = ("+4900000",)) -> tuple:
+    return (1, words, [(a,) for a in to], int((time.time() - days * 86400) * 1000), kind, 1, thread, n, -1, [])
+
+
+async def test_whole_conversations_come_from_the_phones_store_also_after_a_break(bus):
+    store = {7: [text(1, "Long ago", 200), text(2, "Can you come?", 2), text(3, "Yes", 1, kind=2)],
+             8: [text(4, "To you all", 1, thread=8, to=("+491", "+492"))], 9: [text(5, "Old", 300, thread=9)]}
+
+    async def act(phone):
+        await phone.tell("", DEVICE, "reachableChanged", "b", (False,))
+        store[7].append(text(6, "Fine", 0))
+        await phone.tell("", DEVICE, "reachableChanged", "b", (True,))
+
+    got, *_ = await heard(bus, {}, act, store)
+    told = [g for g in got if isinstance(g, Sms)]
+    before = [g.text for g in got[:next(i for i, g in enumerate(got) if g == Reach(False))] if isinstance(g, Sms)]
+    assert {"Can you come?", "Yes"} == set(before) and {g.text for g in told} == {"Can you come?", "Yes", "Fine"}
+    assert {(g.text, g.mine, g.number, g.thread) for g in told if g.id == 3} == {("Yes", True, "+4900000", 7)}
+
+
+async def test_the_store_isnt_touched_unless_it_was_asked_for(bus):
+    async def act(phone):
+        await phone.tell("", TEXTS, "conversationCreated", "v", (("(isa(s)xiixixa(xsss))", text(1, "Hello", 0)),))
+
+    got, *_ = await heard(bus, {}, act)
+    assert got == [Reach(True)]
+
+
+async def test_a_call_that_is_answered_and_its_end_are_heard(bus):
+    async def act(phone):
+        for what in ("callReceived", "talking", "callEnded", "something new"):
+            await phone.tell("/telephony", CALLS, "callReceived", "sss", (what, "+4900000", "Eva"))
+
+    got, *_ = await heard(bus, {}, act)
+    assert [g.what for g in got if isinstance(g, Call)] == ["ringing", "talking", "ended"]

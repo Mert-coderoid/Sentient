@@ -18,9 +18,10 @@ const FIRST = 15
 const NEWS = 6
 const SOURCES: Record<FoundSource, string> = {
   file: 'Journals and notes', memory: 'Memory', duty: 'Open matters', event: 'What happened', calendar: 'Calendar', chat: 'Chat', meeting: 'Meeting',
-  phone: 'Phone', session: 'Coding session', mail: 'Mail', document: 'Document'
+  phone: 'Phone', session: 'Coding session', mail: 'Mail', document: 'Document',
+  note: 'Joplin note', task: 'Odoo task', commit: 'Git commit'
 }
-const KINDS: Record<string, string> = { open: 'Still open', closed: 'Closed' }
+const KINDS: Record<string, string> = { open: 'Still open', closed: 'Closed', done: 'Done', dropped: 'Dropped' }
 
 export function FindPage() {
   const [text, setText] = useState('')

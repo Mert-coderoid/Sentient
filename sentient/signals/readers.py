@@ -136,6 +136,7 @@ class Found:
     coverage: dict[str, Cover] = field(default_factory=dict)
     talks: list[talks.Talk] = field(default_factory=list)
     meetings: list[calendar.Meeting] | None = None  # None: not read
+    renamed: list[tuple[str, str, str]] = field(default_factory=list)  # (key it had in an earlier version, key, since when)
 
     def add(self, other: Found) -> None:
         self.signals += other.signals
@@ -146,6 +147,7 @@ class Found:
         self.talks += other.talks
         self.meetings = self.meetings if other.meetings is None else other.meetings
         self.coverage |= other.coverage
+        self.renamed += other.renamed
 
 
 class Everything(Projects):
@@ -609,55 +611,72 @@ def _cover_lines(cover: Cover, note: Note) -> None:
         cover.keys |= {f"line:{line.key(note.project)}" for line in note.lines}
 
 
-def joplin(projects: Projects, db: str, notebooks: list[str], today: date, within: int, days: int = NEW_DAYS) -> Found:
+def joplin(projects: Projects, db: str, notebooks: list[str], say: Any, now: datetime, today: date, within: int, known: set[str], days: int = NEW_DAYS) -> Found:
     """New lines of the notes the user changed lately, in the notebooks a model may read, and older ones with a day that
-    comes close."""
+    comes close. To-dos are tasks: Joplin itself says whether they are done. ``known``: those open at the last look."""
     found, notes, lines_seen = Found(), Cover("note", days=OLD_DAYS), Cover("line", days=days)
     found.coverage = {"joplin": notes, "joplin_lines": lines_seen}
-    since = datetime.combine(today - timedelta(days=OLD_DAYS), datetime.min.time(), UTC)
-    for title, body, notebook, at in work.joplin_notes(db, since):
-        if notebook.lower() not in {n.lower() for n in notebooks}:
-            notes.filtered["other_notebook"] += 1
+    allowed = {n.lower() for n in notebooks}
+    for n in work.joplin_notes(db, datetime.combine(today - timedelta(days=OLD_DAYS), datetime.min.time(), UTC), open_todos=True):
+        project, private = projects.named(n.notebook), n.notebook.lower() not in allowed or projects.mentions_private(n.title, n.body)
+        if n.todo:
+            if n.done:
+                found.over[f"joplin:{n.id}"] = ("done", f"Joplin, {work.local_day(n.done)}")
+                continue
+            found.signals.append(_task(f"joplin:{n.id}", "joplin", project, private, clean(n.title, 160), work.local_day(n.due) if n.due else "", False,
+                                       _iso(n.created), _iso(n.changed), say, now, today, within))
+        if n.changed < (now - timedelta(days=OLD_DAYS)).timestamp():
             continue
-        notes.done += 1
-        lines = note_lines(body, today, within, datetime.fromtimestamp(at / 1000, UTC).date(), days)
-        if lines:
-            found.notes.append(Note("joplin", projects.named(notebook), projects.mentions_private(title, body), clean(title, 160), lines, days))
+        if n.notebook.lower() not in allowed:
+            notes.filtered["other_notebook"] += not n.todo
+            continue
+        notes.done += not n.todo
+        if lines := note_lines(n.body, today, within, datetime.fromtimestamp(n.changed, UTC).date(), days):
+            found.notes.append(Note("joplin", project, private, clean(n.title, 160), lines, days))
             _cover_lines(lines_seen, found.notes[-1])
+    found.over |= dict.fromkeys(known - {s.key for s in found.signals} - set(found.over), ("gone", "Joplin"))
     return found
 
 
-def _pressing(task: dict, today: date, now: datetime) -> float:
+def _iso(stamp: float) -> str:
+    return datetime.fromtimestamp(stamp, UTC).isoformat(timespec="seconds")
+
+
+def _pressing(due: str, starred: bool, changed: str, today: date, now: datetime) -> float:
     """How much an open task without a close day matters: a day further off, a star and recent work on it each count.
     None of them alone is a reason to speak up."""
-    lately = (now - datetime.fromisoformat(task["changed"])).days <= FRESH_DAYS
-    return 0.5 + 0.05 * bool(task["due"] and task["due"] >= today.isoformat()) + 0.15 * task["starred"] + 0.1 * lately
+    lately = (now - datetime.fromisoformat(changed)).days <= FRESH_DAYS
+    return 0.5 + 0.05 * bool(due and due >= today.isoformat()) + 0.15 * starred + 0.1 * lately
+
+
+def _task(key: str, source: str, project: str, private: bool, line: str, due: str, starred: bool, created: str, changed: str, say: Any, now: datetime, today: date, within: int) -> Signal:
+    """An open task of a list the user keeps. Its day is one of the things that make it pressing."""
+    day = date.fromisoformat(due) if due else None
+    if day and day <= today + timedelta(days=within):
+        kind, text = "due_task", say("due_task", project=project, day=day, line=line)
+        # long overdue is a stale entry more often than a forgotten duty
+        value = nearness(max(day, today), today) if day >= today - timedelta(days=14) else 0.5
+    else:
+        kind, text, value = "open_task", say("open_task", project=project, since=created[:10], line=line), _pressing(due, starred, changed, today, now)
+    return Signal(kind, key, source, project, text, private, value, mark=f"{due}{'*' * starred}", due_at=due or None, fields={"subject": clean(line, 200)}, since=created)
 
 
 def odoo_tasks(projects: Projects, database: str, allowed: list[str], say: Any, now: datetime, today: date, within: int, known: set[str]) -> Found:
-    """Every open task of the user's own Odoo. Its day is one of the things that make it pressing. ``known``: the open
-    ones of the last look."""
+    """Every open task of the user's own Odoo, known by its record: a name can change, and two tasks can share one.
+    ``known``: the open ones of the last look."""
     found, cover = Found(), Cover("task")
     found.coverage["odoo"] = cover
     tasks, _ = work.odoo_tasks(Everything([], [], []), database, None, now - timedelta(days=FRESH_DAYS), within, 5000, every_open=True)
     for t in tasks:
-        key = f"task-due:{_hash(t['project'], t['task'])}"
+        key = f"odoo:{database}:{t['id']}"
+        found.renamed.append((f"task-due:{_hash(t['project'], t['task'])}", key, t["created"]))
         if t["state"].startswith("1_"):
             found.over[key] = ("dropped" if "cancel" in t["state"] else "done", f"Odoo: {t['stage'] or t['state']}, {t['changed'][:10]}")
             continue
         cover.done += 1
-        due = date.fromisoformat(t["due"]) if t["due"] else None
         private = t["project"].lower() not in {a.lower() for a in allowed} or projects.mentions_private(t["task"], t["text"])
-        if due and due <= today + timedelta(days=within):
-            kind, text = "due_task", say("due_task", project=t["project"], day=due, line=t["task"])
-            # long overdue is a stale entry more often than a forgotten duty
-            value = nearness(max(due, today), today) if due >= today - timedelta(days=14) else 0.5
-        else:
-            kind, text, value = "open_task", say("open_task", project=t["project"], since=t["created"][:10], line=t["task"]), _pressing(t, today, now)
-        found.signals.append(Signal(kind, key, "odoo", t["project"], text, private, value, mark=f"{t['due']}{'*' * t['starred']}", due_at=t["due"] or None,
-                                    fields={"subject": clean(t["task"], 200)}, since=t["created"]))
-    here = {s.key for s in found.signals}
-    found.over = {k: v for k, v in found.over.items() if k not in here}  # another task of that name is still open
+        found.signals.append(_task(key, "odoo", t["project"], private, t["task"], t["due"], t["starred"], t["created"], t["changed"], say, now, today, within))
+    here = {s.key for s in found.signals} | {old for old, _, _ in found.renamed}
     found.over |= dict.fromkeys(known - here - set(found.over), ("gone", "Odoo"))
     return found
 
@@ -801,7 +820,7 @@ def phone(chats: list[dict], me: str, now: datetime) -> Found:
             cover.filtered["group"] += 1
             continue
         key, first = f"phone:{_hash(chat['id'])}", (now - timedelta(days=PHONE_DAYS)).isoformat()
-        messages = [Message(me if (mine := m["who"].casefold() in _OWN | {me.casefold()}) else m["who"], mine, m["at"], m["text"])
+        messages = [Message(me if (mine := bool(m.get("mine")) or m["who"].casefold() in _OWN | {me.casefold()}) else m["who"], mine, m["at"], m["text"])
                     for m in chat["messages"] if m["at"] >= first]
         if not messages:
             continue

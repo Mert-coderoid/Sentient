@@ -13,7 +13,8 @@ import sentient
 from sentient.app import SentientApp
 from sentient.gateway import mcp_token
 from sentient.gateway.app import create_app
-from sentient.handset.events import Call, Gone, Reach, Showing
+from sentient.handset import contacts
+from sentient.handset.events import Call, Gone, Other, Reach, Showing, Sms
 from sentient.handset.service import HandsetService, fresh
 from tests.conftest import FakeProvider
 
@@ -139,6 +140,72 @@ async def test_a_secret_is_counted_and_never_written(app, tell):
     assert "482913" not in dump and "kedi" not in dump
 
 
+# ------------------------------------------------------------------ short messages of the phone's own store
+@pytest.fixture
+def store_read(app, tell):
+    app.config.handset.sms_app = SMS
+    app.handset._names = {"700000001": "Eva"}
+    return tell
+
+
+def sms(n: int, text: str, at: datetime, mine: bool = False, number: str = "+49 1700000001", thread: int = 7) -> Sms:
+    return Sms(thread, n, number, text, at.timestamp(), mine)
+
+
+async def history(app, name: str) -> list[tuple[str, bool]]:
+    chat = next(c for c in (await app.handset.overview())["chats"] if c["name"] == name)
+    return [(m["text"], m["mine"]) for m in await app.handset.chat(chat["id"])]
+
+
+async def test_a_conversation_is_read_with_the_users_own_part_in_any_order_and_once(app, store_read):
+    told = [sms(3, "See you then", T0 - timedelta(days=1), mine=True), sms(1, "Can you come on Friday?", T0 - timedelta(days=3)), sms(2, "At ten", T0 - timedelta(days=2))]
+    for one in [*told, *told, sms(9, "Long ago", T0 - timedelta(days=100))]:
+        await store_read(one)
+    assert await history(app, "Eva") == [("Can you come on Friday?", False), ("At ten", False), ("See you then", True)]
+    assert (await app.handset.overview())["chats"][0]["last"]["text"] == "See you then"
+    await store_read(sms(4, "Parcel is here", T0, number="Post", thread=8))
+    assert await history(app, "Post") == [("Parcel is here", False)]
+
+
+async def test_a_short_message_and_its_notification_are_one_whichever_comes_first(app, store_read):
+    await store_read(note("Eva", "Are you there?", app=SMS))
+    await store_read(sms(1, "Are you there?", store_read.now - timedelta(seconds=5)))
+    await store_read(sms(2, "Hello?", store_read.now + timedelta(minutes=2)), 2)
+    await store_read(note("Eva", said("Are you there?", "Hello?"), app=SMS))
+    await store_read(note("Eva", said("Are you there?", "Hello?", "A message of RCS"), app=SMS), 1)
+    assert await texts(app, "Eva") == ["Are you there?", "Hello?", "A message of RCS"]
+    await store_read(note("Eva", "Are you there?"))  # another app: another conversation
+    assert len((await app.handset.overview())["chats"]) == 2
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2, 3), (3, 2, 1, 0), (1, 0, 3, 2)])
+async def test_an_answer_about_a_password_is_never_kept_whichever_comes_first(app, store_read, order):
+    day = T0 - timedelta(days=2)
+    talk = [sms(1, "What is the password?", day), sms(2, "sunflower field", day + timedelta(minutes=2), mine=True),
+            sms(3, "And the password of the other one?", day + timedelta(hours=5)), sms(4, "moonlight", day + timedelta(hours=5, minutes=1), mine=True)]
+    for i in order:
+        await store_read(talk[i])
+    await store_read(sms(5, "Thank you, that worked", day + timedelta(hours=6)))
+    assert await history(app, "Eva") == [("Thank you, that worked", False)]
+    dump = "\n".join([line async for line in app.handset.store.db.iterdump()])
+    assert not any(w in dump for w in ("sunflower", "moonlight", "password?"))
+
+
+def test_names_come_from_the_contact_cards(tmp_path):
+    for i, card in enumerate(("FN:Eva\nTEL;CELL:+49 170 0000001\n", "FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:J=C3=BCr=\ngen\nTEL;CELL:0170 0000002\n",
+                              "FN:Tom\nTEL;CELL:0170 0000003\n", "FN:Tom\nTEL;CELL:0170 0000004\n", "TEL;CELL:0170 0000005\n")):
+        (tmp_path / "kdeconnect-abc").mkdir(exist_ok=True)
+        (tmp_path / f"kdeconnect-abc/{i}.vcf").write_text(f"BEGIN:VCARD\n{card}END:VCARD\n", encoding="utf-8")
+    assert contacts.names("abc", tmp_path) == {"700000001": "Eva", "700000002": "Jürgen", "700000003": "Tom (0003)", "700000004": "Tom (0004)"}
+
+
+async def test_whether_the_phone_reports_notifications_at_all_is_known(app, tell):
+    assert (await app.handset.overview())["notified_at"] is None
+    await tell(Other())  # of an app that isn't on the list
+    got = await app.handset.overview()
+    assert got["notified_at"] and got["heard_at"] is None and got["chats"] == []
+
+
 # ------------------------------------------------------------------ calls
 async def calls(app) -> list[tuple]:
     return [(c["name"] or c["number"], c["app"], c["settled_as"]) for c in (await app.handset.overview())["calls"]]
@@ -171,12 +238,17 @@ async def test_a_missed_call_of_a_messenger_is_a_call_and_no_message(app, tell):
     assert await calls(app) == [("Eva", CHAT, None)] and await texts(app, "Eva") == []
 
 
-async def test_calling_again_and_being_answered_settles_it(app, tell):
-    await tell(Call("missed", "+491700000001", "Eva"))
-    await tell(Call("missed", "+491700000002", "Tom"))
+async def test_only_a_call_the_phone_says_was_answered_settles_a_missed_one(app, tell):
+    for number, name in ((1, "Eva"), (2, "Tom"), (3, "Mia")):
+        await tell(Call("missed", f"+49170000000{number}", name))
     await tell(Call("ringing", "0170 0000001", "Eva"), 60)
-    await tell(Reach(True), 4)
-    assert dict((n, s) for n, _, s in await calls(app)) == {"Eva": "spoken", "Tom": None}
+    await tell(Call("talking", "0170 0000001", "Eva"), 0.2)
+    await tell(Call("ended", "0170 0000001", "Eva"), 3)
+    await tell(Call("ringing", "+491700000002", "Tom"))  # no word of how it went
+    await tell(Reach(True), 5)
+    await tell(Call("talking", "+491700000003", "Mia"))  # the user calls back: the line is open while it still rings there
+    await tell(Call("ended", "+491700000003", "Mia"), 1)
+    assert dict((n, s) for n, _, s in await calls(app)) == {"Eva": "spoken", "Tom": None, "Mia": None}
 
 
 async def test_a_call_that_rang_while_the_phone_went_away_settles_nothing(app, tell):

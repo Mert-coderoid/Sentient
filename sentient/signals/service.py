@@ -267,6 +267,7 @@ class SignalService(Service):
                 log.warning("signals were not read: %s", exc)
                 await self.count("unread:secrets", 1, now)
                 return {"found": 0, "unavailable": {"secrets": str(exc)}, "told": None}
+            await ledger.rename(self.app, found.renamed)
             await self._store(found.signals, now)
             if found.meetings is not None:
                 await self._keep_meetings(found.meetings, now)
@@ -314,7 +315,7 @@ class SignalService(Service):
         if work.claude_code_dir:
             jobs["claude_code"] = (readers.coding, (projects, work.claude_code_dir, work.herdr, now, me, await self._open_keys("claude_code"), back("claude_code", 5)))
         if work.joplin_db:
-            jobs["joplin"] = (readers.joplin, (projects, work.joplin_db, work.joplin_notebooks, today, cfg.due_days, since("joplin", readers.NEW_DAYS)))
+            jobs["joplin"] = (readers.joplin, (projects, work.joplin_db, work.joplin_notebooks, tell, now, today, cfg.due_days, await self._open_keys("joplin"), since("joplin", readers.NEW_DAYS)))
         if work.odoo_database:
             jobs["odoo"] = (readers.odoo_tasks, (projects, work.odoo_database, work.odoo_projects, tell, now, today, cfg.due_days, await self._open_keys("odoo")))
         if cfg.read_sessions and cfg.judge_model:
@@ -606,8 +607,14 @@ class SignalService(Service):
         return lambda text: projects.named(re.sub(r"[\W_]", "", m[0].lower())) if pattern and (m := pattern.search(text or "")) else ""
 
     async def _store(self, found: list[Signal], now: datetime) -> None:
-        """What a source states by itself. One the user or its source closed opens again only when something new happened."""
+        """What a source states by itself. One the user closed opens again only when something new happened; one its source
+        closed, as soon as the source lists it again."""
         store, stamp = self.app.store, _iso(now)
+        taken_back = {r["key"] for r in await store.fetchall(
+            "SELECT s.key FROM signals s WHERE s.closed_at IS NOT NULL AND (SELECT by FROM signal_closings c WHERE c.key = s.key ORDER BY c.id DESC LIMIT 1) = 'source'")}
+        for s in found:
+            if s.key in taken_back:
+                await store.execute("UPDATE signals SET closed_at = NULL, closed_as = NULL, proof = NULL, next_check = ? WHERE key = ?", (stamp, s.key))
         before = {r["key"]: r["mark"] for r in await store.fetchall("SELECT key, mark FROM signals")}
         for s in found:
             if before.get(s.key) != s.mark:

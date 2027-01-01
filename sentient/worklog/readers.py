@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 from collections.abc import Iterator
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import cached_property
 from pathlib import Path
@@ -311,6 +312,28 @@ def commits(projects: Projects, since: datetime, limit: int) -> tuple[list[dict]
     return items[:limit], len(held), failed
 
 
+def commits_about(projects: Projects, words: list[str], since: datetime | None, limit: int) -> list[dict]:
+    """The user's own commits whose message holds one of ``words``, of every project, newest first. ``text`` is the whole message."""
+    found: dict[tuple[str, str], dict] = {}
+    for project, folder in projects.repositories():
+        git = ["git", "-C", str(folder)]
+        with contextlib.suppress(Unavailable):  # one without a commit has nothing to say
+            if me := _run([*git, "config", "--default", "", "user.email"], GIT_TIMEOUT_S).strip():
+                out = _run([*git, "log", "--branches", "HEAD", "-i", "-F", f"--author={me}", *(f"--grep={w}" for w in words), *([f"--since=@{int(since.timestamp())}"] if since else []),
+                            f"--max-count={limit}", "--format=%h%x1f%ct%x1f%s%x1f%b%x1e"], GIT_TIMEOUT_S)
+                for entry in out.split("\x1e"):
+                    if entry.strip():
+                        sha, at, subject, body = entry.strip("\n").split("\x1f")  # a bare strip() eats the separator before an empty body
+                        found.setdefault((project, subject), {"project": project, "at": _iso(float(at)), "commit": sha, "subject": clean(subject, 200), "text": f"{subject}\n{body}".strip()})
+    return sorted(found.values(), key=lambda c: c["at"], reverse=True)
+
+
+def commit(projects: Projects, project: str, sha: str) -> str | None:
+    """The message of a commit and the files it changed, not their content."""
+    folder = next((f for p, f in projects.repositories() if p == project), None) if re.fullmatch(r"[0-9a-f]{7,40}", sha) else None
+    return _run(["git", "-C", str(folder), "show", "--stat=120", "--format=%an, %ad%n%n%B", "--date=iso", sha, "--"], GIT_TIMEOUT_S) if folder else None
+
+
 def last_worked(projects: Projects, folder: str) -> dict[str, dict[str, str]]:
     """When each project a model may hear about was last worked on, by source: ``{project: {"git": day, "sessions": day}}``.
     What can't be read is left out: this only says where to look."""
@@ -426,33 +449,56 @@ def agents(projects: Projects) -> tuple[list[dict], int]:
     return items, held
 
 
-def joplin_notes(db: str, since: datetime) -> list[tuple[str, str, str, int]]:
-    """``(title, text, notebook, changed in ms)`` of the notes changed since then, newest first."""
+@dataclass(frozen=True)
+class JoplinNote:
+    id: str
+    title: str
+    body: str
+    notebook: str
+    changed: float       # seconds
+    created: float
+    todo: bool
+    due: float | None    # a to-do's alarm
+    done: float | None   # when a to-do was ticked off
+    pictures: str        # the words Joplin itself read in the note's pictures and scans
+
+
+def joplin_notes(db: str, since: datetime, open_todos: bool = False) -> list[JoplinNote]:
+    """The notes changed since then, newest first. ``open_todos``: and every to-do that isn't ticked off."""
     path = Path(db).expanduser()
     try:
         with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)) as con:
-            return con.execute(
-                "SELECT n.title, n.body, COALESCE(f.title, ''), n.user_updated_time FROM notes n LEFT JOIN folders f "
-                "ON f.id = n.parent_id WHERE n.user_updated_time >= ? AND n.deleted_time = 0 AND n.encryption_applied = 0 "
-                "ORDER BY n.user_updated_time DESC", (int(since.timestamp() * 1000),),
+            rows = con.execute(
+                "SELECT n.id, n.title, n.body, COALESCE(f.title, ''), n.user_updated_time, n.user_created_time, n.is_todo, n.todo_due, n.todo_completed,"
+                " COALESCE((SELECT group_concat(r.ocr_text, char(10)) FROM note_resources nr JOIN resources r ON r.id = nr.resource_id"
+                " WHERE nr.note_id = n.id AND nr.is_associated = 1 AND r.encryption_applied = 0 AND r.ocr_text != ''), '')"
+                " FROM notes n LEFT JOIN folders f ON f.id = n.parent_id WHERE (n.user_updated_time >= ? OR (? AND n.is_todo = 1 AND n.todo_completed = 0))"
+                " AND n.deleted_time = 0 AND n.encryption_applied = 0 ORDER BY n.user_updated_time DESC", (int(since.timestamp() * 1000), open_todos),
             ).fetchall()
     except sqlite3.Error as exc:
         raise Unavailable(f"Joplin's notes couldn't be read ({type(exc).__name__}).") from None
+    return [JoplinNote(i, title, body, notebook, at / 1000, made / 1000, bool(todo), due / 1000 if todo and due else None, done / 1000 if todo and done else None, pictures)
+            for i, title, body, notebook, at, made, todo, due, done, pictures in rows]
 
 
 def joplin(projects: Projects, db: str, notebooks: list[str], since: datetime, limit: int) -> tuple[list[dict], int]:
     """Joplin notes the user changed since then, newest first: ``(items, held back)``."""
     allowed = {n.lower() for n in notebooks}
     items, held = [], 0
-    for title, body, notebook, at in joplin_notes(db, since):
-        if notebook.lower() not in allowed or projects.mentions_private(title, body):
+    for n in joplin_notes(db, since):
+        if n.notebook.lower() not in allowed or projects.mentions_private(n.title, n.body, n.pictures):
             held += 1
             continue
-        items.append({"notebook": notebook, "at": _iso(at / 1000), "title": clean(title, 160), "text": clean(body, 240)})
+        items.append({"notebook": n.notebook, "at": _iso(n.changed), "title": clean(n.title, 160), "text": clean(n.body, 240),
+                      **({"todo": "done" if n.done else "open"} if n.todo else {}), **({"due": local_day(n.due)} if n.due else {})})
     return items[:limit], held
 
 
-_TASKS = """SELECT json_build_object('name', t.name, 'text', left(coalesce(t.description, ''), 4000), 'project', p.name,
+def local_day(stamp: float) -> str:
+    return datetime.fromtimestamp(stamp, UTC).astimezone().date().isoformat()
+
+
+_TASKS = """SELECT json_build_object('id', t.id, 'name', t.name, 'text', left(coalesce(t.description, ''), 4000), 'project', p.name,
  'stage', s.name, 'state', t.state, 'starred', t.priority = '1', 'created', extract(epoch from t.create_date at time zone 'utc'), 'due', to_char(t.date_deadline, 'YYYY-MM-DD'),
  'at', extract(epoch from t.write_date at time zone 'utc'))
 FROM project_task t LEFT JOIN project_project p ON p.id = t.project_id LEFT JOIN project_task_type s ON s.id = t.stage_id
@@ -462,7 +508,7 @@ ORDER BY t.write_date DESC"""
 
 
 def odoo_tasks(
-    projects: Projects, database: str, allowed: list[str] | None, since: datetime, due_days: int, limit: int, every_open: bool = False
+    projects: Projects, database: str, allowed: list[str] | None, since: datetime, due_days: int, limit: int, every_open: bool = False, chars: int = 240
 ) -> tuple[list[dict], int]:
     """Tasks of the user's own Odoo that changed since then or are due soon: ``(items, held back)``. ``every_open``: and
     all others that aren't finished.
@@ -482,6 +528,6 @@ def odoo_tasks(
         if (allowed is not None and project.lower() not in shared) or projects.mentions_private(name(t["name"]), text):
             held += 1
             continue
-        items.append({"project": project, "changed": _iso(t["at"]), "created": _iso(t["created"]), "starred": bool(t["starred"]), "task": clean(name(t["name"]), 160), "stage": name(t["stage"]),
-                      "state": t["state"] or "", "due": t["due"] or "", "text": clean(text, 240)})
+        items.append({"id": t["id"], "project": project, "changed": _iso(t["at"]), "created": _iso(t["created"]), "starred": bool(t["starred"]), "task": clean(name(t["name"]), 160), "stage": name(t["stage"]),
+                      "state": t["state"] or "", "due": t["due"] or "", "text": clean(text, chars)})
     return items[:limit], held

@@ -888,6 +888,25 @@ def _day(fact: dict) -> str:
     return str((fact.get("ref") or {}).get("day") or fact["created_at"][:10])
 
 
+async def rename(app: Any, names: list[tuple[str, str, str]]) -> None:
+    """Keys of an earlier version were made of a task's words. What was kept under one moves to the record it was about, with the
+    notices, links and answers that hang on it: ``(old, new, since when the task is there)``."""
+    known = {r["key"]: r["since"] for r in await app.store.fetchall("SELECT key, since FROM signals")}
+    heirs: dict[str, list[tuple[str, str]]] = {}
+    for old, new, since in names:
+        if old in known and new not in known:
+            heirs.setdefault(old, []).append((new, since))
+    db = app.store.db
+    for old, found in heirs.items():
+        new = next((n for n, since in found if since == known[old]), found[0][0])
+        for table, column in (("signals", "key"), ("signal_waiting", "key"), ("signal_verdicts", "key"), ("signal_evidence", "key"), ("signal_closings", "key"), ("proactive_suggestions", "item_id")):
+            await db.execute(f"UPDATE {table} SET {column} = ? WHERE {column} = ?", (new, old))
+        for side in ("a", "b"):
+            await db.execute(f"UPDATE links SET {side} = ? WHERE {side} = ?", (f"duty:{new}", f"duty:{old}"))
+    if heirs:
+        await db.commit()
+
+
 async def close(app: Any, key: str, how: str, proof: str, now: datetime, *, by: str, shown_at: str = "", ref: str = "") -> bool:
     """Something is over, with what proves it and who found that. Its open notice goes away; the row stays as history."""
     done = await app.store.execute(

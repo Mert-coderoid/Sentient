@@ -151,9 +151,13 @@ def test_herdr_agents(root, projects, monkeypatch):
 def joplin_db(path: Path, *notes: tuple) -> str:
     con = sqlite3.connect(path)
     con.execute("CREATE TABLE folders (id TEXT, title TEXT)")
-    con.execute("CREATE TABLE notes (title TEXT, body TEXT, user_updated_time INT, parent_id TEXT, deleted_time INT, encryption_applied INT)")
+    con.execute("CREATE TABLE notes (title TEXT, body TEXT, user_updated_time INT, parent_id TEXT, deleted_time INT, encryption_applied INT DEFAULT 0, id TEXT,"
+                " is_todo INT DEFAULT 0, todo_due INT DEFAULT 0, todo_completed INT DEFAULT 0, user_created_time INT DEFAULT 0)")
+    con.execute("CREATE TABLE note_resources (note_id TEXT, resource_id TEXT, is_associated INT)")
+    con.execute("CREATE TABLE resources (id TEXT, ocr_text TEXT, encryption_applied INT)")
     con.executemany("INSERT INTO folders VALUES (?, ?)", [("h", "Home"), ("c", "Acme")])
-    con.executemany("INSERT INTO notes VALUES (?, ?, ?, ?, ?, 0)", notes)
+    con.executemany("INSERT INTO notes (title, body, user_updated_time, parent_id, deleted_time) VALUES (?, ?, ?, ?, ?)", notes)
+    con.execute("UPDATE notes SET id = 'n' || rowid")
     con.commit()
     con.close()
     return str(path)
@@ -170,12 +174,28 @@ def test_joplin_names_only_open_notebooks(tmp_path, projects):
     assert not (tmp_path / "none.sqlite").exists()
 
 
+def test_joplin_tells_a_finished_todo_from_an_open_one_and_lends_its_own_ocr(tmp_path, projects):
+    now = int(NOW.timestamp() * 1000)
+    db = joplin_db(tmp_path / "j.sqlite", ("Seeds", "", now, "h", 0), ("Fence", "", now, "h", 0), ("Receipt", "see picture", now, "h", 0))
+    with sqlite3.connect(db) as con:
+        con.execute("UPDATE notes SET is_todo = 1, todo_due = ?", (now + 86_400_000,))
+        con.execute("UPDATE notes SET todo_completed = ? WHERE title = 'Fence'", (now,))
+        con.execute("UPDATE notes SET is_todo = 0, todo_due = 0 WHERE title = 'Receipt'")
+        con.execute("INSERT INTO resources VALUES ('r', 'Shovel 12.50', 0), ('x', 'not in this note any more', 0)")
+        con.execute("INSERT INTO note_resources VALUES ('n3', 'r', 1), ('n3', 'x', 0)")
+    items = {n["title"]: n for n in readers.joplin(projects, db, ["home"], NOW - timedelta(hours=1), 5)[0]}
+    assert (items["Seeds"]["todo"], items["Seeds"]["due"]) == ("open", (NOW + timedelta(days=1)).date().isoformat()) and items["Fence"]["todo"] == "done"
+    assert "todo" not in items["Receipt"]
+    [receipt] = [n for n in readers.joplin_notes(db, NOW - timedelta(hours=1)) if n.title == "Receipt"]
+    assert receipt.pictures == "Shovel 12.50" and receipt.id == "n3"
+
+
 def test_odoo_tasks(projects, monkeypatch):
     seen = {}
-    rows = [{"name": "Buy lime", "text": "<p>for the beds</p>", "project": {"en_US": "House"}, "stage": {"en_US": "Now"},
+    rows = [{"id": 7, "name": "Buy lime", "text": "<p>for the beds</p>", "project": {"en_US": "House"}, "stage": {"en_US": "Now"},
              "state": "01_in_progress", "due": "2026-12-31", "at": NOW.timestamp(), "created": 0, "starred": False},
-            {"name": "Tax", "text": "", "project": {"en_US": "Money"}, "stage": None, "state": None, "due": None, "at": 0, "created": 0, "starred": None},
-            {"name": "Call", "text": "Globex", "project": {"en_US": "House"}, "stage": None, "state": None, "due": None, "at": 0, "created": 0, "starred": None}]
+            {"id": 8, "name": "Tax", "text": "", "project": {"en_US": "Money"}, "stage": None, "state": None, "due": None, "at": 0, "created": 0, "starred": None},
+            {"id": 9, "name": "Call", "text": "Globex", "project": {"en_US": "House"}, "stage": None, "state": None, "due": None, "at": 0, "created": 0, "starred": None}]
 
     def run(args, timeout, **env):
         seen.update(env, sql=args[-1])
@@ -183,7 +203,7 @@ def test_odoo_tasks(projects, monkeypatch):
 
     monkeypatch.setattr(readers, "_run", run)
     items, held = readers.odoo_tasks(projects, "mine", ["house"], NOW, 3, 5)
-    assert [(t["task"], t["text"], t["due"]) for t in items] == [("Buy lime", "for the beds", "2026-12-31")] and held == 2
+    assert [(t["id"], t["task"], t["text"], t["due"]) for t in items] == [(7, "Buy lime", "for the beds", "2026-12-31")] and held == 2
     assert "read_only=on" in seen["PGOPTIONS"] and "{" not in seen["sql"]
 
 

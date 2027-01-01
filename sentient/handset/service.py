@@ -20,8 +20,9 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from sentient import paths
-from sentient.handset import sift
-from sentient.handset.events import Call, Gone, NoPhone, Reach, Shared, Showing
+from sentient.handset import contacts, sift
+from sentient.handset.contacts import digits as _digits
+from sentient.handset.events import Call, Gone, NoPhone, Other, Reach, Shared, Showing, Sms
 from sentient.services import Service
 from sentient.store.db import Store
 from sentient.worklog import readers
@@ -32,7 +33,8 @@ BEAT_S = 60
 SILENT = timedelta(minutes=3)      # no sign of life for so long: this program or the computer was off or asleep
 SHORT = timedelta(minutes=1)       # a break this short is not worth a word
 CATCHING_UP = timedelta(minutes=1)  # what shows up right after the phone came back was there before
-RINGS = timedelta(minutes=2)       # a call that rang and wasn't missed by then was answered
+RINGS = timedelta(minutes=2)       # a line that opens this soon after the ringing is that call, answered
+SAME_SMS = timedelta(minutes=10)   # a short message and its notification
 SAME_CALL = timedelta(minutes=3)   # the call and its notification
 SAME_CALL_LATE = timedelta(days=1)
 STILL_OPEN = timedelta(days=14)
@@ -79,10 +81,6 @@ def fresh(before: list[tuple[str, str]], now: list[tuple[str, str]]) -> list[int
     return [i for what, _, _, start, end in steps if what in ("insert", "replace") for i in range(start, end)]
 
 
-def _digits(number: str) -> str:
-    return re.sub(r"\D", "", number)
-
-
 def same_person(a: dict, b: dict) -> bool:
     """By the end of the number, because one call says +49 170 and the next 0170; by name only when a number is missing."""
     if a["number"] and b["number"]:
@@ -106,6 +104,7 @@ class HandsetService(Service):
         self._rings: dict[str, tuple[datetime, dict]] = {}
         self.problem: str | None = None
         self.heard_at: str | None = None
+        self._names: dict[str, str] = {}
 
     @property
     def cfg(self) -> Any:
@@ -125,7 +124,10 @@ class HandsetService(Service):
         file.parent.chmod(0o700)
         file.touch(mode=0o600)
         await self.store.open()
+        await self.store.db.execute("PRAGMA secure_delete = ON")  # what is taken out again leaves no trace in the file
         await self.store.db.executescript(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
+        await self.store.ensure_column("phone_messages", "mine", "INTEGER NOT NULL DEFAULT 0")
+        await self.store.ensure_column("phone_messages", "sms", "INTEGER NOT NULL DEFAULT 0")  # 1: from the phone's own store, so its time is the real one
         self._open = True
         if (last := await self.store.get_meta("handset.beat")) is None:
             await self._sign(now)  # the very first time: nothing was missed before
@@ -151,7 +153,9 @@ class HandsetService(Service):
                 readers.learn_secrets(self.app.config.worklog.secret_files)  # without them nobody would notice what gets through
                 async with open_dbus_router() as router:
                     device = self.cfg.device or await Phone.only_one(router)
-                    phone = Phone(router, device, [*self.cfg.message_apps, *self.cfg.call_apps])
+                    phone = Phone(router, device, [*self.cfg.message_apps, *self.cfg.call_apps], self.cfg.keep_days if self.cfg.sms_app else 0)
+                    if self.cfg.sms_app:
+                        self._names = await asyncio.to_thread(contacts.names, device)
                     async with aclosing(phone.listen()) as events:
                         async for event in events:
                             self.problem = None
@@ -165,12 +169,14 @@ class HandsetService(Service):
             await asyncio.sleep(RETRY_S)
 
     # ------------------------------------------------------------------ what comes in
-    async def take(self, event: Showing | Gone | Call | Reach | Shared, now: datetime | None = None) -> None:
+    async def take(self, event: Showing | Gone | Call | Reach | Shared | Sms | Other, now: datetime | None = None) -> None:
         now = now or datetime.now(UTC)
         if now - self._beat >= timedelta(seconds=BEAT_S):
             await self.beat(now)
         if isinstance(event, Reach):
             await self._reach(event.here, now)
+        elif isinstance(event, Sms):
+            await self._sms(event, now)
         elif isinstance(event, Shared):
             if (url := urlsplit(event.url)).scheme == "file":
                 self._sent = asyncio.create_task(self.app.documents.sent_from_phone(unquote(url.path)), name="handset:sent")  # reading takes longer than the next ring
@@ -179,7 +185,12 @@ class HandsetService(Service):
             await self.store.execute("UPDATE phone_calls SET seen_at = ? WHERE note = ? AND seen_at IS NULL", (_iso(now), event.key))
         elif isinstance(event, Call):
             await self._call(event, now)
-        elif event.app in self.cfg.call_apps or event.app in self.cfg.message_apps:
+        else:
+            await self.store.set_meta("handset.notification", _iso(now))  # the phone lets KDE Connect read them
+            await self._notification(event, now)
+
+    async def _notification(self, event: Showing | Other, now: datetime) -> None:
+        if isinstance(event, Showing) and event.app in {*self.cfg.call_apps, *self.cfg.message_apps}:
             self.heard_at = _iso(now)
             if not event.chat and (m := _MISSED.search(f"{event.title}\n{event.text}")):
                 await self._missed_note(event, m[0], now)
@@ -194,13 +205,10 @@ class HandsetService(Service):
             self._rings.clear()
             self._since = now
         await self._sign(now)
-        for key, (at, person) in list(self._rings.items()):
-            if now - at > RINGS:
-                del self._rings[key]
-                await self._spoken(person, at)
+        self._rings = {key: ring for key, ring in self._rings.items() if now - ring[0] <= RINGS}
         limit = _iso(now - timedelta(days=self.cfg.keep_days))
         for sql in ("DELETE FROM phone_messages WHERE at < ?", "DELETE FROM phone_calls WHERE at < ?", "DELETE FROM phone_gaps WHERE till < ?",
-                    "DELETE FROM phone_dropped WHERE day < ?"):
+                    "DELETE FROM phone_sms WHERE at < ?", "DELETE FROM phone_dropped WHERE day < ?"):
             await self.store.execute(sql, (limit,))
         await self.store.execute("DELETE FROM phone_chats WHERE id NOT IN (SELECT chat FROM phone_messages) AND COALESCE(password_at, '') < ?", (limit,))
 
@@ -234,7 +242,8 @@ class HandsetService(Service):
         title = _COUNT.sub("", sift.plain(note.title)).strip()
         if not title or title.casefold() == note.app_name.strip().casefold():
             return  # the app speaks for itself: "looking for new messages"
-        chat, late, known = chat_id(note), self._late(now), self._shown.get(note.key)
+        late, known = self._late(now), self._shown.get(note.key)
+        chat = await self._sms_chat(title) if note.app == self.cfg.sms_app and not note.group else chat_id(note)
         row = await self.store.fetchone("SELECT password_at FROM phone_chats WHERE id = ?", (chat,))
         asked = bool(row and row["password_at"] and now - datetime.fromisoformat(row["password_at"]) < ANSWERED_WITHIN)
         kept: list[tuple[str, str]] = []
@@ -248,7 +257,7 @@ class HandsetService(Service):
                 kept.append((readers.clean(who, 120), sift.keep(text)))
         cleared = self._cleared.pop(note.key, None)
         if known is None and late:  # it may have been here before this program started
-            rows = await self.store.fetchall("SELECT who, text FROM phone_messages WHERE chat = ? ORDER BY id DESC LIMIT ?", (chat, TAIL))
+            rows = await self.store.fetchall("SELECT who, text FROM phone_messages WHERE chat = ? ORDER BY at DESC, id DESC LIMIT ?", (chat, TAIL))
             known = [(r["who"], r["text"]) for r in reversed(rows)]
         elif cleared and now - cleared > CLEARED and not late:
             known = None
@@ -262,7 +271,46 @@ class HandsetService(Service):
             (chat, note.app, title[:120], note.group, _iso(now) if password else None),
         )
         for who, text in new:
+            if note.app == self.cfg.sms_app and await self.store.fetchone(
+                    "SELECT 1 FROM phone_messages WHERE chat = ? AND sms = 1 AND mine = 0 AND text = ? AND at >= ?", (chat, text, _iso(now - (SAME_CALL_LATE if late else SAME_SMS)))):
+                continue  # the phone's store had it first
             await self.store.execute("INSERT INTO phone_messages (chat, who, text, at, late) VALUES (?, ?, ?, ?, ?)", (chat, who, text, _iso(now), late))
+
+    async def _sms_chat(self, name: str) -> str:
+        """The store and the notifications tell of the same conversation; the name is what both know."""
+        rows = await self.store.fetchall("SELECT id, name FROM phone_chats WHERE app = ? AND is_group = 0", (self.cfg.sms_app,))
+        return next((r["id"] for r in rows if r["name"].casefold() == name[:120].casefold()), None) or hashlib.sha256(f"{self.cfg.sms_app}\n{name.casefold()}".encode()).hexdigest()[:24]
+
+    async def _sms(self, sms: Sms, now: datetime) -> None:
+        """Keep a message of the phone's own store. They come in any order, and all of them again after every break."""
+        at = datetime.fromtimestamp(sms.at, UTC)
+        number = f"{sms.thread}:{sms.id}:{int(sms.at)}"
+        if at < now - timedelta(days=self.cfg.keep_days) or await self.store.fetchone("SELECT 1 FROM phone_sms WHERE id = ?", (number,)):
+            return
+        name = (self._names.get(_digits(sms.number)[-contacts.ENDS:]) if len(_digits(sms.number)) >= 5 else None) or sift.plain(sms.number).strip()
+        chat = await self._sms_chat(name)
+        asked = await self.store.fetchone("SELECT 1 FROM phone_sms WHERE chat = ? AND password = 1 AND at <= ? AND at >= ?", (chat, _iso(at), _iso(at - ANSWERED_WITHIN)))
+        password = sift.tells_password(sms.text)
+        why = sift.why_not(name, sms.text, after_password=bool(asked))
+        await self.store.execute("INSERT INTO phone_sms (id, chat, at, password) VALUES (?, ?, ?, ?)", (number, chat, _iso(at), password))
+        if password:
+            for r in await self.store.fetchall("SELECT id, text FROM phone_messages WHERE chat = ? AND at >= ? AND at <= ?", (chat, _iso(at), _iso(at + ANSWERED_WITHIN))):
+                if sift.why_not(name, r["text"], after_password=True):
+                    await self.store.execute("DELETE FROM phone_messages WHERE id = ?", (r["id"],))
+        if why:
+            await self._drop(number, sms.text, why, now)
+            return
+        if not (text := sift.keep(sms.text)).strip():
+            return  # a picture alone
+        await self.store.execute("INSERT INTO phone_chats (id, app, name, is_group) VALUES (?, ?, ?, 0) ON CONFLICT(id) DO NOTHING", (chat, self.cfg.sms_app, name[:120]))
+        told = None if sms.mine else await self.store.fetchone(  # its notification was there first
+            "SELECT id FROM phone_messages WHERE chat = ? AND sms = 0 AND text = ? AND at >= ? AND at <= CASE WHEN late THEN ? ELSE ? END ORDER BY at, id",
+            (chat, text, _iso(at - SAME_SMS), _iso(at + SAME_CALL_LATE), _iso(at + SAME_SMS)))
+        if told:
+            await self.store.execute("UPDATE phone_messages SET sms = 1, at = ?, late = 0 WHERE id = ?", (_iso(at), told["id"]))
+        else:
+            await self.store.execute("INSERT INTO phone_messages (chat, who, text, at, late, mine, sms) VALUES (?, ?, ?, ?, 0, ?, 1)",
+                                     (chat, "" if sms.mine else name[:120], text, _iso(at), sms.mine))
 
     async def _drop(self, key: str, text: str, why: str, now: datetime) -> None:
         mark = hashlib.sha256(f"{key}\n{text}".encode()).digest()  # in memory only: a code is quickly found from its hash
@@ -281,8 +329,11 @@ class HandsetService(Service):
         if call.what == "ringing":
             self._rings[number or person["name"]] = (now, person)
             return
-        self._rings.pop(number or person["name"], None)
-        await self._missed(person, "", "", now)
+        rang = self._rings.pop(number or person["name"], None)
+        if call.what == "missed":
+            await self._missed(person, "", "", now)
+        elif call.what == "talking" and rang and now - rang[0] <= RINGS:  # without the ringing it is a call of the user's own, maybe never answered
+            await self._spoken(person, rang[0])
 
     async def _missed_note(self, note: Showing, words: str, now: datetime) -> None:
         """A missed call from its notification: the only trace of one that came while the phone was out of reach."""
@@ -313,7 +364,7 @@ class HandsetService(Service):
                                  (_iso(now), person["number"], person["name"], app, late, not key, key))
 
     async def _spoken(self, person: dict, at: datetime) -> None:
-        """They called again and it was answered, so what they had called about is settled."""
+        """They called again and the phone says it was answered, so what they had called about is settled."""
         rows = await self.store.fetchall("SELECT * FROM phone_calls WHERE settled_at IS NULL AND at < ? AND at >= ?", (_iso(at), _iso(at - STILL_OPEN)))
         for r in rows:
             if same_person(dict(r), person):
@@ -330,13 +381,13 @@ class HandsetService(Service):
     # ------------------------------------------------------------------ what the user's screen asks
     async def overview(self) -> dict:
         if not self._open:
-            return {"enabled": False, "here": False, "problem": None, "heard_at": None, "keep_days": self.cfg.keep_days,
+            return {"enabled": False, "here": False, "problem": None, "heard_at": None, "notified_at": None, "sms": False, "keep_days": self.cfg.keep_days,
                     "chats": [], "calls": [], "gaps": [], "dropped": {}}
         chats = await self.store.fetchall(
-            "SELECT c.id, c.app, c.name, c.is_group, COUNT(*) AS n, MAX(m.id) AS last FROM phone_chats c JOIN phone_messages m ON m.chat = c.id "
-            "GROUP BY c.id ORDER BY last DESC LIMIT 200")
-        lasts = {r["id"]: dict(r) for r in await self.store.fetchall(
-            "SELECT id, who, text, at, late FROM phone_messages WHERE id IN (SELECT MAX(id) FROM phone_messages GROUP BY chat)")}
+            "SELECT c.id, c.app, c.name, c.is_group, COUNT(*) AS n, MAX(m.at) AS last FROM phone_chats c JOIN phone_messages m ON m.chat = c.id "
+            "GROUP BY c.id ORDER BY last DESC, MAX(m.id) DESC LIMIT 200")
+        lasts = {r["chat"]: {k: r[k] for k in ("id", "who", "text", "at", "late", "mine")} for r in await self.store.fetchall(
+            "SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY chat ORDER BY at DESC, id DESC) AS nth FROM phone_messages) WHERE nth = 1")}
         gaps = [dict(g) for g in await self.store.fetchall("SELECT since, till, why FROM phone_gaps ORDER BY id DESC LIMIT 50")]
         for g in gaps:  # what the phone still had to show afterwards
             until = _iso(datetime.fromisoformat(g["till"]) + CATCHING_UP) if g["till"] else ""
@@ -346,8 +397,8 @@ class HandsetService(Service):
         dropped = await self.store.fetchall("SELECT why, SUM(n) AS n FROM phone_dropped GROUP BY why")
         return {
             "enabled": True, "here": self._here, "problem": self.problem, "heard_at": self.heard_at or await self._last_heard(),
-            "keep_days": self.cfg.keep_days,
-            "chats": [{"id": c["id"], "app": c["app"], "name": c["name"], "group": bool(c["is_group"]), "messages": c["n"], "last": lasts[c["last"]]} for c in chats],
+            "notified_at": await self.store.get_meta("handset.notification"), "sms": bool(self.cfg.sms_app), "keep_days": self.cfg.keep_days,
+            "chats": [{"id": c["id"], "app": c["app"], "name": c["name"], "group": bool(c["is_group"]), "messages": c["n"], "last": lasts[c["id"]]} for c in chats],
             "calls": await self._calls(), "gaps": gaps, "dropped": {r["why"]: r["n"] for r in dropped},
         }
 
@@ -377,5 +428,5 @@ class HandsetService(Service):
     async def chat(self, chat: str) -> list[dict]:
         if not self._open:
             return []
-        rows = await self.store.fetchall("SELECT id, who, text, at, late FROM phone_messages WHERE chat = ? ORDER BY id DESC LIMIT 300", (chat,))
-        return [{**dict(r), "late": bool(r["late"])} for r in reversed(rows)]
+        rows = await self.store.fetchall("SELECT id, who, text, at, late, mine FROM phone_messages WHERE chat = ? ORDER BY at DESC, id DESC LIMIT 300", (chat,))
+        return [{**dict(r), "late": bool(r["late"]), "mine": bool(r["mine"])} for r in reversed(rows)]
