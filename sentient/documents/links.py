@@ -6,6 +6,7 @@ the same one isn't made again."""
 
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,6 +16,8 @@ from sentient.documents.details import fold
 from sentient.store.db import new_id
 
 ALIKE = 0.75
+NEARLY, RUN, ENOUGH = 0.8, 5, 20  # share of common runs of five words; papers with fewer runs say too little to compare
+TWINS = ("same_words", "nearly_same")
 _LEGAL = re.compile(r"\b(?:gmbh|mbh|ag|kg|co|ohg|ug|se|ev|e\.? ?v|inc|ltd|llc|limited|a\.? ?ş|a\.? ?s|ltd\.? ?şti|şti|san|tic|ve|und|and|haftungsbeschrankt|deutschland)\b\.?")
 NUMBERS = ("invoice_number", "order_number", "customer_number", "contract_number", "serial_number")
 ROLES = {"sender": ("organisation", "from"), "recipient": ("person", "for"), "product": ("product", "about")}
@@ -29,6 +32,26 @@ def core(name: str) -> str:
 def alike(a: str, b: str) -> float:
     x, y = set(core(a).split()), set(core(b).split())
     return len(x & y) / len(x | y) if x and y else 0.0
+
+
+def twins(texts: dict[str, str]) -> dict[tuple[str, str], tuple[str, int]]:
+    """Papers that say the same in another file, and those that nearly do: ``{(a, b): (relation, percent)}``."""
+    runs = {}
+    for doc, text in texts.items():
+        words = re.findall(r"\w+", text.casefold())
+        if len(words) >= ENOUGH + RUN:
+            runs[doc] = (words, {tuple(words[i:i + RUN]) for i in range(len(words) - RUN + 1)})
+    out, docs = {}, sorted(runs)
+    for n, a in enumerate(docs):
+        for b in docs[n + 1:]:
+            (words, one), (others, two) = runs[a], runs[b]
+            if min(len(one), len(two)) < NEARLY * max(len(one), len(two)):
+                continue
+            if words == others:
+                out[a, b] = ("same_words", 100)
+            elif (share := len(one & two) / len(one | two)) >= NEARLY:
+                out[a, b] = ("nearly_same", min(99, int(100 * share)))
+    return out
 
 
 class Links:
@@ -101,6 +124,15 @@ class Links:
             for o in await self.store.fetchall("SELECT DISTINCT doc FROM document_fields WHERE value = ? AND name = ? AND doc != ? AND ended_at IS NULL LIMIT 20", (f["value"], f["name"], doc)):
                 n += await self.tie(f"document:{doc}", f"document:{o['doc']}", "same_matter", "source", f"{f['name']} {f['value']}")
         return n
+
+    async def by_words(self, texts: dict[str, str]) -> None:
+        """Tie the papers that say the same, and end such ties that no longer hold."""
+        found = {(f"document:{a}", f"document:{b}"): what for (a, b), what in (await asyncio.to_thread(twins, texts)).items()}
+        for r in await self.store.fetchall("SELECT id, a, b, relation FROM links WHERE ended_at IS NULL AND relation IN (?, ?)", TWINS):
+            if found.get((r["a"], r["b"]), ("",))[0] != r["relation"]:
+                await self.untie(r["id"], "rule")
+        for (a, b), (relation, percent) in found.items():
+            await self.tie(a, b, relation, "source", f"{percent} % the same words")
 
     async def by_fields(self, doc: str, fields: dict[str, dict]) -> None:
         for name, (kind, relation) in ROLES.items():

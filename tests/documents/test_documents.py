@@ -1,15 +1,17 @@
 """Documents keep who they are, say what is in them, and move only after a yes. All people, firms and papers are made up."""
 
+import io
 import os
 from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from pypdf import PdfWriter
 
 from sentient.app import SentientApp
 from sentient.ask_tools import find_everywhere
-from sentient.documents import details, tools
+from sentient.documents import details, einvoice, tools
 from sentient.documents.moves import Refused, move
 from sentient.gateway.app import create_app
 from sentient.signals import attachments
@@ -201,6 +203,72 @@ async def test_the_model_decides_only_what_was_a_guess(app, home):
     assert fields[known["a.txt"]]["type"]["value"] == "letter" and fields[known["b.txt"]]["type"]["value"] == "invoice"
 
 
+def pdf(xml: str, name: str = "data.xml") -> bytes:
+    made, out = PdfWriter(), io.BytesIO()
+    made.add_blank_page(100, 100)
+    made.add_attachment(name, xml.encode())
+    made.write(out)
+    return out.getvalue()
+
+
+UBL = ('<{0} xmlns="urn:oasis:names:specification:ubl:schema:xsd:{0}-2" xmlns:b="urn:b" xmlns:a="urn:a"><b:ID>{1}</b:ID><b:IssueDate>2026-12-02</b:IssueDate>{2}'
+       "<a:{3}><a:Party><a:PartyName><b:Name>Beispiel GmbH</b:Name></a:PartyName></a:Party></a:{3}><a:{4}><a:Party><a:PartyLegalEntity><b:RegistrationName>Örnek &amp; Co</b:RegistrationName>"
+       '</a:PartyLegalEntity></a:Party></a:{4}><a:{5}><b:PayableAmount currencyID="EUR">1190.5</b:PayableAmount></a:{5}></{0}>')
+ORDER = UBL.format("Order", "S00042", "", "SellerSupplierParty", "BuyerCustomerParty", "AnticipatedMonetaryTotal")
+INVOICE = UBL.format("Invoice", "RE/2026/0042", "<b:DueDate>2026-12-16</b:DueDate>", "AccountingSupplierParty", "AccountingCustomerParty", "LegalMonetaryTotal")
+CII = ('<r:CrossIndustryInvoice xmlns:r="urn:r" xmlns="urn:x"><ExchangedDocument><ID>F-77</ID><IssueDateTime><DateTimeString format="102">20261202</DateTimeString></IssueDateTime></ExchangedDocument>'
+       "<SupplyChainTradeTransaction><ApplicableHeaderTradeAgreement><SellerTradeParty><Name>Beispiel GmbH</Name></SellerTradeParty><BuyerTradeParty><Name>Can Örnek</Name></BuyerTradeParty>"
+       "</ApplicableHeaderTradeAgreement><ApplicableHeaderTradeSettlement><InvoiceCurrencyCode>EUR</InvoiceCurrencyCode><SpecifiedTradePaymentTerms><DueDateDateTime><DateTimeString>20261216</DateTimeString>"
+       "</DueDateDateTime></SpecifiedTradePaymentTerms><SpecifiedTradeSettlementHeaderMonetarySummation><GrandTotalAmount>99.9</GrandTotalAmount></SpecifiedTradeSettlementHeaderMonetarySummation>"
+       "</ApplicableHeaderTradeSettlement></SupplyChainTradeTransaction></r:CrossIndustryInvoice>")
+
+
+@pytest.mark.parametrize(("xml", "by_rule", "wanted"), [
+    (INVOICE, "other", {"type": "invoice", "invoice_number": "RE/2026/0042", "day": "2026-12-02", "deadline": "2026-12-16", "amount": "1190.50 EUR", "sender": "Beispiel GmbH", "recipient": "Örnek & Co"}),
+    (ORDER, "offer", {"type": "offer", "order_number": "S00042", "day": "2026-12-02", "amount": "1190.50 EUR", "sender": "Beispiel GmbH", "recipient": "Örnek & Co"}),
+    (ORDER, "invoice", {"type": "order", "order_number": "S00042", "day": "2026-12-02", "amount": "1190.50 EUR", "sender": "Beispiel GmbH", "recipient": "Örnek & Co"}),
+    (CII, "invoice", {"type": "invoice", "invoice_number": "F-77", "day": "2026-12-02", "deadline": "2026-12-16", "amount": "99.90 EUR", "sender": "Beispiel GmbH", "recipient": "Can Örnek"}),
+])
+def test_an_invoice_inside_a_file_is_read_without_guessing(xml, by_rule, wanted):
+    found = einvoice.fields(einvoice.embedded(pdf(xml)), by_rule)
+    assert details.as_dict([vars(f) for f in found]) == wanted and {f.origin for f in found} == {"source"}
+
+
+@pytest.mark.parametrize("data", [b"Rechnung", b"%PDF-1.7 broken", pdf("<html/>"), pdf("no xml"), pdf(INVOICE, "data.txt"), pdf('<!DOCTYPE x [<!ENTITY a "b">]>' + INVOICE)])
+def test_anything_else_inside_a_file_is_passed_over(data):
+    assert einvoice.embedded(data) is None
+
+
+async def test_the_data_inside_goes_before_the_page_and_spares_the_model(app, home, monkeypatch):
+    monkeypatch.setattr(attachments, "words", lambda name, data: ("Technikhaus Beispiel\nDie Rechnung folgt nach der Lieferung, sobald alles bei Ihnen angekommen ist.\nDatum 05.11.2026", ""))
+    (home / "S00042.pdf").write_bytes(pdf(ORDER))
+    (home / "bill.pdf").write_bytes(pdf(INVOICE))
+    await app.documents.look()
+    known = await ids(app)
+    got = (await app.documents.fields(known.values()))
+    order, bill = got[known["S00042.pdf"]], got[known["bill.pdf"]]
+    assert (order["type"]["value"], order["type"]["origin"], order["day"]["value"]) == ("order", "source", "2026-12-02") and bill["deadline"]["value"] == "2026-12-16"
+    assert {link["relation"] for link in await app.documents.links.of(f"document:{known['S00042.pdf']}")} >= {"from", "for"}
+    assert await app.documents.waiting() == 1  # the bill: what has to be done is a question for the model
+
+
+async def test_papers_read_before_the_rules_learned_something_are_looked_at_once_more(app, home, monkeypatch):
+    monkeypatch.setattr(attachments, "words", lambda name, data: ("Technikhaus Beispiel\nVielen Dank für Ihr Vertrauen, wir melden uns in den nächsten Tagen bei Ihnen.", ""))
+    (home / "S00042.pdf").write_bytes(pdf(ORDER))
+    await app.documents.look()
+    doc = (await ids(app))["S00042.pdf"]
+    await app.store.execute("DELETE FROM document_fields")
+    await app.documents.set_field(doc, "type", "offer")
+    await app.store.execute("UPDATE documents SET rules = 0")
+    monkeypatch.setattr(attachments, "words", lambda name, data: pytest.fail("its words are known"))
+    await app.documents.look()
+    got = (await app.documents.fields([doc]))[doc]
+    assert got["type"] == {"value": "offer", "origin": "user", "quote": ""} and got["order_number"]["value"] == "S00042"
+    await app.store.execute("DELETE FROM document_fields")
+    await app.documents.look()  # only once
+    assert (await app.documents.fields([doc]))[doc] == {}
+
+
 def test_no_warranty_is_invented():
     assert not [f for f in details.by_rule("a.pdf", "Rechnung vom 03.11.2026\n1 Lampe 20,00 EUR") if f.name == "warranty_until"]
 
@@ -275,6 +343,24 @@ async def test_same_number_ties_and_a_wrong_tie_stays_undone(app, home):
     assert (await ask(app, tools.documents_correct, untie=link["link"]))["done"]
     await app.documents.links.by_number(known["bill.txt"])
     assert await app.documents.links.of(f"document:{known['bill.txt']}") == []
+
+
+async def test_papers_that_say_the_same_are_told_apart_from_copies_and_from_likenesses(app, home):
+    long = BILL + " ".join(f"Posten{i} Strom für den Monat" for i in range(30))
+    for name, text in (("a.txt", long), ("same.txt", long.replace("\n", "\n\n")), ("new.txt", long.replace("Posten7 ", "Posten99 ")), ("other.txt", WASHER * 4), ("short.txt", "Rechnung Nr. 88 " * 4)):
+        (home / name).write_text(text)
+    await app.documents.look()
+    known = await ids(app)
+
+    async def ties() -> set:
+        names = {v: k for k, v in known.items()}
+        return {(*sorted(names[r[side][9:]] for side in "ab"), r["relation"]) for r in await app.store.fetchall(
+            "SELECT a, b, relation FROM links WHERE ended_at IS NULL AND relation IN ('same_words', 'nearly_same')")}
+
+    assert await ties() == {("a.txt", "same.txt", "same_words"), ("a.txt", "new.txt", "nearly_same"), ("new.txt", "same.txt", "nearly_same")}
+    (home / "same.txt").write_text(" ".join(f"Ganz anderes Wort{i}" for i in range(40)))
+    await app.documents.look()
+    assert await ties() == {("a.txt", "new.txt", "nearly_same")}
 
 
 async def test_one_product_gathers_its_papers(app, home):

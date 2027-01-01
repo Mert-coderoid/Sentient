@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from sentient import paths
-from sentient.documents import details, survey
+from sentient.documents import details, einvoice, survey
 from sentient.documents.links import Links
 from sentient.documents.moves import Moves
 from sentient.files.extract import IMAGE_SUFFIXES
@@ -45,6 +45,7 @@ READ_PER_LOOK, READ_S = 120, 600     # files whose words are read in one look wh
 BUSY_FILES, BUSY_PIECES = 40, 48     # and while they work: a new download is there soon, an old pile waits
 PIECE, PIECES, EMBED = 1200, 60, 16
 TRIES, RECENT_DAYS = 2, 14
+RULES = 1  # raised when the rules learn something, so that what is known already is looked at once more
 NEAR = 0.55
 MINE = ("type", "sender", "recipient", "product", "day", "amount", "deadline", "task", "warranty_until")  # what the user may set
 
@@ -76,6 +77,7 @@ class DocumentService(Service):
         from sentient.documents.tools import DocumentsPlugin, TidyPlugin
 
         await self.app.store.db.executescript(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
+        await self.app.store.ensure_column("documents", "rules", "INTEGER NOT NULL DEFAULT 0")
         await self.app.store.db.commit()
         for plugin in (DocumentsPlugin, TidyPlugin):
             if self.app.registry.plugin(plugin.id) is None:
@@ -164,7 +166,7 @@ class DocumentService(Service):
     # ------------------------------------------------------------------ their words
     async def _read_new(self, began: float) -> int:
         rows = await self.app.store.fetchall(
-            "SELECT d.id, d.name, d.kind, d.hash, (SELECT path FROM document_places p WHERE p.doc = d.id AND p.hash = d.hash LIMIT 1) AS path FROM documents d"
+            "SELECT d.id, d.name, d.kind, d.hash, d.asked_at, (SELECT path FROM document_places p WHERE p.doc = d.id AND p.hash = d.hash LIMIT 1) AS path FROM documents d"
             " WHERE d.read_hash != d.hash ORDER BY d.asked_at IS NULL, d.kind IN ('.jpg','.jpeg','.png','.webp','.heic'), d.first_seen DESC LIMIT ?", (READ_PER_LOOK if self.app.signals.user_away else BUSY_FILES,))
         done = 0
         for r in rows:
@@ -174,6 +176,18 @@ class DocumentService(Service):
                 break
             await self._read(r)
             done += 1
+        for r in await self.app.store.fetchall(
+                "SELECT d.id, d.name, d.kind, d.hash, d.asked_at, (SELECT path FROM document_places p WHERE p.doc = d.id AND p.hash = d.hash LIMIT 1) AS path FROM documents d"
+                " WHERE d.state = 'read' AND d.read_hash = d.hash AND d.rules < ? ORDER BY d.first_seen DESC LIMIT ?", (RULES, READ_PER_LOOK)):
+            if time.monotonic() - began > READ_S or self.app.stopped:
+                break
+            if r["path"] is not None:
+                await self._facts(r, await self.text(r["id"]))
+                done += 1
+        if done:
+            here = await self.app.store.fetchall("SELECT id, read_hash FROM documents WHERE state = 'read' AND EXISTS (SELECT 1 FROM document_places p WHERE p.doc = documents.id)")
+            texts = {t["hash"]: t["text"] for t in await self.words.fetchall("SELECT hash, text FROM texts")}
+            await self.links.by_words({r["id"]: texts.get(r["read_hash"], "") for r in here})
         await self._embed()
         return done
 
@@ -204,7 +218,24 @@ class DocumentService(Service):
             await self._keep(r["id"], [], "source")
             return
         await self._keep_words(r["hash"], r["name"], text)
-        fields = details.by_rule(r["name"], text)
+        await self._facts(r, text)
+
+    async def _facts(self, r: Any, text: str) -> None:
+        """What rules find in the words, and what the file says in data made for programs, which goes first."""
+        found = {f.name: f for f in details.by_rule(r["name"], text)}
+        if r["kind"] == ".pdf":
+            try:
+                data = await asyncio.to_thread(Path(r["path"]).read_bytes)
+            except OSError:
+                return  # tried again at the next look
+            if (root := await asyncio.to_thread(einvoice.embedded, data)) is not None:
+                inside = {f.name: f for f in einvoice.fields(root, found["type"].value)}
+                found |= inside
+                await self.links.by_fields(r["id"], {k: {"value": f.value, "origin": f.origin, "quote": f.quote} for k, f in inside.items()})
+                if inside["type"].value != "invoice" and r["asked_at"] is None and {"sender", "recipient", "amount"} <= inside.keys():
+                    await self.app.store.execute("UPDATE documents SET deep_hash = hash WHERE id = ?", (r["id"],))  # the model could add nothing
+        fields = list(found.values())
+        await self.app.store.execute("UPDATE documents SET rules = ? WHERE id = ?", (RULES, r["id"]))
         for origin in ("guess", "source"):
             await self._keep(r["id"], [f for f in fields if f.origin == origin], origin)
         await self.links.by_number(r["id"])
