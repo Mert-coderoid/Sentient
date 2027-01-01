@@ -12,6 +12,8 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from sentient.find import passage_id
+
 SECRET, PRIVATE = "Ahorn-4471-kx", "zeytinyagi"  # a password in a note, a word that stands only in the project kept back
 NOW = datetime.now(UTC).replace(microsecond=0)
 
@@ -152,14 +154,22 @@ async def settle(app: Any, home: Path) -> None:
 
 
 async def cases(app: Any) -> list[dict]:
-    """:data:`CASES` with the places the items got, and each question with its two other wordings."""
+    """:data:`CASES` with the ids the records got, and each question with its two other wordings."""
     docs = {r["path"].rsplit("/", 1)[-1]: r["doc"] for r in await app.store.fetchall("SELECT path, doc FROM document_places")}
+    records = {source: await app.store.fetchall(sql) for source, sql in (
+        ("duty", "SELECT key AS id, text, '' AS heading FROM signals"), ("event", "SELECT ref AS id, text, '' AS heading FROM signal_events"),
+        ("memory", "SELECT CAST(id AS TEXT) AS id, content AS text, '' AS heading FROM facts"))}
+    records["file"] = [{"id": passage_id(str(Path(r["path"]) / r["rel"]), r["heading"], r["text"]), "heading": r["heading"], "text": r["text"]} for r in await app.store.fetchall(
+        "SELECT o.path, f.rel, c.heading, c.text FROM folder_chunks c JOIN folder_files f ON f.id = c.file_id JOIN folders o ON o.id = c.folder_id")]
     out = []
     for c in CASES:
-        one = {"source": c["source"], "text": c.get("text", ""), "questions": c["questions"], "where": c.get("where"), "also": {k: [v for o, v in c["questions"].items() if o != k] for k in c["questions"]}}
+        one = {"source": c["source"], "questions": c["questions"], "also": {k: [v for o, v in c["questions"].items() if o != k] for k in c["questions"]}}
         if "name" in c:
-            one |= {"where": docs[c["name"]], "same": [docs[n] for n in c.get("same", ())]}
-        if "heading" in c:
-            one["heading"] = c["heading"]
+            one["ids"] = [docs[n] for n in (c["name"], *c.get("same", ()))]
+        elif "where" in c:
+            one["ids"] = [c["where"]]
+        else:
+            one["ids"] = [r["id"] for r in records[c["source"]] if (r["heading"].endswith(c["heading"]) if "heading" in c else r["text"] == c["text"])]
+        assert one["ids"], c
         out.append(one)
     return out

@@ -38,7 +38,7 @@ async def answer(app: Any, ask: str) -> tuple[str, str]:
 
 
 async def run(*, model: str = "", trials: int = 1, llm: Any = None, saved: SentientConfig | None = None, log: Any = print) -> dict:
-    """``{scenarios: [...], search: {...}, used: {...}}``. ``llm`` stands in for every model (tests)."""
+    """``{scenarios: [...], search: {way: {...}}, used: {...}}``. ``llm`` stands in for every model (tests)."""
     from sentient.app import SentientApp
 
     saved = saved or load_config()
@@ -58,7 +58,10 @@ async def run(*, model: str = "", trials: int = 1, llm: Any = None, saved: Senti
             await world.settle(app, home)
             ready = time.monotonic() - began
             rows = []
-            found = search.table(await search.run(app, await world.cases(app), ("note", "document", "duty", "event", "memory", "file"), ("tr", "de", "en")))
+            cases, found = await world.cases(app), {}
+            config.signals.translator_url, config.signals.search_languages = saved.signals.translator_url, ["tr", "de", "en"]
+            for way in [w for w in search.WAYS if w != "local" or saved.signals.translator_url]:
+                found[way] = search.table(await search.run(app, cases, ("note", "document", "duty", "event", "memory", "file"), ("tr", "de", "en"), at_once=1 if way == "local" else 4, way=way))
             for s in SCENARIOS:
                 row: dict[str, Any] = {"id": s.id, "area": s.area}
                 if model:  # first, while nothing has been corrected by the checks below

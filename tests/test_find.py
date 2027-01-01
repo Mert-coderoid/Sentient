@@ -16,8 +16,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 import sentient
+from sentient import find
 from sentient.app import SentientApp
 from sentient.ask_tools import find_everywhere, open_source
+from sentient.find import Find, Item
 from sentient.gateway import mcp_token
 from sentient.gateway.app import create_app
 from sentient.gateway.routes import find as find_routes
@@ -375,6 +377,59 @@ async def test_the_same_words_from_two_sources_are_one_proof(work):
         await work.store.execute("INSERT INTO signal_events (ref, source, project, private, at, text, stage, address, mine, first_seen) VALUES (?, ?, 'garden', 0, '2027-01-02T00:00:00+00:00', ?, '', '', 1, '2027-01-02')",
                                  (ref, ref.split(":")[0], text))
     assert len([i for i in (await work.find.search(f"{WORD} boxes wall"))["results"] if text in i["text"]]) == 1
+
+
+async def test_people_papers_and_days_with_the_same_words_stay_apart(work):
+    same = f"Please think of the {WORD} meeting on Tuesday at ten in the big room"
+    for n, who in (("1", "Ann"), ("2", "Tom")):
+        await work.handset.store.execute("INSERT INTO phone_chats (id, app, name, is_group) VALUES (?, 'chat.app', ?, 0)", (n, who))
+        await work.handset.store.execute("INSERT INTO phone_messages (chat, who, text, at, late) VALUES (?, ?, ?, '2027-01-03T12:00:00+00:00', 0)", (n, who, same))
+        await work.store.execute("INSERT INTO signals (key, kind, source, project, person, text, private, value, mark, first_seen, last_seen, since) VALUES (?, 'asked_of_you', 'mail', '', ?, ?, 0, 0.5, 'm', '2027-01-01', '2027-01-01', '2027-01-01')", (f"d{n}", who, same))
+        await work.store.execute("INSERT INTO signal_meetings (id, start, end, all_day, title, private, people, mark, first_seen) VALUES (?, ?, ?, 0, ?, 0, '', '', '')", (n, f"2027-01-0{n}T09:00:00+00:00", f"2027-01-0{n}T10:00:00+00:00", f"{WORD} weekly"))
+    found = await work.find.search(f"{WORD} meeting Tuesday")
+    assert {i["person"] for i in by(found, "phone") if same in i["text"]} == {"Ann", "Tom"}
+    told = {(i["person"], s["id"]) for i in by(found, "phone") for s in i["same_in"]}
+    assert told == {("Ann", "d1"), ("Tom", "d2")}  # what each of them asks for repeats their own message, never the other's
+    assert {i["id"] for i in by(found, "calendar")} == {"1", "2"}
+    again = await work.find.search(f"{WORD} meeting Tuesday", also=[f"{WORD} weekly room", f"{WORD} Dienstag"])
+    ids = [(i["source"], i["id"]) for i in again["results"]]
+    assert len(ids) == len(set(ids)) and all(i for _, i in ids)  # one record found by several wordings is one result
+
+
+def test_papers_that_begin_alike_stay_two_and_an_event_joins_its_own_commit_only():
+    def once(*items):
+        return [(i.id, i.same_in) for _, _, i in Find._once([(1.0 - n / 10, "", i) for n, i in enumerate(items)], {(i.source, i.id): i.text for i in items})]
+
+    head = "General terms and conditions of Nordfunk Ltd " * 5
+    assert len(once(*(Item("document", "", "scan", head + x, open={"document": x}, id=x) for x in "ab"))) == 2
+    event = Item("event", "git", "", "Fix the label", project="garden", id="commit:1234567890ab")
+    commits = [Item("commit", "", "", "Fix the label", project="garden", open={"commit": ["garden", sha]}, id=f"garden@{sha}") for sha in ("7654321", "1234567")]
+    assert once(event, *commits) == [("garden@1234567", [{"source": "event", "id": "commit:1234567890ab"}]), ("garden@7654321", [])]
+    said = "A sentence that is long enough to be no chance at all"
+    assert len(once(Item("phone", "", "", said, person="Ann", id="1"), Item("duty", "", "", said, person="Tom", id="1"))) == 2
+    assert len(once(Item("phone", "", "", said, person="Ann", id="1"), Item("duty", "", "", said, person="Ann", id="1"))) == 1
+
+
+async def test_without_other_wordings_the_model_on_this_computer_gives_them(work, monkeypatch):
+    asked = []
+
+    async def translate(client, url, text, language):
+        asked.append(language)
+        if language == "German":
+            raise find.NotJudged("the same words")
+        return WORD
+
+    monkeypatch.setattr(find, "translate", translate)
+    cfg = work.config.signals
+    assert not by(await work.find.search("zirkonyum", local=True), "duty") and asked == []  # switched off
+    cfg.translator_url, cfg.search_languages, work.config.assistant.language = "http://127.0.0.1:1", ["tr", "de", "en"], "tr"
+    for _ in range(2):
+        assert by(await work.find.search("zirkonyum", local=True), "duty")
+    assert asked == ["Turkish", "German", "English"]  # each question once
+    await work.find.search("zirkonyum", also=["something"], local=True)
+    await work.find.search("4711 22", local=True)
+    cfg.translator_url = "http://somewhere.example:1"
+    assert (await work.find.search("raflar", local=True))["unavailable"] == {} and asked == ["Turkish", "German", "English"]  # never off this computer
 
 
 def test_one_mail_search_asks_for_every_wording(monkeypatch):

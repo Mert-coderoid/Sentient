@@ -1714,6 +1714,10 @@ class SignalsConfig(BaseModel):
         "http://127.0.0.1:8791. Small models judge well but write many languages badly. Empty: only what already is in "
         "your language is told.",
     )
+    search_languages: list[str] = Field(
+        default_factory=list, description="Languages your texts are in, for example tr, de, en. With a translation model, a question in "
+        "the chat is also looked for in these when the chat's model gives no other wording. Empty: only as it was asked.",
+    )
     browser_histories: list[str] = Field(
         default_factory=list,
         description="History files of Chromium browsers (a * covers every profile). Page titles are compared with your "

@@ -71,7 +71,8 @@ async def find_everywhere(ctx: ToolContext, words: str = "", person: str = "", s
         shown.append({k: v for k, v in {
             "ref": _ref(item["source"], item["open"]) if set(item["open"]) & {"file", "meeting", "session", "mail", "document", "note", "task", "commit"} else None,
             "source": item["source"], "kind": item["kind"], "at": item["at"][:16], "project": item["project"], "person": item["person"][:120], "document_id": item["open"].get("document"),
-            "by_the_user": item["mine"] or None, "title": item["title"][:160], "text": item["text"][:TEXT_CHARS], "only_similar": item["near"] or None}.items() if v})
+            "by_the_user": item["mine"] or None, "title": item["title"][:160], "text": item["text"][:TEXT_CHARS], "only_similar": item["near"] or None,
+            "same_words_also_in": sorted({s["source"] for s in item["same_in"]})}.items() if v})
     return {"results": shown[:SHOWN], "more": max(0, len(shown) - SHOWN), "searched": found["searched"], "unavailable": found["unavailable"], "off": found["off"],
             **({"kept_back": kept} if kept else {})}
 
@@ -135,8 +136,8 @@ def _fitted(told: dict, most: int) -> dict:
 @tool("count_up", risk=Risk.read, untrusted_output=True)
 async def count_up(ctx: ToolContext, what: str, since: str = "", until: str = "", about: str = "", ids: list[str] | None = None) -> dict:
     """Exact figures over everything that is stored. Use it, not a search, for "how much", "how many", "how long" and "how did it stand on ...".
-    `what`: "spending" (bills, per currency; `about`: one company or product. For a kind of goods leave `about` empty, pick the fitting
-    bills from the list and ask again with their `ids`), "time" (hours per project from `since`; `about`: one project), "open_work" (per client or
+    `what`: "spending" (what the user was billed, per currency; `about`: one company or product. For a kind of goods leave `about` empty, pick the
+    fitting bills from the list and ask again with their `ids`; others' bills stay out also then. `perhaps_the_users`: ask whose they are and set the recipient with documents_correct), "time" (hours per project from `since`; `about`: one project), "open_work" (per client or
     project), "promises" (what is still open from meetings), "warranties" (that end by `until`), "as_of" (what was open and what held on the day `until`).
     Days YYYY-MM-DD. Always tell the user what `covers` and `left_out` say; never add currencies together or fill a gap with a guess."""
     if _find(ctx) is None:

@@ -1,8 +1,12 @@
 """How well the one search finds what is known to be there: place of the right item, by source and by language.
 
-A case is ``{source, where, text, questions: {language: question}}``: an item that exists and questions somebody would ask
-to find it again. The cases of the made-up world are in ``world``; a file with cases from the user's own data stays on their
-computer and is given by path. Scoring is code only, never a model."""
+A case is ``{source, ids, questions: {language: question}}``: the permanent ids of the records that answer it, and questions
+somebody would ask to find them again. Equal titles or words never make a result right. The cases of the made-up world are in
+``world``; a file with cases from the user's own data stays on their computer. Scoring is code only, never a model.
+
+Each question can be asked in three ways (``WAYS``), and their numbers are never mixed: ``one`` is the question alone, which is
+all that is certain in real use; ``local`` adds what the translation model on this computer makes of it; ``prepared`` adds
+wordings a person wrote beforehand, which no running system has: the most the search could reach."""
 
 from __future__ import annotations
 
@@ -14,35 +18,24 @@ from collections.abc import Iterable
 from typing import Any
 
 SHOWN = 14  # as many as the chat gets to see
-PLACES = {"file": "file", "meeting": "meeting", "document": "document", "note": "note", "task": "task", "commit": "commit", "session": "session"}
-
-
-def _flat(text: str) -> str:
-    return " ".join(str(text).split()).strip("… ")
+WAYS = ("one", "local", "prepared")
 
 
 def is_it(case: dict, item: dict) -> bool:
-    """Whether a result is the item the question was written for. One without a place of its own is known by its words."""
-    if item["source"] != case["source"]:
-        return False
-    if "heading" in case:
-        return case["heading"] in item["title"]
-    if key := PLACES.get(case["source"]):
-        place = item["open"].get(key)
-        if key == "commit":
-            return bool(place) and place[0] == case["where"][0] and str(place[1])[:7] == str(case["where"][1])[:7]
-        return place == case["where"] or place in case.get("same", [])
-    return bool(said := _flat(item["text"])) and said[:200] in _flat(case["text"])
+    """Whether a result is the very record the question was written for, or one that stands for it."""
+    if case["source"] == "session":  # a session is opened as a whole
+        return item["source"] == "session" and item["open"].get("session") in case["ids"]
+    return any(r["source"] == case["source"] and r["id"] in case["ids"] for r in (item, *item.get("same_in", ())))
 
 
-async def run(app: Any, cases: list[dict], sources: Iterable[str], languages: Iterable[str], at_once: int = 4, **search: Any) -> list[dict]:
-    """One row for each question: the place of the right item among the results (0: not there), seconds and characters shown."""
+async def run(app: Any, cases: list[dict], sources: Iterable[str], languages: Iterable[str], at_once: int = 4, way: str = "one", **search: Any) -> list[dict]:
+    """One row for each question, asked one ``way``: the place of the right item among the results (0: not there), seconds and characters shown."""
     gate = asyncio.Semaphore(at_once)
 
     async def one(case: dict, language: str) -> dict:
         async with gate:
             began = time.perf_counter()
-            found = (await app.find.search(case["questions"][language], sources=sources, **({"also": case["also"][language]} if "also" in case else {}), **search))["results"]
+            found = (await app.find.search(case["questions"][language], sources=sources, also=case["also"][language] if way == "prepared" else (), local=way == "local", **search))["results"]
             took = time.perf_counter() - began
         place = next((n for n, item in enumerate(found, 1) if is_it(case, item)), 0)
         return {"source": case["source"], "language": language, "place": place, "s": took, "chars": sum(len(i["text"][:320]) for i in found[:SHOWN])}

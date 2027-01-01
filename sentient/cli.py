@@ -675,11 +675,11 @@ def bench_assistant(
         return
     out = out or Path(harness.__file__).parents[2] / ".test-homes" / "bench-assistant.json"
     result = asyncio.run(harness.run(model=model or "", trials=trials, log=console.print))
-    table = Table(title="finding things again, made-up data")
-    for head in ("", "questions", "first", "in 5", "shown", "mrr", "s"):
+    table = Table(title="finding things again, made-up data (prepared: with wordings no running system has)")
+    for head in ("asked", "", "questions", "first", "in 5", "shown", "mrr", "s"):
         table.add_column(head)
-    for name, n in result["search"].items():
-        table.add_row(name, *(str(n[k]) for k in ("questions", "first", "in_5", "shown", "mrr", "s")))
+    for way, name, n in ((way, *row) for way, rows in result["search"].items() for row in rows.items()):
+        table.add_row(way, name, *(str(n[k]) for k in ("questions", "first", "in_5", "shown", "mrr", "s")))
     console.print(table)
     good = sum(r["ok"] for r in result["scenarios"])
     console.print(f"{good} of {len(result['scenarios'])} scenarios; {result['used']}")
