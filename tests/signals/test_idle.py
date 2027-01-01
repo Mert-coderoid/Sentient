@@ -159,7 +159,8 @@ async def test_papers_waiting_for_the_local_model_are_in_the_report(app, away, m
         return [{"first_seen": "2026-12-03T00:00:00"}, {"first_seen": "2026-12-01T00:00:00"}]
 
     monkeypatch.setattr(app.documents, "_deep_rows", rows)
-    monkeypatch.setattr(app.documents, "_open", True)
+    assert "documents" not in await away.queues(NOW)
+    app.config.documents.enabled = True
     got = (await away.queues(NOW))["documents"]
     assert (got["waiting"], got["oldest"]) == (2, "2026-12-01")
 

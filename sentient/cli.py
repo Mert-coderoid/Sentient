@@ -281,7 +281,10 @@ def proactivity_report(days: int = typer.Option(7, "--days", min=1, max=90, help
         core = SentientApp(load_config(), enable_background=False)
         await core.store.open()
         try:
-            return await core.signals.report(days)
+            said = await core.signals.report(days)
+            if core.config.meeting_texts.enabled:
+                said["queues_not_counted_here"] = ["meetings"]  # their file is open in the running service, whose page counts them
+            return said
         finally:
             await core.store.close()
 

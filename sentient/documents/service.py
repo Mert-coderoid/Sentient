@@ -462,7 +462,7 @@ class DocumentService(Service):
 
     async def to_read_closely(self) -> tuple[int, str]:
         """How many papers wait for the local model, and since when the oldest does."""
-        rows = await self._deep_rows(1000) if self._open else []
+        rows = await self._deep_rows(1000) if self.cfg.enabled else []  # the command line asks without opening the texts
         return len(rows), min((r["first_seen"] for r in rows), default="")
 
     # ------------------------------------------------------------------ read closely, by the model on this computer
