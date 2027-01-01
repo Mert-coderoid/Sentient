@@ -3561,6 +3561,8 @@ export interface BackupOverview {
   keep: number
   snapshots_keep: number
   last_scheduled_at: ISODate | null
+  /** The newest automatic backup, restored into an empty folder to see that it can be. */
+  last_trial_restore: { at: ISODate; name: string; seconds: number } | null
   pending_restore: { source: string | null; created_at: ISODate | null; staged_at: ISODate | null; kind: BackupKind | null } | null
   last_restore: RestoreResult | null
 }

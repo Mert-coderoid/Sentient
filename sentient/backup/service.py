@@ -24,6 +24,7 @@ log = logging.getLogger(__name__)
 
 SCHEDULE_META = "backup.last_scheduled"
 FAILURE_META = "backup.failure_notified"
+TRIED_META = "backup.last_trial_restore"
 SCHEDULE_EVERY = {"daily": timedelta(days=1), "weekly": timedelta(days=7)}
 CHECK_EVERY_S = 3600
 BROWSER_SIGN_IN = {"kind": "browser", "id": "browser", "label": "Websites you signed in to in Sentient's browser"}
@@ -119,6 +120,7 @@ class BackupService(Service):
             "keep": cfg.keep,
             "snapshots_keep": cfg.snapshots_keep,
             "last_scheduled_at": await self.app.store.get_meta(SCHEDULE_META),
+            "last_trial_restore": json.loads(await self.app.store.get_meta(TRIED_META) or "null"),
             "pending_restore": self._pending(),
             "last_restore": await self.last_restore(),
         }
@@ -157,7 +159,14 @@ class BackupService(Service):
                 raise BackupError("Sentient can't write to that folder. Pick another one.") from exc
             except OSError as exc:
                 raise BackupError(f"The backup couldn't be written: {exc.strerror or exc}.") from exc
-            if kind == "scheduled":
+            if kind == "scheduled":  # a copy nobody could restore must not push an older one out
+                made_at = target / made["name"]
+                try:
+                    tried = await asyncio.to_thread(archive.rehearse, made_at)
+                except (BackupError, OSError) as exc:
+                    made_at.unlink(missing_ok=True)
+                    raise exc if isinstance(exc, BackupError) else BackupError(f"A trial restore didn't work: {exc.strerror or exc}.") from exc
+                await self.app.store.set_meta(TRIED_META, json.dumps({"at": datetime.now(UTC).isoformat(), "name": made["name"], **tried}))
                 await asyncio.to_thread(archive.prune, target, self.app.config.backups.keep, kind="scheduled")
         self._publish("backup", name=made["name"])
         return made

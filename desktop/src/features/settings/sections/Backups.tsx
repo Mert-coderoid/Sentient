@@ -259,6 +259,12 @@ export function BackupsSection({ query }: SectionProps) {
         )}
       </FormSection>
 
+      {data.last_trial_restore && (
+        <Alert tone="success" title="The newest automatic backup can be restored">
+          {`It was restored into an empty folder ${relativeTime(data.last_trial_restore.at)} and everything counted in it came back.`}
+        </Alert>
+      )}
+
       <SchemaForm section="backups" title="Automatic backups" filter={query} exclude={['backups.folder']} />
 
       <RestoreDialog info={confirm} busy={restoring} desktop={bridge.isDesktop} onCancel={() => setConfirm(null)} onConfirm={() => void doRestore()} />

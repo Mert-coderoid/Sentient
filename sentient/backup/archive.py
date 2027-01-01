@@ -59,6 +59,7 @@ DB_SIDECARS = ("-wal", "-shm", "-journal")
 BACKUP_PREFIX = "sentient-backup-"
 SNAPSHOT_PREFIX = "sentient-snapshot-"
 PENDING = "restore-pending"
+REHEARSAL = ".trial-restore-"
 LAST_RESTORE = "last-restore.json"
 KINDS = ("manual", "scheduled", "snapshot")
 
@@ -447,6 +448,31 @@ def stage_restore(archive: Path, home: Path | None = None) -> dict:
         shutil.rmtree(work, ignore_errors=True)
         raise
     return staged
+
+
+def rehearse(archive: Path, home: Path | None = None) -> dict:
+    """Restore a backup into an empty folder and look at what came back, as a real restore would do it. The data in use isn't
+    touched and the folder goes away again. Raises BackupError when something is missing or damaged."""
+    root, began = backups_root(home or paths.home()), time.monotonic()
+    root.mkdir(parents=True, exist_ok=True)
+    for left in root.glob(f"{REHEARSAL}*"):  # the computer went off in the middle of one
+        shutil.rmtree(left, ignore_errors=True)
+    manifest = read_manifest(archive)
+    with tempfile.TemporaryDirectory(prefix=REHEARSAL, dir=root) as empty:
+        there = Path(empty)
+        stage_restore(archive, there)
+        result = apply_pending_restore(there) or {}
+        if result.get("error"):
+            raise BackupError(f"A trial restore of this backup failed: {result['error']}")
+        con = sqlite3.connect(there / DB_NAME)
+        try:
+            broken = len(con.execute("PRAGMA foreign_key_check").fetchall())
+        finally:
+            con.close()
+        counts, said = _counts(there / DB_NAME, there), manifest.get("counts") or {}
+        if broken or any(counts.get(k, 0) != n for k, n in said.items()):  # an empty folder isn't in the zip
+            raise BackupError("A trial restore of this backup gave back less than was saved.")
+    return {"counts": counts, "seconds": round(time.monotonic() - began, 1)}
 
 
 _ODD_PLACE = "This backup has a file in an unexpected place, so nothing was restored."

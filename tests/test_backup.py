@@ -607,3 +607,26 @@ async def test_a_damaged_private_database_stops_the_restore(config, isolated_hom
     with pytest.raises(BackupError, match=r"can't be opened|damaged"):
         archive.stage_restore(bad)
     await app.stop()
+
+
+async def test_every_automatic_backup_is_restored_on_trial_and_a_bad_one_pushes_none_out(config, isolated_home, tmp_path, monkeypatch):
+    folder = tmp_path / "elsewhere"
+    config.backups.folder, config.backups.schedule, config.backups.keep = str(folder), "daily", 1
+    app = await _app(config)
+    try:
+        await app.memory.remember("Mia likes lime")
+        await app.backups._scheduled()
+        [good] = folder.glob("*.zip")
+        seen = (await app.backups.overview())["last_trial_restore"]
+        assert seen["name"] == good.name and seen["counts"]["memories"] == 1
+        assert not list((isolated_home / "backups").glob(".trial*")) and archive.pending_restore() is None
+        assert [f["content"] for f in await app.store.fetchall("SELECT content FROM facts")] == ["Mia likes lime"]  # in use, untouched
+        await app.store.set_meta("backup.last_scheduled", "2020-01-01T00:00:00+00:00")
+        real = archive._counts
+        with monkeypatch.context() as scoped:  # what comes back is one memory short
+            scoped.setattr(archive, "_counts", lambda db, home: real(db, home) | ({"memories": 0} if archive.REHEARSAL in str(db) else {}))
+            await app.backups._scheduled()
+        assert list(folder.glob("*.zip")) == [good]
+        assert [n for n in await app.notifications.list() if n["kind"] == "backup"]
+    finally:
+        await app.stop()
