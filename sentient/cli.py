@@ -432,7 +432,7 @@ def old_sessions(
     private: bool = typer.Option(False, "--private", help="Show private projects too. Don't use it where a model reads along."),
     limit: int = typer.Option(10, "--limit", min=1, max=50, help="How many to show."),
 ):
-    """Look something up in your old Claude Code, Codex and exported ChatGPT chats, on this computer and without a model."""
+    """Look something up in your old Claude Code, Codex and exported ChatGPT and Claude chats, on this computer and without a model."""
     from sentient.app import SentientApp
     from sentient.worklog.readers import Unavailable
 

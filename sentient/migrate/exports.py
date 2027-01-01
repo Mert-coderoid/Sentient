@@ -43,6 +43,7 @@ import json
 import re
 import zipfile
 from collections.abc import Iterator
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -429,6 +430,33 @@ def _claude_text(msg: dict) -> str:
         if text.strip():
             return text.strip()
     return str(msg.get("text") or "").strip()
+
+
+def claude_chats(path: Path) -> Iterator[tuple[str, list[tuple[str, float, str]]]]:
+    """Every conversation of a Claude export (claude.ai), in the shape of ``chatgpt_chats``."""
+    files = _Files(path)
+    try:
+        if not files.exists("conversations.json"):
+            raise ExportError("Pick the Claude export zip (or the folder you unzipped it into).")
+        convs = files.json("conversations.json")
+    finally:
+        files.close()
+    if not isinstance(convs, list) or (convs and not any(isinstance(c, dict) and "chat_messages" in c for c in convs)):
+        raise ExportError("This conversations.json isn't from Claude. Pick the Claude export zip.")
+
+    def when(*values: Any) -> float:
+        for v in values:
+            with suppress(TypeError, ValueError):
+                return datetime.fromisoformat(v).timestamp()
+        return 0.0
+
+    for n, conv in enumerate(c for c in convs if isinstance(c, dict)):
+        said = [({"human": "user"}.get(m["sender"], "assistant"), when(m.get("created_at"), conv.get("created_at")), text)
+                for m in conv.get("chat_messages") or [] if isinstance(m, dict) and m.get("sender") in ("human", "assistant") and (text := _claude_text(m))]
+        yield str(conv.get("uuid") or f"n{n}"), said
+
+
+EXPORTED = {"chatgpt": chatgpt_chats, "claude_ai": claude_chats}
 
 
 def _claude_projects(files: _Files) -> list[dict]:

@@ -187,7 +187,12 @@ class WorkLogService(Service):
         since = datetime.now(UTC) - timedelta(days=days) if days else None
         folders = {"claude_code": self.cfg.claude_code_dir, "codex": self.cfg.codex_dir}
         return await asyncio.to_thread(talks.search, self.projects(), folders, words, since=since, project=project, private=private, limit=limit,
-                                       chatgpt=self.cfg.chatgpt_export, chatgpt_shared=self.cfg.chatgpt_shared)
+                                       exported=self.exported(), exported_shared=[k for k, on in (
+                                           ("chatgpt", self.cfg.chatgpt_shared), ("claude_ai", self.cfg.claude_shared)) if on])
+
+    def exported(self) -> dict[str, str]:
+        """The exports of the user's chats elsewhere, by source."""
+        return {k: path for k, path in (("chatgpt", self.cfg.chatgpt_export), ("claude_ai", self.cfg.claude_export)) if path}
 
     async def related(self, queries: list[str], work: dict | None = None) -> list[dict]:
         """What the user noted or told Sentient earlier that matches ``queries``, found by meaning on this computer.

@@ -14,7 +14,7 @@ import re
 import subprocess
 import unicodedata
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -299,11 +299,11 @@ def _fold(text: str) -> str:
 
 
 def search(projects: Projects, folders: dict[str, str], words: str, *, since: datetime | None = None, project: str = "",
-           private: bool = False, limit: int = 10, chatgpt: str = "", chatgpt_shared: bool = False) -> dict:
+           private: bool = False, limit: int = 10, exported: dict[str, str] | None = None, exported_shared: Collection[str] = ()) -> dict:
     """What the user typed and the assistant's last words before each message that hold ``words``, the most words and the
     newest first. The transcripts are read where they are, when asked: there is no index and nothing is written down.
-    ``held_back`` counts what a private project holds, unless ``private``. ``chatgpt``: an export of the user's chats
-    there. They belong to no project, so all of them are held back until the user shares them (``chatgpt_shared``)."""
+    ``held_back`` counts what a private project holds, unless ``private``. ``exported``: where the exports of the user's chats
+    with ChatGPT and Claude lie. They belong to no project, so all of one are held back until the user shares it (``exported_shared``)."""
     terms = list(dict.fromkeys(_fold(words).split()))
     out: dict[str, Any] = {"found": [], "held_back": 0, "sessions": 0, "unreadable": 0}
     hits: list[tuple[int, str, dict]] = []
@@ -318,7 +318,7 @@ def search(projects: Projects, folders: dict[str, str], words: str, *, since: da
             name = projects.of(cwd) if cwd else ""
             if wanted and name.lower() != wanted:
                 continue
-            shared = chatgpt_shared if source == "chatgpt" else projects.is_shared(name)
+            shared = source in exported_shared if source in exports.EXPORTED else projects.is_shared(name)
             if not private and (not shared or projects.mentions_private(text)):
                 out["held_back"] += 1
                 continue
@@ -334,11 +334,11 @@ def search(projects: Projects, folders: dict[str, str], words: str, *, since: da
                 look(source, session.split("/")[-1].split(":")[-1], _turns(source, path))
             except (OSError, Unavailable):
                 out["unreadable"] += 1
-    if chatgpt and terms:
+    for source, path in (exported or {}).items() if terms else ():
         try:
-            for session, said in exports.chatgpt_chats(Path(chatgpt).expanduser()):
+            for session, said in exports.EXPORTED[source](Path(path).expanduser()) if path else ():
                 out["sessions"] += 1
-                look("chatgpt", session, ((who, datetime.fromtimestamp(at, UTC).isoformat(timespec="seconds"), "", text) for who, at, text in said))
+                look(source, session, ((who, datetime.fromtimestamp(at, UTC).isoformat(timespec="seconds"), "", text) for who, at, text in said))
         except (OSError, exports.ExportError):
             out["unreadable"] += 1
     best = max((n for n, _, _ in hits), default=0)
@@ -355,7 +355,11 @@ def search(projects: Projects, folders: dict[str, str], words: str, *, since: da
 
 
 def whole(source: str, folder: str, session: str, most: int) -> str | None:
-    """A session in plain text, its end when it is longer than ``most``: who said what, and when. Without secrets."""
+    """A session in plain text, its end when it is longer than ``most``: who said what, and when. Without secrets.
+    ``folder`` is the file of an exported chat."""
+    if source in exports.EXPORTED:
+        said = next((chat for key, chat in exports.EXPORTED[source](Path(folder).expanduser()) if key == session), None)
+        return None if said is None else hide("\n\n".join(f"{datetime.fromtimestamp(at, UTC):%Y-%m-%d %H:%M} {who}\n{text}" for who, at, text in said)[-most:])
     path = next((p for key, p in _transcripts(source, Path(folder).expanduser()).items() if key.split("/")[-1].split(":")[-1] == session), None)
     if path is None:
         return None

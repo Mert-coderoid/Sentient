@@ -541,11 +541,11 @@ def chatgpt_export(work, *chats: tuple[str, ...]) -> str:
 def test_chats_of_a_chatgpt_export_are_held_back_until_the_user_shares_them(projects, work):
     key = "sk-ant-api03-" + "a1B2" * 12
     path = chatgpt_export(work, ("Which lime fits the garden?", "A dwarf lime."), ("Globex wants lime",), (f"lime and the key {key}",))
-    kept = lookup(projects, work, "lime", chatgpt=path)
+    kept = lookup(projects, work, "lime", exported={"chatgpt": path})
     assert kept["found"] == [] and kept["held_back"] == 4 and kept["sessions"] == 3
-    mine = lookup(projects, work, "lime", chatgpt=path, private=True)
+    mine = lookup(projects, work, "lime", exported={"chatgpt": path}, private=True)
     assert len(mine["found"]) == 4 and key[:20] not in json.dumps(mine) and "asked before" not in json.dumps(mine)
-    shared = lookup(projects, work, "lime", chatgpt=path, chatgpt_shared=True)
+    shared = lookup(projects, work, "lime", exported={"chatgpt": path}, exported_shared=["chatgpt"])
     assert shared["held_back"] == 1 and "Globex" not in json.dumps(shared) and key[:20] not in json.dumps(shared)
     assert {(h["who"], h["source"], h["day"]) for h in shared["found"]} == {("user", "chatgpt", str(DAY.date())), ("assistant", "chatgpt", str(DAY.date()))}
 
@@ -554,8 +554,32 @@ def test_a_broken_export_is_counted_and_the_sessions_are_searched_all_the_same(p
     Claude(work).user("lime for the garden")
     (work / "export.zip").write_text("no zip")
     for path in (work / "export.zip", work / "gone.zip"):
-        found = lookup(projects, work, "lime", chatgpt=str(path))
-        assert found["unreadable"] == 1 and len(found["found"]) == 1
+        for source in ("chatgpt", "claude_ai"):
+            found = lookup(projects, work, "lime", exported={source: str(path)})
+            assert found["unreadable"] == 1 and len(found["found"]) == 1
+
+
+def claude_export(work, *chats: tuple[str, ...]) -> str:
+    """An export as claude.ai makes it: newer ones keep the words in blocks, older ones in ``text``."""
+    at = DAY.isoformat().replace("+00:00", "Z")
+    out = [{"uuid": f"chat{c}", "name": "t", "created_at": at, "chat_messages": [
+        {"sender": "assistant" if n % 2 else "human", "created_at": at, **({"text": text} if c % 2 else {"text": "", "content": [{"type": "thinking", "thinking": "lime?"}, {"type": "text", "text": text}]})}
+        for n, text in enumerate(said)]} for c, said in enumerate(chats)]
+    with zipfile.ZipFile(work / "claude.zip", "w") as z:
+        z.writestr("conversations.json", json.dumps(out))
+    return str(work / "claude.zip")
+
+
+def test_chats_of_a_claude_export_are_searched_here_and_shared_on_their_own(projects, work):
+    both = {"chatgpt": chatgpt_export(work, ("lime from the other one",)), "claude_ai": claude_export(work, ("Which lime fits the garden?", "A dwarf lime."), ("old lime",))}
+    kept = lookup(projects, work, "lime", exported=both)
+    assert kept["found"] == [] and (kept["held_back"], kept["sessions"]) == (4, 3)
+    mine = lookup(projects, work, "lime", exported=both, private=True)
+    assert sorted((h["source"], h["who"], h["text"]) for h in mine["found"]) == [
+        ("chatgpt", "user", "lime from the other one"), ("claude_ai", "assistant", "A dwarf lime."), ("claude_ai", "user", "Which lime fits the garden?"), ("claude_ai", "user", "old lime")]
+    assert {h["source"] for h in lookup(projects, work, "lime", exported=both, exported_shared=["claude_ai"])["found"]} == {"claude_ai"}
+    assert talks.whole("claude_ai", both["claude_ai"], "chat0", 5000).endswith("assistant\nA dwarf lime.")
+    assert talks.whole("claude_ai", both["claude_ai"], "gone", 5000) is None and "other one" in talks.whole("chatgpt", both["chatgpt"], "chat0", 5000)
 
 
 # ---------------------------------------------------------------- which project it is about
