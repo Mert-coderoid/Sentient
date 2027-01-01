@@ -32,7 +32,8 @@ CREATE INDEX IF NOT EXISTS idx_document_history_doc ON document_history(doc);
 CREATE TABLE IF NOT EXISTS document_fields (
     id INTEGER PRIMARY KEY, doc TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL,
     origin TEXT NOT NULL,                        -- guess | source: a rule read it there | model: the local model, checked against the text | user
-    quote TEXT NOT NULL DEFAULT '', at TEXT NOT NULL, ended_at TEXT
+    quote TEXT NOT NULL DEFAULT '', at TEXT NOT NULL, ended_at TEXT,
+    hash TEXT NOT NULL DEFAULT ''                -- the newest version it was found in; "" for the user's word
 );
 CREATE INDEX IF NOT EXISTS idx_document_fields_doc ON document_fields(doc, name) WHERE ended_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_document_fields_value ON document_fields(name, value) WHERE ended_at IS NULL;
@@ -40,7 +41,8 @@ CREATE INDEX IF NOT EXISTS idx_document_fields_value ON document_fields(name, va
 -- People, organisations, products and other things that documents, mails and duties are about.
 CREATE TABLE IF NOT EXISTS things (
     id TEXT PRIMARY KEY, kind TEXT NOT NULL,     -- person | organisation | product | project | place | event
-    name TEXT NOT NULL, fold TEXT NOT NULL, origin TEXT NOT NULL, at TEXT NOT NULL, merged_into TEXT
+    name TEXT NOT NULL, fold TEXT NOT NULL, origin TEXT NOT NULL, at TEXT NOT NULL, merged_into TEXT,
+    form TEXT NOT NULL DEFAULT ''                -- legal form and country, apart from the name: Orion GmbH is not Orion AG
 );
 CREATE INDEX IF NOT EXISTS idx_things_fold ON things(kind, fold);
 -- A tie between two of them: "document:<id>", "thing:<id>", "duty:<key>", "mail:<conversation>", "meeting:<file>", "project:<name>", "commit:<project>@<hash>".
@@ -51,6 +53,10 @@ CREATE TABLE IF NOT EXISTS links (
 );
 CREATE INDEX IF NOT EXISTS idx_links_a ON links(a) WHERE ended_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_links_b ON links(b) WHERE ended_at IS NULL;
+-- What a tie rests on: "field:sender", "number:<which one>", "project:folder", "words", "user". It holds while one of them does.
+CREATE TABLE IF NOT EXISTS link_grounds (
+    link INTEGER NOT NULL, ground TEXT NOT NULL, origin TEXT NOT NULL, why TEXT NOT NULL DEFAULT '', at TEXT NOT NULL, ended_at TEXT, PRIMARY KEY (link, ground)
+);
 
 CREATE TABLE IF NOT EXISTS document_collections (name TEXT PRIMARY KEY, wanted TEXT NOT NULL, at TEXT NOT NULL);
 

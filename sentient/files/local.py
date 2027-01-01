@@ -134,7 +134,7 @@ def _run(command: list[str], timeout: int) -> str:
     return done.stdout
 
 
-def _main(path: str, seconds: str, memory: str) -> None:
+def _main(path: str, seconds: str, memory: str, max_chars: str = "20000") -> None:
     """For a file from outside: in a process of its own with little priority, time, memory and disk."""
     try:
         import resource
@@ -145,11 +145,11 @@ def _main(path: str, seconds: str, memory: str) -> None:
     except ImportError:  # Windows: only the parent's clock limits it
         pass
     try:
-        text = read_text(Path(path), max_chars=20_000)
+        text = read_text(Path(path), max_chars=int(max_chars))
     except (Unreadable, MemoryError):
         raise SystemExit(1) from None
     sys.stdout.buffer.write(text.encode("utf-8", errors="replace"))
 
 
 if __name__ == "__main__":
-    _main(*sys.argv[1:4])
+    _main(*sys.argv[1:5])

@@ -116,3 +116,9 @@ async def test_the_model_sees_the_file_and_no_duty_rests_on_it_alone(app, local,
     await app.signals._understand(Found(conversations=[conversation(1)]), set(), NOW)
     assert any("deliver the lime" in t and "a.txt" in t for t in local.texts)
     assert await app.store.fetchall("SELECT * FROM signals") == []
+
+
+def test_a_long_file_is_read_up_to_the_limit_asked_for():
+    data = ("many words in a line\n" * 3000).encode()
+    assert len(attachments.words("a.txt", data)[0]) in range(19_990, 20_001)
+    assert len(attachments.words("a.txt", data, 50_000)[0]) in range(49_990, 50_001)

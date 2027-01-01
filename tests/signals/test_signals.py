@@ -18,7 +18,7 @@ from sentient.proactivity.service import SuggestionError
 from sentient.signals import readers
 from sentient.signals.dates import due_days, named_days
 from sentient.signals.judge import CONVERSATION_CHARS, Message, NotJudged, fit
-from sentient.signals.ledger import references
+from sentient.signals.ledger import Ledger, references
 from sentient.signals.readers import Conversation, Event, Found, Line, Mailbox, Note
 from sentient.worklog.readers import Projects, Unavailable
 from tests.signals.conftest import signal
@@ -321,6 +321,19 @@ async def test_a_private_event_never_supports_a_shared_duty(app, local):
     await look(app, NOW + timedelta(days=1), events=[Event("mail:y:1", "mail", "", True, (NOW + timedelta(days=1)).isoformat(),
                                                            "Fix the plan export for the garden", "told", "ann@acme.test")])
     assert await app.store.fetchall("SELECT * FROM signal_evidence") == []
+
+
+@pytest.mark.parametrize(("number", "address", "project", "linked"), [
+    ("#42", "chat-of-ann", "", False), ("#42", "chat-of-bob", "", True), ("#42", "chat-of-ann", "garden", False), ("4f2a9c1b", "chat-of-ann", "", True)])
+async def test_a_number_says_something_only_where_it_was_given(app, local, number, address, project, linked):
+    """Two talks without a project both speak of #42: that is one matter only between the same two people. A commit is one everywhere."""
+    at = (NOW - timedelta(days=2)).isoformat()
+    ledger = Ledger(app, None, None, NOW)
+    await ledger.open(key="phone:1:a", kind="waiting_on_them", source="phone", project="", private=True, text=f"Bob sends the parts for {number}", quote="", since=at, due="",
+                      person="Bob", address="chat-of-bob", done_when="their_reply")
+    duty = await app.store.fetchone("SELECT * FROM signals")
+    event = Event("phone:2:b", "phone", project, True, NOW.isoformat(), f"the roof for {number} is painted", "told", address, mine=False)
+    assert (ledger._likeness(duty, event, None) is not None) is linked
 
 
 def test_references():

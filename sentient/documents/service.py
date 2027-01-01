@@ -30,6 +30,7 @@ from sentient.outgoing.secret_text import mask
 from sentient.services import Service
 from sentient.signals import attachments
 from sentient.signals.judge import NotJudged
+from sentient.signals.ledger import Ledger, close
 from sentient.signals.texts import say
 from sentient.store.db import Store, new_id
 
@@ -43,9 +44,11 @@ CREATE VIRTUAL TABLE IF NOT EXISTS piece_words USING fts5(name, text, tokenize='
 """
 READ_PER_LOOK, READ_S = 120, 600     # files whose words are read in one look while the user is away, and how long it may take
 BUSY_FILES, BUSY_PIECES = 40, 48     # and while they work: a new download is there soon, an old pile waits
-PIECE, PIECES, EMBED = 1200, 60, 16
+PIECE, PIECES, EMBED = 1200, 500, 16
+MOST_CHARS, FILE_S = 400_000, 120    # about 150 full pages; what was cut off is said, never passed over
+TABLES, TABLE_PIECES, WORDS_ONLY = {".xlsx", ".xlsm", ".xls", ".ods", ".csv"}, 10, "words only"  # a thousand rows mean nothing to the embedding model
 TRIES, RECENT_DAYS = 2, 14
-RULES = 2  # raised when the rules learn something, so that what is known already is looked at once more
+RULES = 3  # raised when the rules learn something, so that what is known already is looked at once more
 NEAR = 0.55
 MINE = ("type", "sender", "recipient", "product", "day", "amount", "deadline", "task", "warranty_until")  # what the user may set
 
@@ -77,7 +80,9 @@ class DocumentService(Service):
         from sentient.documents.tools import DocumentsPlugin, TidyPlugin
 
         await self.app.store.db.executescript(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
-        await self.app.store.ensure_column("documents", "rules", "INTEGER NOT NULL DEFAULT 0")
+        for table, column, kind in (("documents", "rules", "INTEGER NOT NULL DEFAULT 0"), ("things", "form", "TEXT NOT NULL DEFAULT ''"), ("document_fields", "hash", "TEXT NOT NULL DEFAULT ''")):
+            await self.app.store.ensure_column(table, column, kind)
+        await self.links.older_ties()
         await self.app.store.db.commit()
         for plugin in (DocumentsPlugin, TidyPlugin):
             if self.app.registry.plugin(plugin.id) is None:
@@ -90,6 +95,8 @@ class DocumentService(Service):
         file.touch(mode=0o600)
         await self.words.open()
         await self.words.db.executescript(WORDS)
+        await self.words.ensure_column("texts", "most", "INTEGER NOT NULL DEFAULT 20000")  # how much of it was read at most
+        await self._read_again()
         self._open = True
         await self.moves.recover()
         if self.app.enable_background:
@@ -188,13 +195,14 @@ class DocumentService(Service):
             here = await self.app.store.fetchall("SELECT id, read_hash FROM documents WHERE state = 'read' AND EXISTS (SELECT 1 FROM document_places p WHERE p.doc = documents.id)")
             texts = {t["hash"]: t["text"] for t in await self.words.fetchall("SELECT hash, text FROM texts")}
             await self.links.by_words({r["id"]: texts.get(r["read_hash"], "") for r in here})
+            await self._out_of_index()
         await self._embed()
         return done
 
     async def _read(self, r: Any) -> None:
         text, why, state = "", details.keep_out(r["name"], ""), "kept_out"
         if not why:
-            known = await self.words.fetchone("SELECT text FROM texts WHERE hash = ?", (r["hash"],))
+            known = await self.words.fetchone("SELECT text FROM texts WHERE hash = ? AND (most >= ? OR length(text) < most - 100)", (r["hash"], MOST_CHARS))
             if known:
                 text = known["text"]
             else:
@@ -202,7 +210,7 @@ class DocumentService(Service):
                     data = await asyncio.to_thread(Path(r["path"]).read_bytes)
                 except OSError:
                     return  # tried again at the next look
-                text, why = await asyncio.to_thread(attachments.words, r["name"], data)
+                text, why = await asyncio.to_thread(attachments.words, r["name"], data, MOST_CHARS, FILE_S)
             if out := details.keep_out(r["name"], text):
                 text, why = "", out
             elif why:
@@ -215,7 +223,10 @@ class DocumentService(Service):
         await self.app.store.execute("UPDATE documents SET state = ?, why = ?, read_hash = ? WHERE id = ?", (state, why, r["hash"], r["id"]))
         if state != "read":
             await self._drop_words(r["hash"])
-            await self._keep(r["id"], [], "source")
+            if state == "kept_out":  # one that only can't be read says nothing against what was known
+                for origin in ("guess", "source", "model"):
+                    await self._keep(r["id"], [], origin)
+                await self._ties(r["id"])
             return
         await self._keep_words(r["hash"], r["name"], text)
         await self._facts(r, text)
@@ -231,33 +242,56 @@ class DocumentService(Service):
             if (root := await asyncio.to_thread(einvoice.embedded, data)) is not None:
                 inside = {f.name: f for f in einvoice.fields(root, found["type"].value)}
                 found |= inside
-                await self.links.by_fields(r["id"], {k: {"value": f.value, "origin": f.origin, "quote": f.quote} for k, f in inside.items()})
                 if inside["type"].value != "invoice" and r["asked_at"] is None and {"sender", "recipient", "amount"} <= inside.keys():
                     await self.app.store.execute("UPDATE documents SET deep_hash = hash WHERE id = ?", (r["id"],))  # the model could add nothing
         fields = list(found.values())
         await self.app.store.execute("UPDATE documents SET rules = ? WHERE id = ?", (RULES, r["id"]))
         for origin in ("guess", "source"):
-            await self._keep(r["id"], [f for f in fields if f.origin == origin], origin)
-        await self.links.by_number(r["id"])
-        parties = "\n".join(f.value for f in fields if f.name in ("recipient", "sender") and f.origin == "source")
-        await self.links.to_project(r["id"], f"{r['name']}\n{text[:20_000]}", r["path"], parties)
+            await self._keep(r["id"], [f for f in fields if f.origin == origin], origin, r["hash"])
+        await self._ties(r["id"], text, r["path"])
+
+    async def _ties(self, doc: str, text: str = "", path: str = "") -> None:
+        """What is known about it now, and only that, says what it is tied to. Every change of a field ends here."""
+        r = await self.app.store.fetchone("SELECT name, (SELECT path FROM document_places p WHERE p.doc = d.id ORDER BY length(path) LIMIT 1) AS path FROM documents d WHERE id = ?", (doc,))
+        fields = (await self.fields([doc]))[doc]
+        await self.links.by_fields(doc, fields)
+        await self.links.by_number(doc)
+        parties = "\n".join(f["value"] for k in ("recipient", "sender") if (f := fields.get(k)) and f["origin"] in ("source", "user"))
+        await self.links.to_project(doc, f"{r['name']}\n{(text or await self.text(doc))[:20_000]}", path or r["path"] or "", parties)
 
     async def _keep_words(self, digest: str, name: str, text: str) -> None:
-        if await self.words.fetchone("SELECT 1 FROM texts WHERE hash = ?", (digest,)):
+        if await self.words.fetchone("SELECT 1 FROM pieces WHERE hash = ?", (digest,)):
             return
         db = self.words.db
-        await db.execute("INSERT INTO texts(hash, text) VALUES(?,?)", (digest, text))
-        for piece in _pieces(text):
-            row = await db.execute("INSERT INTO pieces(hash, text) VALUES(?,?)", (digest, piece))
+        await db.execute("INSERT INTO texts(hash, text, most) VALUES(?,?,?) ON CONFLICT(hash) DO UPDATE SET text = excluded.text, most = excluded.most", (digest, text, MOST_CHARS))
+        table = Path(name).suffix.lower() in TABLES
+        for n, piece in enumerate(_pieces(text)):
+            row = await db.execute("INSERT INTO pieces(hash, text, model) VALUES(?,?,?)", (digest, piece, WORDS_ONLY if table and n >= TABLE_PIECES else ""))
             await db.execute("INSERT INTO piece_words(rowid, name, text) VALUES(?,?,?)", (row.lastrowid, name.replace("_", " "), piece))
         await db.commit()
 
+    async def _read_again(self) -> None:
+        """Long papers that an earlier version read only the beginning of. One that isn't there any more keeps what it has."""
+        for t in await self.words.fetchall("SELECT hash FROM texts WHERE most < ? AND length(text) >= most - 100", (MOST_CHARS,)):
+            r = await self.app.store.execute("UPDATE documents SET read_hash = '', deep_hash = CASE WHEN deep_hash = hash THEN deep_hash ELSE '' END WHERE read_hash = ? AND EXISTS (SELECT 1 FROM document_places p WHERE p.hash = documents.hash)", (t["hash"],))
+            if r.rowcount:
+                await self._from_index(t["hash"])
+
+    async def _from_index(self, digest: str) -> None:
+        await self.words.db.execute("DELETE FROM piece_words WHERE rowid IN (SELECT id FROM pieces WHERE hash = ?)", (digest,))
+        await self.words.db.execute("DELETE FROM pieces WHERE hash = ?", (digest,))
+        await self.words.db.commit()
+
+    async def _out_of_index(self) -> None:
+        """Versions nobody has any more aren't searched, and take no place among the nearest. Their text stays, to say what changed."""
+        now = {r["read_hash"] for r in await self.app.store.fetchall("SELECT DISTINCT read_hash FROM documents")}
+        for r in await self.words.fetchall("SELECT DISTINCT hash FROM pieces"):
+            if r["hash"] not in now:
+                await self._from_index(r["hash"])
+
     async def _drop_words(self, digest: str) -> None:
-        db = self.words.db
-        await db.execute("DELETE FROM piece_words WHERE rowid IN (SELECT id FROM pieces WHERE hash = ?)", (digest,))
-        await db.execute("DELETE FROM pieces WHERE hash = ?", (digest,))
-        await db.execute("DELETE FROM texts WHERE hash = ?", (digest,))
-        await db.commit()
+        await self._from_index(digest)
+        await self.words.execute("DELETE FROM texts WHERE hash = ?", (digest,))
 
     def _model(self) -> str:
         """The embedding model when it runs on this computer, else "": words alone are searched then."""
@@ -270,7 +304,7 @@ class DocumentService(Service):
         if not (model := self._model()):
             return
         began, done = time.monotonic(), 0
-        while (rows := await self.words.fetchall("SELECT id, text FROM pieces WHERE model != ? ORDER BY id DESC LIMIT ?", (model, EMBED))):
+        while (rows := await self.words.fetchall("SELECT id, text FROM pieces WHERE model NOT IN (?, ?) ORDER BY id DESC LIMIT ?", (model, WORDS_ONLY, EMBED))):
             if time.monotonic() - began > READ_S or self.app.stopped or (done >= BUSY_PIECES and not self.app.signals.user_away):
                 return
             try:
@@ -282,13 +316,16 @@ class DocumentService(Service):
             await self.words.db.commit()
             done += len(rows)
 
+    async def _cut(self, digest: str) -> bool:
+        return self._open and await self.words.fetchone("SELECT 1 FROM texts WHERE hash = ? AND length(text) >= most - 100", (digest,)) is not None
+
     async def text(self, doc: str) -> str:
         r = await self.app.store.fetchone("SELECT read_hash FROM documents WHERE id = ? AND state = 'read'", (doc,))
         found = await self.words.fetchone("SELECT text FROM texts WHERE hash = ?", (r["read_hash"],)) if r and self._open else None
         return found["text"] if found else ""
 
     # ------------------------------------------------------------------ what is known about one
-    async def _keep(self, doc: str, fields: list[details.Field], origin: str) -> None:
+    async def _keep(self, doc: str, fields: list[details.Field], origin: str, version: str = "") -> None:
         """Put what one origin says now in place of what it said before. The user's word is never replaced by a rule or a model."""
         db, at = self.app.store.db, now_iso()
         old = {r["name"]: r for r in await db.execute_fetchall("SELECT id, name, value, origin FROM document_fields WHERE doc = ? AND ended_at IS NULL", (doc,))}
@@ -299,11 +336,13 @@ class DocumentService(Service):
                 await db.execute("UPDATE document_fields SET ended_at = ? WHERE id = ?", (at, r["id"]))
         for name, f in new.items():
             r = old.get(name)
+            if r and r["origin"] == origin and r["value"] == f.value:
+                await db.execute("UPDATE document_fields SET hash = ? WHERE id = ?", (version, r["id"]))
             if r and (r["value"] == f.value or (r["origin"] != origin and strength[r["origin"]] > strength[origin])):
                 continue
             if r and r["origin"] != origin:
                 await db.execute("UPDATE document_fields SET ended_at = ? WHERE id = ?", (at, r["id"]))
-            await db.execute("INSERT INTO document_fields(doc, name, value, origin, quote, at) VALUES(?,?,?,?,?,?)", (doc, name, f.value, f.origin, f.quote, at))
+            await db.execute("INSERT INTO document_fields(doc, name, value, origin, quote, at, hash) VALUES(?,?,?,?,?,?,?)", (doc, name, f.value, f.origin, f.quote, at, version))
         await db.commit()
 
     async def set_field(self, doc: str, name: str, value: str) -> bool:
@@ -318,6 +357,9 @@ class DocumentService(Service):
         await self.app.store.execute("UPDATE document_fields SET ended_at = ? WHERE doc = ? AND name = ? AND ended_at IS NULL", (now_iso(), doc, name))
         # an empty word of the user's stays as a row, so that the next reading doesn't bring the wrong value back
         await self.app.store.execute("INSERT INTO document_fields(doc, name, value, origin, at) VALUES(?,?,?,'user',?)", (doc, name, value, now_iso()))
+        await self._ties(doc)
+        if name in ("task", "deadline", "sender", "recipient", "day"):
+            await self._duty(doc, Ledger(self.app, None, None, datetime.now(UTC)), corrected=True)
         return True
 
     async def fields(self, docs: Iterable[str]) -> dict[str, dict[str, dict]]:
@@ -326,8 +368,9 @@ class DocumentService(Service):
         for at in range(0, len(ids), 500):
             part = ids[at:at + 500]
             for r in await self.app.store.fetchall(
-                    f"SELECT doc, name, value, origin, quote FROM document_fields WHERE ended_at IS NULL AND value != '' AND doc IN ({','.join('?' * len(part))})", part):
-                out[r["doc"]][r["name"]] = {"value": r["value"], "origin": r["origin"], "quote": r["quote"]}
+                    "SELECT f.doc, f.name, f.value, f.origin, f.quote, f.hash != '' AND f.hash != d.hash AS older FROM document_fields f JOIN documents d ON d.id = f.doc"
+                    f" WHERE f.ended_at IS NULL AND f.value != '' AND f.doc IN ({','.join('?' * len(part))})", part):
+                out[r["doc"]][r["name"]] = {"value": r["value"], "origin": r["origin"], "quote": r["quote"]} | ({"earlier_version": True} if r["older"] else {})
         return out
 
     async def one(self, doc: str) -> dict | None:
@@ -339,7 +382,7 @@ class DocumentService(Service):
             "places": [p["path"] for p in await self.app.store.fetchall("SELECT path FROM document_places WHERE doc = ? ORDER BY path", (doc,))],
             "versions": (await self.app.store.fetchone("SELECT COUNT(*) AS n FROM document_versions WHERE doc = ?", (doc,)))["n"],
             "history": [dict(h) for h in await self.app.store.fetchall("SELECT at, what, detail FROM document_history WHERE doc = ? ORDER BY id DESC LIMIT 12", (doc,))],
-            "links": await self.links.of(f"document:{doc}"),
+            "links": await self.links.of(f"document:{doc}"), **({"only_the_beginning_was_read": True} if await self._cut(r["read_hash"]) else {}),
         }
 
     # ------------------------------------------------------------------ finding them
@@ -445,26 +488,35 @@ class DocumentService(Service):
             raise
         found = details.checked(answer, text, days)
         await store.execute("UPDATE documents SET deep_hash = ?, deep_tries = 0, asked_at = NULL WHERE id = ?", (r["hash"], r["id"]))
-        await self._keep(r["id"], found, "model")
-        fields = {k: v for k, v in (await self.fields([r["id"]]))[r["id"]].items()}
-        await self.links.by_fields(r["id"], fields)
-        await self._duty(r, fields, said, ledger)
+        await self._keep(r["id"], found, "model", r["hash"])
+        await self._ties(r["id"], text)
+        await self._duty(r["id"], ledger)
         if r["asked_at"]:
-            await self._say_what_it_is(r, fields)
+            await self._say_what_it_is(r, (await self.fields([r["id"]]))[r["id"]])
         return found
 
-    async def _duty(self, r: Any, fields: dict[str, dict], said: date, ledger: Any) -> None:
+    async def _duty(self, doc: str, ledger: Any, corrected: bool = False) -> None:
         """What the user still has to do goes to the same ledger as mail and meetings. An old paper opens nothing, and neither does
-        one addressed to somebody else: a folder of downloads holds clients' bills as well."""
-        task, due = fields.get("task"), fields.get("deadline", {}).get("value", "")
+        one addressed to somebody else: a folder of downloads holds clients' bills as well. One that says something else now,
+        or was ``corrected`` by the user, changes its duty or ends it."""
+        fields, key = (await self.fields([doc]))[doc], f"document:{doc}"
+        first = (await self.app.store.fetchone("SELECT first_seen FROM documents WHERE id = ?", (doc,)))["first_seen"]
+        said = date.fromisoformat(fields["day"]["value"]) if "day" in fields else datetime.fromisoformat(first).date()
+        there = await self.app.store.fetchone("SELECT 1 FROM signals WHERE key = ? AND closed_at IS NULL", (key,))
+        task, due, sender = fields.get("task"), fields.get("deadline", {}).get("value", ""), fields.get("sender", {}).get("value", "")
         today, to = date.today(), set(details.fold(fields.get("recipient", {}).get("value", "")).split())
         mine = any(len(name.split()) > 1 and set(details.fold(name).split()) <= to for name in (self.app.config.assistant.user_name or "", *self.app.config.meeting_texts.my_names))
-        if not task or not mine or (due < today.isoformat() if due else said < today - timedelta(days=RECENT_DAYS)):
+        if not task or not mine:
+            if there:
+                await close(self.app, key, "gone", "the user corrected the paper" if corrected else "the paper doesn't say it any more", ledger.now, by="user" if corrected else "source")
+            return
+        if not there and (due < today.isoformat() if due else said < today - timedelta(days=RECENT_DAYS)):
             return
         day = datetime(said.year, said.month, said.day, tzinfo=UTC).isoformat()
-        await ledger.open(key=f"document:{r['id']}", kind="waiting_on_you", source="document", private=True, project="", text=task["value"], quote=task["quote"], since=day, due=due,
-                          person=fields.get("sender", {}).get("value", ""), done_when="user", fields={"document": r["id"], "for": fields.get("recipient", {}).get("value", "")})
-        await self.links.tie(f"document:{r['id']}", f"duty:document:{r['id']}", "asks_for", "model", task["quote"])
+        await ledger.open(key=key, kind="waiting_on_you", source="document", private=True, project="", text=task["value"], quote=task["quote"] or task["value"], since=day, due=due,
+                          person=sender, done_when="user", fields={"document": doc, "for": fields["recipient"]["value"]})
+        await self.app.store.execute("UPDATE signals SET person = ? WHERE key = ?", (sender, key))  # a new name alone is no new duty
+        await self.links.tie(f"document:{doc}", f"duty:{key}", "asks_for", "model", task["quote"])
 
     async def _say_what_it_is(self, r: Any, fields: dict[str, dict]) -> None:
         language, v = self.app.config.assistant.language, {k: f["value"] for k, f in fields.items()}

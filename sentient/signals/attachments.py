@@ -130,16 +130,17 @@ def unwanted(name: str, data: bytes) -> str:
     return ""
 
 
-def words(name: str, data: bytes) -> tuple[str, str]:
-    """``(text, why there is none)``. Everything the child starts and writes is gone afterwards."""
+def words(name: str, data: bytes, most: int = 20_000, seconds: int = 0) -> tuple[str, str]:
+    """``(text, why there is none)``, at most ``most`` characters. Everything the child starts and writes is gone afterwards."""
+    seconds = seconds or FILE_S
     with tempfile.TemporaryDirectory(prefix="sentient-file-") as folder:
         path = Path(folder) / f"file{Path(name).suffix.lower()}"
         path.write_bytes(data)
         child = subprocess.Popen(
-            [sys.executable, "-m", "sentient.files.local", str(path), str(FILE_S), str(MEMORY)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            [sys.executable, "-m", "sentient.files.local", str(path), str(seconds), str(MEMORY), str(most)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, start_new_session=True, env={**os.environ, "TMPDIR": folder})
         try:
-            said = child.communicate(timeout=FILE_S)[0]
+            said = child.communicate(timeout=seconds)[0]
         except subprocess.TimeoutExpired:
             return "", "slow"
         finally:

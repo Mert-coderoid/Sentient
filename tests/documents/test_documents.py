@@ -2,7 +2,7 @@
 
 import io
 import os
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -12,10 +12,12 @@ from pypdf import PdfWriter
 from sentient.app import SentientApp
 from sentient.ask_tools import find_everywhere
 from sentient.documents import details, einvoice, tools
+from sentient.documents.links import named
 from sentient.documents.moves import Refused, move
 from sentient.gateway.app import create_app
 from sentient.signals import attachments
 from sentient.signals.judge import NotJudged
+from sentient.signals.ledger import Ledger
 from tests.conftest import FakeProvider
 
 SOON = date.today() + timedelta(days=12)
@@ -50,7 +52,7 @@ def home(tmp_path):
 
 @pytest.fixture
 async def app(config, isolated_home, home, monkeypatch):
-    monkeypatch.setattr(attachments, "words", lambda name, data: (data.decode("utf-8"), ""))  # the real reader has its own tests
+    monkeypatch.setattr(attachments, "words", lambda name, data, *_: (data.decode("utf-8"), ""))  # the real reader has its own tests
     config.documents.enabled, config.documents.folders = True, [str(home)]
     config.signals.enabled, config.meeting_texts.my_names = True, ["Can Örnek"]
     a = await SentientApp(config, llm=FakeProvider(), enable_background=False).start()
@@ -240,7 +242,7 @@ def test_anything_else_inside_a_file_is_passed_over(data):
 
 
 async def test_the_data_inside_goes_before_the_page_and_spares_the_model(app, home, monkeypatch):
-    monkeypatch.setattr(attachments, "words", lambda name, data: ("Technikhaus Beispiel\nDie Rechnung folgt nach der Lieferung, sobald alles bei Ihnen angekommen ist.\nDatum 05.11.2026", ""))
+    monkeypatch.setattr(attachments, "words", lambda name, data, *_: ("Technikhaus Beispiel\nDie Rechnung folgt nach der Lieferung, sobald alles bei Ihnen angekommen ist.\nDatum 05.11.2026", ""))
     (home / "S00042.pdf").write_bytes(pdf(ORDER))
     (home / "bill.pdf").write_bytes(pdf(INVOICE))
     await app.documents.look()
@@ -254,7 +256,7 @@ async def test_the_data_inside_goes_before_the_page_and_spares_the_model(app, ho
 
 async def test_a_paper_to_the_client_is_the_clients_and_one_that_names_it_is_a_suggestion(app, home, monkeypatch):
     app.config.signals.clients = ["Örnek"]
-    monkeypatch.setattr(attachments, "words", lambda name, data: ("Technikhaus Beispiel\nDas Gerät steht bei Örnek im Lager und wird in den nächsten Tagen geholt.", ""))
+    monkeypatch.setattr(attachments, "words", lambda name, data, *_: ("Technikhaus Beispiel\nDas Gerät steht bei Örnek im Lager und wird in den nächsten Tagen geholt.", ""))
     (home / "S00042.pdf").write_bytes(pdf(ORDER))
     (home / "note.pdf").write_bytes(pdf("<html/>"))
     await app.documents.look()
@@ -264,14 +266,14 @@ async def test_a_paper_to_the_client_is_the_clients_and_one_that_names_it_is_a_s
 
 
 async def test_papers_read_before_the_rules_learned_something_are_looked_at_once_more(app, home, monkeypatch):
-    monkeypatch.setattr(attachments, "words", lambda name, data: ("Technikhaus Beispiel\nVielen Dank für Ihr Vertrauen, wir melden uns in den nächsten Tagen bei Ihnen.", ""))
+    monkeypatch.setattr(attachments, "words", lambda name, data, *_: ("Technikhaus Beispiel\nVielen Dank für Ihr Vertrauen, wir melden uns in den nächsten Tagen bei Ihnen.", ""))
     (home / "S00042.pdf").write_bytes(pdf(ORDER))
     await app.documents.look()
     doc = (await ids(app))["S00042.pdf"]
     await app.store.execute("DELETE FROM document_fields")
     await app.documents.set_field(doc, "type", "offer")
     await app.store.execute("UPDATE documents SET rules = 0")
-    monkeypatch.setattr(attachments, "words", lambda name, data: pytest.fail("its words are known"))
+    monkeypatch.setattr(attachments, "words", lambda name, data, *_: pytest.fail("its words are known"))
     await app.documents.look()
     got = (await app.documents.fields([doc]))[doc]
     assert got["type"] == {"value": "offer", "origin": "user", "quote": ""} and got["order_number"]["value"] == "S00042"
@@ -386,13 +388,181 @@ async def test_one_product_gathers_its_papers(app, home):
 
 async def test_a_name_that_is_only_alike_is_a_suggestion_and_a_merge_can_be_undone(app):
     links = app.documents.links
-    a, b = await links.thing("organisation", "Muster Energie GmbH", "model"), await links.thing("organisation", "Muster Energie", "model")
-    assert a == b  # the legal form alone makes no other firm
+    a, b = await links.thing("organisation", "Muster Energie GmbH", "model"), await links.thing("organisation", "MUSTER Energie G.m.b.H.", "model")
+    assert a == b
     c = await links.thing("organisation", "Muster Energie Service Nord", "model")
     d = await links.thing("organisation", "Muster Energie Service", "model")
     assert len({a, c, d}) == 3 and [s["relation"] for s in await links.suggestions()] == ["same_as"]
     assert await links.merge(d, c) and await links.thing("organisation", "Muster Energie Service", "model") == c
     assert await links.split(d) and await links.thing("organisation", "Muster Energie Service", "model") == d
+
+
+async def test_two_legal_forms_are_two_firms_and_a_name_without_one_is_only_a_suggestion(app):
+    links = app.documents.links
+    gmbh, ag = await links.thing("organisation", "Orion GmbH", "source"), await links.thing("organisation", "Orion AG", "source")
+    assert gmbh != ag and await links.suggestions() == []
+    bare = await links.thing("organisation", "Orion", "model")
+    assert bare not in (gmbh, ag) and {s["relation"] for s in await links.suggestions()} == {"same_as"} and len(await links.suggestions()) == 2
+    assert await links._named("Orion GmbH") == [gmbh, bare] and set(await links._named("orion")) == {gmbh, ag, bare}
+
+
+@pytest.mark.parametrize(("name", "wanted"), [
+    ("Orion GmbH & Co. KG", ("orion", "gmbh kg")), ("Yıldız Elektrik San. ve Tic. A.Ş.", ("yildiz elektrik", "as")), ("Deniz Tekstil Ltd. Şti.", ("deniz tekstil", "ltd")),
+    ("Orion Deutschland GmbH", ("orion", "de gmbh")), ("Gartenfreunde e. V.", ("gartenfreunde", "ev")), ("As Motor", ("as motor", "")), ("AG", ("ag", "")), ("Can Örnek", ("can ornek", ""))])
+def test_a_name_and_its_legal_form(name, wanted):
+    assert named(name) == wanted
+
+
+def bill(sender: str, number="2026-0042", customer="", more="") -> str:
+    return (f"{sender}\nRechnung Nr. {number}\nRechnungsdatum: 05.10.2026\n" + (f"Kundennummer: {customer}\n" if customer else "")
+            + f"Wir berechnen Ihnen die vereinbarten Leistungen wie besprochen. {more}\n")
+
+
+async def ties(app, relation: str) -> dict[tuple[str, str], str]:
+    names = {f"document:{v}": k for k, v in (await ids(app)).items()}
+    return {tuple(sorted((names[r["a"]], names[r["b"]]))): r["origin"] for r in await app.store.fetchall("SELECT a, b, origin FROM links WHERE ended_at IS NULL AND relation = ?", (relation,))}
+
+
+async def test_the_same_number_from_two_firms_is_no_tie_and_from_an_unknown_one_a_suggestion(app, home):
+    (home / "pluto.txt").write_text(bill("Pluto GmbH"))
+    (home / "saturn.txt").write_text(bill("Saturn GmbH", more="Vielen Dank"))
+    await app.documents.look()
+    known = await ids(app)
+    assert await ties(app, "same_matter") == {("pluto.txt", "saturn.txt"): "maybe"}  # nobody knows yet who sent them
+    for name in ("pluto", "saturn"):
+        await app.documents.set_field(known[f"{name}.txt"], "sender", f"{name.title()} GmbH")
+    assert await ties(app, "same_matter") == {}
+    await app.documents.set_field(known["saturn.txt"], "sender", "Pluto GmbH")
+    assert await ties(app, "same_matter") == {("pluto.txt", "saturn.txt"): "source"}
+
+
+async def test_the_customer_number_beside_it_proves_the_same_firm(app, home):
+    (home / "bill.txt").write_text(bill("Pluto", customer="K-20417"))
+    (home / "again.txt").write_text(bill("Pluto", customer="K-20417", more="Zweite Ausfertigung für Ihre Unterlagen"))
+    await app.documents.look()
+    assert await ties(app, "same_matter") == {("again.txt", "bill.txt"): "source"}
+
+
+async def test_a_corrected_sender_takes_the_paper_out_of_the_old_ones_results(app, home):
+    (home / "bill.txt").write_text(bill("Pluto GmbH"))
+    await app.documents.look()
+    [doc] = (await ids(app)).values()
+    await app.documents.set_field(doc, "sender", "Pluto GmbH")
+    assert (await app.documents.listed(about="Pluto GmbH"))["of"] == 1
+    await app.documents.set_field(doc, "sender", "Saturn GmbH")
+    assert (await app.documents.listed(about="Pluto GmbH"))["of"] == 0 and (await app.documents.listed(about="Saturn GmbH"))["of"] == 1
+    old = await app.store.fetchone("SELECT ended_by FROM links WHERE relation = 'from' AND ended_at IS NOT NULL")
+    assert old["ended_by"] == "source"  # kept as history, and the user never said that this firm is wrong for good
+    await app.documents.set_field(doc, "sender", "Pluto GmbH")
+    assert (await app.documents.listed(about="Pluto GmbH"))["of"] == 1
+
+
+async def test_a_tie_stays_while_one_of_its_grounds_holds(app, home):
+    for name in ("a.txt", "b.txt"):
+        (home / name).write_text(f"Pluto GmbH {name}\nRechnungsnummer: 2026-0042\nBestellnummer: B-77120\nKundennummer: K-20417\nWir danken für Ihren Auftrag und das Vertrauen in uns.")
+    await app.documents.look()
+    known = await ids(app)
+    [link] = await app.store.fetchall("SELECT id FROM links WHERE relation = 'same_matter'")
+    assert len(await app.documents.links.grounds(link["id"])) == 2
+    (home / "b.txt").write_text("Pluto GmbH\nBestellnummer: B-77120\nKundennummer: K-20417\nWir danken für Ihren Auftrag und das Vertrauen in uns.")
+    await app.documents.look()
+    assert [g["ground"] for g in await app.documents.links.grounds(link["id"])] == ["number:order_number B-77120"] and len(await ties(app, "same_matter")) == 1
+    (home / "b.txt").write_text("Pluto GmbH\nKundennummer: K-20417\nWir danken für Ihren Auftrag und das Vertrauen in uns.")
+    await app.documents.look()
+    assert await ties(app, "same_matter") == {}
+    await app.documents.links.tie(f"document:{known['a.txt']}", f"document:{known['b.txt']}", "same_matter", "user")
+    await app.documents.look()
+    assert await ties(app, "same_matter") == {("a.txt", "b.txt"): "user"}
+
+
+async def test_what_a_field_says_names_the_version_it_was_read_in(app, home):
+    (home / "bill.txt").write_text(bill("Pluto GmbH"))
+    await app.documents.look()
+    [doc] = (await ids(app)).values()
+    await app.documents.read_closely(await app.store.fetchone("SELECT d.*, NULL AS day FROM documents d"), Book(SAYS | {"sender": "Pluto GmbH", "recipient": "", "amount": "", "amount_quote": "", "must_act": "no"}))
+    (home / "bill.txt").write_text(bill("Pluto GmbH", number="2026-0043"))
+    await app.documents.look()
+    fields = (await app.documents.one(doc))["fields"]
+    assert fields["sender"]["earlier_version"] and not fields["invoice_number"].get("earlier_version") and fields["invoice_number"]["value"] == "2026-0043"
+
+
+async def test_a_paper_that_cannot_be_read_any_more_keeps_what_was_known_and_a_secret_one_loses_it(app, home, monkeypatch):
+    (home / "bill.txt").write_text(bill("Pluto GmbH"))
+    await app.documents.look()
+    [doc] = (await ids(app)).values()
+    monkeypatch.setattr(attachments, "words", lambda name, data, *_: ("", "broken"))
+    (home / "bill.txt").write_text("x")
+    await app.documents.look()
+    assert (await app.documents.one(doc))["fields"]["invoice_number"]["earlier_version"]
+    (home / "bill.txt").rename(home / "passwort.txt")
+    (home / "passwort.txt").write_text("y")
+    await app.documents.look()
+    assert (await app.documents.one(doc))["fields"] == {}
+
+
+async def test_only_the_words_of_the_newest_version_are_searched(app, home):
+    (home / "bill.txt").write_text(bill("Pluto GmbH", more="Zwetschgenkuchen"))
+    await app.documents.look()
+    (home / "bill.txt").write_text(bill("Pluto GmbH", more="Apfelstrudel"))
+    await app.documents.look()
+    assert (await app.documents.words.fetchone("SELECT COUNT(DISTINCT hash) AS n FROM pieces"))["n"] == 1
+    assert (await app.documents.words.fetchone("SELECT COUNT(*) AS n FROM piece_words WHERE piece_words MATCH 'Zwetschgenkuchen'"))["n"] == 0
+    assert (await app.documents.words.fetchone("SELECT COUNT(*) AS n FROM texts"))["n"] == 2  # what it said before can still be read
+
+
+async def test_the_end_of_a_long_paper_is_found_and_one_cut_by_an_earlier_version_is_read_again(app, home):
+    long = BILL + "\n".join(f"Absatz {i}: Der Verbrauch wird jeden Monat abgelesen und dem Kunden mitgeteilt." for i in range(900)) + "\nDie Zählernummer lautet Quittenbaum."
+    (home / "long.txt").write_text(long)
+    await app.documents.look()
+    [hit] = await app.documents.search("", ["quittenbaum"])
+    assert "Quittenbaum" in hit["text"] and "only_the_beginning_was_read" not in await app.documents.one(hit["doc"])
+    await app.documents.words.execute("UPDATE texts SET text = substr(text, 1, 20000), most = 20000")
+    await app.documents.words.execute("DELETE FROM piece_words")
+    await app.documents.words.execute("DELETE FROM pieces")
+    assert (await app.documents.one(hit["doc"]))["only_the_beginning_was_read"] and await app.documents.search("", ["quittenbaum"]) == []
+    await app.documents._read_again()
+    await app.documents.look()
+    assert len(await app.documents.search("", ["quittenbaum"])) == 1
+
+
+async def test_a_long_table_is_searched_by_words_and_only_its_beginning_by_meaning(app, home):
+    (home / "liste.csv").write_text("Artikel;Menge;Lager\n" + "\n".join(f"Schraube Nummer {i};{i};Halle" for i in range(2000)) + "\nQuittenbaum;1;Halle")
+    await app.documents.look()
+    kinds = {r["m"]: r["n"] for r in await app.documents.words.fetchall("SELECT model = 'words only' AS m, COUNT(*) AS n FROM pieces GROUP BY 1")}
+    assert kinds[0] == 10 and kinds[1] > 10
+    assert len(await app.documents.search("", ["quittenbaum"])) == 1
+
+
+async def test_a_correction_reaches_the_duty_that_came_from_the_paper(app, home):
+    (home / "scan.txt").write_text(BILL)
+    await app.documents.look()
+    [doc] = (await ids(app)).values()
+    await app.documents.read_closely(await app.store.fetchone("SELECT d.*, NULL AS day FROM documents d"), await Talker(SAYS).on(app))
+    duty = await app.store.fetchone("SELECT * FROM signals")
+    assert duty["due_at"] == SOON.isoformat() and duty["closed_at"] is None
+    later = (SOON + timedelta(days=9)).isoformat()
+    await app.documents.set_field(doc, "deadline", later)
+    await app.documents.set_field(doc, "sender", "Energie Muster")
+    duty = await app.store.fetchone("SELECT * FROM signals")
+    assert (duty["due_at"], duty["person"]) == (later, "Energie Muster")
+    await app.documents.set_field(doc, "task", "")
+    assert (await app.store.fetchone("SELECT closed_at FROM signals"))["closed_at"]
+
+
+class Talker:
+    """A real ledger whose model gives one answer."""
+
+    def __init__(self, answer):
+        self.answer = answer
+
+    async def on(self, app):
+        ledger = Ledger(app, None, None, datetime.now(UTC))
+
+        async def document(*_):
+            return self.answer
+
+        ledger.document = document
+        return ledger
 
 
 async def test_a_collection_fills_itself(app, home):
@@ -498,7 +668,7 @@ async def test_only_the_users_own_question_gets_in(app, home):
 
 def test_the_window_opens_the_file_and_carries_out_a_list(config, isolated_home, home, monkeypatch):
     monkeypatch.setenv("SENTIENT_GATEWAY_TOKEN", "t")
-    monkeypatch.setattr(attachments, "words", lambda name, data: (data.decode("utf-8"), ""))
+    monkeypatch.setattr(attachments, "words", lambda name, data, *_: (data.decode("utf-8"), ""))
     config.documents.enabled, config.documents.folders = True, [str(home)]
     (home / "scan.txt").write_text(BILL)
     (home / "Reisepass.txt").write_text("Name Can Örnek")

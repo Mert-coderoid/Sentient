@@ -83,7 +83,7 @@ class OutOfTurns(Exception):
 
 
 def references(text: str) -> set[str]:
-    """Ticket numbers and commit ids: two texts of one project with the same one speak of the same thing."""
+    """Ticket numbers and commit ids. A ticket number means something only where it was given."""
     return {m[0].lower() for m in _REFS.finditer(text or "")}
 
 
@@ -810,8 +810,11 @@ class Ledger:
     @staticmethod
     def _likeness(d: Any, e: Event, vector: bytes | None) -> tuple[float, Any] | None:
         """``(score, duty)`` when the two may be one matter: 2 for a shared number, else their likeness in meaning. The
-        same customer or project alone is never enough."""
-        if d["project"].lower() == e.project.lower() and references(f"{d['text']} {d['quote']}") & references(e.text):
+        same customer or project alone is never enough. Every project and every firm counts from one, so a number says
+        something only inside one project or between the same two people; a commit is one everywhere."""
+        one, other = d["project"].lower(), e.project.lower()
+        shared = references(f"{d['text']} {d['quote']}") & references(e.text) if one == other or not one or not other else set()
+        if shared and ((one and one == other) or (not one and not other and e.address and e.address == d["address"]) or any("#" not in n for n in shared)):
             return SAME_NUMBER, d
         score = cosine(unpack(vector), unpack(d["vector"])) if vector and d["vector"] else 0.0
         return (score, d) if score >= (SAME_ADDRESS if e.address and e.address == d["address"] else ALIKE) else None
