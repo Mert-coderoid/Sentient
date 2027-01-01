@@ -56,7 +56,7 @@ Kuralların ürettiği bildirim günde en çok 5'tir; çalışma başlangıcı b
 
 ### Tek sohbet, bütün kaynaklar
 
-Ayrı özel sohbet yoktur. `find_everywhere` mail, mail eki, telefon mesajı, toplantı, dosya, günlük, takvim, açık iş, kod oturumu, eski sohbet ve hafızada aynı anda arar; kelimeyle ya da yalnız kişi adıyla. Sonuçlar kısa parçalardır. `open_source` seçilenin aslını açar: mailde yazışmanın bütününü, eklerin metnini ve son mesajı kullanıcının mı yazdığını verir. Her bildirim olağan sohbette açılır; model `notice:<kimlik>` ile dayandığı maili ve işin bugün açık mı kapalı mı olduğunu okur.
+Ayrı özel sohbet yoktur. `find_everywhere` mail, mail eki, telefon mesajı, toplantı, belge, dosya, günlük, Joplin notu, Odoo görevi, Git kaydı, takvim, açık iş, kod oturumu, eski sohbet ve hafızada aynı anda arar; kelimeyle ya da yalnız kişi adıyla. Sonuçlar kısa parçalardır. `open_source` seçilenin aslını açar: mailde yazışmanın bütününü, eklerin metnini ve son mesajı kullanıcının mı yazdığını verir. Her bildirim olağan sohbette açılır; model `notice:<kimlik>` ile dayandığı maili ve işin bugün açık mı kapalı mı olduğunu okur.
 
 - İçerik yalnız kullanıcı sorunca ve yalnız ilgili parçalar hâlinde gider. Saatli kontrol, bildirimler ve profil öğrenme eskisi gibidir: mail, telefon ve toplantı metni almazlar.
 - Kullanıcının paylaşıma açmadığı projeler ve görevleri, takvimde özel işaretli etkinlikler ve tarayıcıdan gelen işler sohbete de verilmez; kaç tanesinin tutulduğu söylenir. Kullanıcı böyle bir işin bildirimine dokunup sohbet açarsa, kartta gördüğü bildirim metni mesajıyla birlikte gider.
@@ -160,9 +160,9 @@ Sınır: `execute_code` aracı bu bilgisayarda kullanıcının yetkisiyle çalı
 Ayarda adı verilen klasörlerdeki (`documents.folders`) faturalar, sözleşmeler, garantiler, mektuplar ve diğer dosyalar içeriğiyle tanınır. Dosyalar yerinde kalır.
 
 1. **Kimlik:** dosya taşınır, yeniden adlandırılır ya da değişirse aynı belge olarak kalır; eski yerleri ve sürümleri görünür. Aynı içerik iki yerdeyse tek belge, iki yerdir. Değişmeyen dosya yeniden açılmaz. Okunamayan klasör hiçbir belgeyi „silinmiş“ yapmaz.
-2. **Okuma:** tür, tarih, fatura ve sipariş numarası, garanti süresi kuralla bulunur. Mektup, fatura ve sözleşmede gönderen, tutar, yapılacak iş ve son gün bu bilgisayardaki modele sorulur; cevabın dayandığı sözler belgede yoksa bilgi atılır. Yasal garanti gibi belgede yazmayan süre uydurulmaz. Sorular günlük 60 soru sınırının içindedir.
+2. **Okuma:** PDF'in içinde elektronik fatura ya da sipariş verisi varsa (UBL, ZUGFeRD, Factur-X) tür, numara, tarih, gönderen, alıcı ve tutar oradan alınır; tahmin ve model gerekmez (`documents/einvoice.py`). Yoksa tür, tarih, fatura ve sipariş numarası, garanti süresi kuralla bulunur. Mektup, fatura ve sözleşmede gönderen, tutar, yapılacak iş ve son gün bu bilgisayardaki modele sorulur; cevabın dayandığı sözler belgede yoksa bilgi atılır. Yasal garanti gibi belgede yazmayan süre uydurulmaz. Sorular günlük 60 soru sınırının içindedir.
 3. **Saklanmayan:** adından ya da içeriğinden parola dosyası, kimlik, pasaport, ehliyet olduğu anlaşılan dosyanın metni hiç tutulmaz. Kullanıcı dosyayı açabilir, modele yalnız adı görünür.
-4. **Bağlar:** aynı numarayı taşıyan belgeler kendiliğinden bağlanır. Yalnız adı benzeyen kişi ya da kurum öneri olarak durur. Kaldırılan bağ geçmişte kalır ve kendiliğinden geri gelmez.
+4. **Bağlar:** aynı numarayı taşıyan belgeler kendiliğinden bağlanır. Başka dosyada aynı sözler „aynı metin“, en az yüzde 80 ortaklık „neredeyse aynı“ diye ayrılır; birebir kopya ise tek belgedir. Göndereni ya da alıcısı müşterinin kendisi olan belge o projeye kesin bağlanır, yalnız adını anan öneri olur. Yalnız adı benzeyen kişi ya da kurum öneri olarak durur. Kaldırılan bağ geçmişte kalır ve kendiliğinden geri gelmez.
 5. **İş defteri:** son günü gelecekte olan iş „Açık işler“e düşer. Eski belge bildirim üretmez.
 6. **Taşıma:** önce liste çıkar, hiçbir dosya değişmez. Onaydan sonra taşınır; üzerine yazılmaz, silinmez. Arada değişen dosya yerinde kalır. Liste tek istekle geri alınır.
 7. **Telefondan:** paylaş menüsünden KDE Connect ile gönderilen dosya İndirilenler'e düşer, öncelikle okunur ve ne olduğu bildirilir.
@@ -176,11 +176,12 @@ Telefonun bildirimleri KDE Connect üzerinden okunur ve „Telefon“ sayfasınd
 - **İzin listesi:** Uygulama, bildirimin kimliğindeki paket adından tanınır. Listede olmayan uygulamanın başlığı ve metni hiç istenmez.
 - **Eleme:** Kod, şifre, giriş bağlantısı, banka ya da ödeme bilgisi içeren ve buna benzeyen mesaj kaydedilmeden tümüyle atılır, yalnız sayısı tutulur. Şifre sorusundan sonraki kısa cevap da atılır. Kalan mesajda telefon numarası, adres ve bağlantı yolu gizlenir. Kural bilerek geniştir: sıradan bir mesaj da elenebilir.
 - **Mükerrer:** WhatsApp aynı bildirimi günceller. Yalnız yeni eklenen mesaj kaydedilir; yeniden bağlanma ve yeniden başlatma tekrar üretmez.
-- **Cevapsız arama:** Arayan yeniden arar ve arama açılırsa kendiliğinden kapanır. Arayanın sonradan yazması gösterilir ama aramayı kapatmaz.
-- **İş çıkarma:** Kullanıcının kendi cevapları görünmediği için hiçbir iş kesin sayılmaz: bildirim „cevap verdiysen ben göremiyorum“ der, konuşma sürüyorsa hiç söylenmez, 14 gün sonra kendiliğinden düşer. Başka kaynaktaki benzer iş yalnız yanında anılır, birleştirilmez.
+- **SMS geçmişi (`handset.sms_app`, varsayılan kapalı):** KDE Connect'in konuşma arayüzünden telefonun kendi deposu okunur: kullanıcının yazdıkları ve kopuklukta kaçanlar da gelir. Aynı eleme uygulanır, bildirimle gelen mesaj ikinci kez yazılmaz. WhatsApp ve RCS bu depoda yoktur; onların tek yolu bildirimdir.
+- **Cevapsız arama:** Yalnız telefon sonraki aramanın açıldığını bildirirse kendiliğinden kapanır. Kurulu KDE Connect 26.12 bunu bildirmez; `talking` ve `callEnded` sinyalleri sonraki sürümde gelir, kod hazırdır. Telefonun çalıp cevapsız bilgisinin gelmemesi konuşma sayılmaz. Arayanın sonradan yazması gösterilir ama aramayı kapatmaz.
+- **İş çıkarma:** Kullanıcının WhatsApp cevapları görünmediği için hiçbir iş kesin sayılmaz: bildirim „cevap verdiysen ben göremiyorum“ der, konuşma sürüyorsa hiç söylenmez, 14 gün sonra kendiliğinden düşer. Başka kaynaktaki benzer iş yalnız yanında anılır, birleştirilmez.
 - **Kopukluk:** Telefona ulaşılamayan ve bilgisayarın kapalı ya da uykuda olduğu aralıklar listelenir. Aralık bitince yalnız telefonda hâlâ duran bildirimler gelir. Arada okunan ya da silinenler kaybolur ve sayıları bilinemez.
 
-Sınır: KDE Connect kullanıcının başlattığı aramaları bilgisayarda duyurmaz. Geri dönüş ancak „Geri aradım“ düğmesiyle ya da karşı tarafın yeniden aramasıyla kapanır.
+Sınır: KDE Connect kullanıcının başlattığı aramaları bilgisayarda duyurmaz. Geri dönüş „Geri aradım“ düğmesiyle kapanır.
 
 ## Komutlar
 
@@ -269,7 +270,11 @@ Anahtarlar, toplantı dizini ve telefon kayıtları yedekte yoktur. Anahtarlar y
 | Kullanıcıyı tanıyan sohbet | Prova: canlı verinin kopyasında 8 soru için bağlam ve araçlar kuruldu, istek 5.300–6.800 token (önce 4.739). Yeni ayarla Claude'dan gerçek cevap henüz alınmadı |
 | Uzun sohbetin sınıra sığması | Prova: reddedilen gerçek sohbet, kayıtlı araç çağrılarıyla yeniden oynatıldı; dört çağrının dördü 15.000'in altında ve cevapla bitti. Dokuz uydurma senaryo da sığdı. Claude'dan gerçek cevap henüz alınmadı |
 | Claude Code notlarında arama | Canlı dizinde 86 not; kopyada altı aramadan üçünde doğru not ilk sırada, izinli olmayan projenin notu hiç çıkmadı |
-| Kullanıcı modeli | Canlı: 31.12.2026'da 7 Haiku çağrısı 144 parça okudu, 22 kaynaklı cümle yazdı. Onaylı 25 çağrının kalanı 01–03.01.2027'de, saat 12.30'da |
+| Kullanıcı modeli | Canlı: 31.12.2026'da 7, 01.01.2027'de 9 Haiku çağrısı hatasız bitti. Onaylı 25 çağrının kalanı 02.01.2027'de, saat 12.30'da |
+| Görevin kayıt kimliğiyle izlenmesi | Canlı: 15 Odoo görevi eski anahtardan `odoo:<veritabanı>:<kayıt>` anahtarına taşındı, hepsi açık kaldı. Bağlı bildirim ve puanın taşınması testte; canlıda öyle bir satır yoktu |
+| Joplin yapılacakları ve Joplin'in kendi görüntü metni | Test; canlıda 25 notun hiçbiri yapılacak değil |
+| SMS geçmişi | Test, uydurma KDE Connect ile. Gerçek telefonda yalnız sayım yapıldı: 73 konuşma, kullanıcının yazdıkları dahil. Canlıda kapalı |
+| Elektronik fatura ve sipariş verisi | Gerçek dosyalarda, yazmadan: 149 PDF'in 40'ında bulundu, 40'ında gönderen, alıcı, tutar ve tarih okundu; kuralın 2 yanlış tarihi ve 4 türü düzeldi |
 | Terminal | Canlı ayarlarla çalıştırıldı: belge bulma, servis teşhisi, Claude Code oturumuna görev iletip sonucunu okuma. Onayı betik verdi; telefondan gerçek onay henüz görülmedi |
 | Oturum açılmadan başlama | Prova: kasasız ve ekransız bir ortamda 2 saniyede açıldı; gerçek yeniden başlatma yapılmadı |
 | Çalışma başlangıcı bildirimi | Prova |

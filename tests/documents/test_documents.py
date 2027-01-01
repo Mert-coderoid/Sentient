@@ -252,6 +252,17 @@ async def test_the_data_inside_goes_before_the_page_and_spares_the_model(app, ho
     assert await app.documents.waiting() == 1  # the bill: what has to be done is a question for the model
 
 
+async def test_a_paper_to_the_client_is_the_clients_and_one_that_names_it_is_a_suggestion(app, home, monkeypatch):
+    app.config.signals.clients = ["Örnek"]
+    monkeypatch.setattr(attachments, "words", lambda name, data: ("Technikhaus Beispiel\nDas Gerät steht bei Örnek im Lager und wird in den nächsten Tagen geholt.", ""))
+    (home / "S00042.pdf").write_bytes(pdf(ORDER))
+    (home / "note.pdf").write_bytes(pdf("<html/>"))
+    await app.documents.look()
+    known = await ids(app)
+    ties = {r["a"][9:]: r["origin"] for r in await app.store.fetchall("SELECT a, origin FROM links WHERE relation = 'belongs_to'")}
+    assert ties == {known["S00042.pdf"]: "source", known["note.pdf"]: "maybe"}
+
+
 async def test_papers_read_before_the_rules_learned_something_are_looked_at_once_more(app, home, monkeypatch):
     monkeypatch.setattr(attachments, "words", lambda name, data: ("Technikhaus Beispiel\nVielen Dank für Ihr Vertrauen, wir melden uns in den nächsten Tagen bei Ihnen.", ""))
     (home / "S00042.pdf").write_bytes(pdf(ORDER))

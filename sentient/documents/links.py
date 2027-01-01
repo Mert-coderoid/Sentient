@@ -139,11 +139,14 @@ class Links:
             if f := fields.get(name):
                 await self.tie(f"document:{doc}", f"thing:{await self.thing(kind, f['value'], f['origin'])}", relation, f["origin"], f["quote"] or f["value"])
 
-    async def to_project(self, doc: str, text: str, path: str) -> None:
-        """A file inside a project's folder is the project's. One that only names a client is a suggestion."""
+    async def to_project(self, doc: str, text: str, path: str, parties: str = "") -> None:
+        """A file inside a project's folder is the project's, and so is one from or to the client (``parties``, when they are
+        known for certain). One that only names a client is a suggestion."""
         projects = self.app.worklog.projects()
         if own := projects.of(Path(path)):
             await self.tie(f"document:{doc}", f"project:{own}", "belongs_to", "source", "lies in its folder")
+        elif theirs := self.app.signals._client(projects)(parties):
+            await self.tie(f"document:{doc}", f"project:{theirs}", "belongs_to", "source", "the client sent it or got it")
         elif named := self.app.signals._client(projects)(text):
             await self.tie(f"document:{doc}", f"project:{named}", "belongs_to", "maybe", "names the client")
 

@@ -45,7 +45,7 @@ READ_PER_LOOK, READ_S = 120, 600     # files whose words are read in one look wh
 BUSY_FILES, BUSY_PIECES = 40, 48     # and while they work: a new download is there soon, an old pile waits
 PIECE, PIECES, EMBED = 1200, 60, 16
 TRIES, RECENT_DAYS = 2, 14
-RULES = 1  # raised when the rules learn something, so that what is known already is looked at once more
+RULES = 2  # raised when the rules learn something, so that what is known already is looked at once more
 NEAR = 0.55
 MINE = ("type", "sender", "recipient", "product", "day", "amount", "deadline", "task", "warranty_until")  # what the user may set
 
@@ -239,7 +239,8 @@ class DocumentService(Service):
         for origin in ("guess", "source"):
             await self._keep(r["id"], [f for f in fields if f.origin == origin], origin)
         await self.links.by_number(r["id"])
-        await self.links.to_project(r["id"], f"{r['name']}\n{text[:20_000]}", r["path"])
+        parties = "\n".join(f.value for f in fields if f.name in ("recipient", "sender") and f.origin == "source")
+        await self.links.to_project(r["id"], f"{r['name']}\n{text[:20_000]}", r["path"], parties)
 
     async def _keep_words(self, digest: str, name: str, text: str) -> None:
         if await self.words.fetchone("SELECT 1 FROM texts WHERE hash = ?", (digest,)):

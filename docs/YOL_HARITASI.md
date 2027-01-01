@@ -6,7 +6,7 @@ Durum: 01.01.2027. Yapılanların ayrıntısı ve doğrulama basamakları [KISIS
 
 ## Kullanıcının yapacağı adımlar
 
-1. Telefonda KDE Connect'e bildirim erişimi vermek. Verilmeden WhatsApp, SMS ve cevapsız arama okunamaz.
+1. Telefonda KDE Connect'e bildirim erişimi vermek. Verilmeden WhatsApp okunamaz. 01.01.2027'de telefona bir deneme bildirimi gönderildi; KDE Connect, bizim uygulama süzgecimizden önce de sıfır bildirim gösterdi.
 2. Telefon yedeğini açmak: `telefona-yedek --parola`, parolayı bilgisayar dışında da saklamak, sonra `systemctl --user enable --now telefona-yedek.timer`.
 3. HTTPS kararı (aşağıda).
 4. İsterse ChatGPT ve Claude.ai dışa aktarımlarını indirmek. Arama yerelde kalır; sohbete açılması ayrı izindir.
@@ -21,18 +21,18 @@ Durum: 01.01.2027. Yapılanların ayrıntısı ve doğrulama basamakları [KISIS
 | İş | Hazır olan | Eksik olan |
 |---|---|---|
 | Ekran yongasının yerel modele açılması | Ayar hazır; olmazsa işlemciyle sürer | Kullanıcının bilgisayar parolası |
-| RTX'li bilgisayar | [Kurulum ve deneme betiği](RTX_BILGISAYARI.md) | Cihazın ağa eklenmesi; gerçek veri ayrı onay |
-| Fotoğraf arşivi (Immich) | Envanter çıkarıldı, yalnız sayı, boyut ve tarih | Kullanıcının kararı |
+| SMS geçmişi | Okuma, kişi adları, eleme, bildirimle birleştirme | Kullanıcının kararı (`handset.sms_app`) |
+| NotebookLM | Hazır araçlar incelendi | Google'a veri göndermek ayrı karar; kalite ve hız ancak oturum açılınca ölçülür |
 | Dosya taşıma ve adlandırma | Önizleme, geri alma | Her liste için ayrı onay |
 | Yedeğin ikinci yeri | `telefona-yedek`: şifreli kopya, geri okuma ve deneme geri yüklemesi; zamanlayıcı hazır ve kapalı | Parola ve açılması (2. adım) |
 | Gmail | İkinci posta hesabı kodu, uydurma iki hesapla denendi | Hesabın bağlanması |
 | ChatGPT ve Claude.ai geçmişi | Dışa aktarılan dosyada yerel arama, uydurma arşivlerle denendi | Dosyaların kendisi; sohbete açılması ayrı izin |
-| WhatsApp, SMS, cevapsız arama | Okuma, süzme ve iş çıkarma; gruplar kapalı | Telefonda KDE Connect'in bildirim izni |
+| WhatsApp ve cevapsız arama | Okuma, süzme ve iş çıkarma; gruplar kapalı | Telefonda KDE Connect'in bildirim izni |
 | Gizli bağlantı (HTTPS) | Bağlantısız açılan sayfa (servis işçisi) yazıldı, bu bilgisayarda denendi; telefonda ancak HTTPS ile çalışır | Tailscale'de sertifikanın açılması |
 
 ## Süren işler
 
-- **Profil öğrenme:** onaylı çağrıların kalanı 01–03.01.2027'de saat 12.30'da.
+- **Profil öğrenme:** 25 çağrının 16'sı bitti, kalanı 02.01.2027'de saat 12.30'da.
 - **Haftalık profil:** canlıdaki ilk çalışması 06.01.2027 akşamı.
 - **Gece bakımı:** canlıda hatasız bitti; gerçek bir birleştirme henüz görülmedi.
 - **Oturum açılmadan başlama:** kasasız ve ekransız ortamda denendi, gerçek yeniden başlatma yapılmadı.
@@ -64,10 +64,27 @@ Kod ve testleri var, gerçek olayla görülmedi. Her satırın hangi basamakta o
 - **ntfy ile paylaşma:** Android'in paylaş menüsü [destekleniyor](https://docs.ntfy.sh/subscribe/phone/). ntfy sunucusu da aynı bilgisayarda olduğu için bilgisayar kapalıyken bir şey kazandırmaz; gelen mesajın komut sayılması ayrıca bir yetki kapısı ister. Bu yüzden ikinci sırada.
 - **Ayrı mobil uygulama:** gerekçesi yok; yukarıdaki ikisi yetiyor.
 
+## Ekran yongası (ölçüm, 01.01.2027)
+
+Aynı uydurma metin (2.215 token girdi, 60 token çıktı), Qwen3 4B:
+
+| | Süre | İşlemci | En yüksek ısı | Masaüstü çizimi (glxgears) |
+|---|---|---|---|---|
+| Boşta | – | %22 | 62 °C | 13.913 kare/sn |
+| Ekran yongası | 8,0 sn | %20 | 66 °C | 4.696 kare/sn |
+| İşlemci | 64,5 sn | %46 | 95 °C | 12.133 kare/sn |
+
+Yonga işi sekiz kat kısaltıyor ve bilgisayarı ısıtmıyor; çizim hızı düşse de ekranın gerektirdiğinin çok üstünde kalıyor. Yonga ana belleği paylaşır, Qwen için yaklaşık 3,7 GB. Enerji ölçülmedi, sayaç yönetici yetkisi istiyor.
+
 ## Ertelenenler ve nedenleri
 
 | Öneri | Neden şimdi değil | Ne zaman yeniden bakılır |
 |---|---|---|
+| RTX'li bilgisayar | Oyun bilgisayarı, sürekli açık değil; mimari ona bağlanmaz, üzerine bir şey kurulmaz (karar, 01.01.2027). [Hazır betik](RTX_BILGISAYARI.md) duruyor | Kullanıcı isterse |
+| Immich | Google Fotoğraflar arama işini zaten yapıyor; bulunan fotoğraf paylaş menüsünden KDE Connect ile asistana geliyor | Google dışında bir arşiv istenirse |
+| Google Fotoğraflar API'si | Uygulamalar 2025'ten beri yalnız kendi yüklediklerini ya da kullanıcının tek tek seçtiklerini görebiliyor | Google erişimi açarsa |
+| Docling, LangExtract, factur-x | Elektronik veri kurulu `pypdf` ile okunuyor; kalan belgelerde sorun metni okumak değil türü bilmek | Tablolu belgelerde tutar yanlış çıkarsa |
+| Tür için benzer belgeye bakmak | 101 kesin belgede denendi: neredeyse kopyalar sayılmayınca 19 doğru, 24 yanlış | Örnek sayısı artarsa |
 | Otomatik çalışma dökümü | Aynı kayıtlar ortak aramada ve „kaldığım yer“ bölümünde görünüyor | Kullanıcı saat dökümü isterse |
 | Odoo proje zekâsı | Açık görevler zaten okunuyor; müşteri sistemine yeni erişim gerekir | Erişim kapsamı onaylanınca |
 | Belge karşılaştırma | Sürümler saklanıyor, yan yana gösteren ekran yok | Kullanıcı isterse |
@@ -81,4 +98,4 @@ Kod ve testleri var, gerçek olayla görülmedi. Her satırın hangi basamakta o
 
 ## Mahmut aşaması
 
-01.01.2027'de uygulamaya geçildi. Yapılanlar: tek sohbet, dışarı çıkan metnin süzgeci, belge yönetimi (kimlik, sürüm, tür, tarih, ilişki, koleksiyon, kopya, geri alınabilir taşıma). Sıradakiler: fotoğraf kararı, RTX'li bilgisayar, gerçek kullanımda doğrulama.
+01.01.2027'de uygulamaya geçildi. Yapılanlar: tek sohbet, dışarı çıkan metnin süzgeci, belge yönetimi (kimlik, sürüm, tür, tarih, ilişki, koleksiyon, kopya, geri alınabilir taşıma). Sıradaki: gerçek kullanımda doğrulama.

@@ -1,6 +1,6 @@
 # RTX'li bilgisayarı yardımcı yapmak
 
-Durum: hazırlık. Cihaz ağda değil, yetkisi yok, hiçbir veri gönderilmiyor. Sentient yerel modeli bugün yalnız kendi bilgisayarında kabul eder (`llm/locality.py`, `signals/service.py` içindeki `_here`).
+Durum: rafta. Oyun bilgisayarı olduğu ve sürekli açık durmadığı için hiçbir şey kurulmaz, mimari ona bağlanmaz (karar, 01.01.2027). Cihaz ağda değil, yetkisi yok, hiçbir veri gönderilmiyor. Sentient yerel modeli bugün yalnız kendi bilgisayarında kabul eder (`llm/locality.py`, `signals/service.py` içindeki `_here`).
 
 ## RTX'li bilgisayarda (Windows, bir kez)
 
