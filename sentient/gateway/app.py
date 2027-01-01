@@ -29,9 +29,11 @@ from fastapi.staticfiles import StaticFiles
 from sentient import __version__
 from sentient.app import SentientApp
 from sentient.backup import apply_pending_restore
+from sentient.gateway import sends as sent_as
 from sentient.gateway.auth import load_or_create_token, ws_token_ok
 from sentient.gateway.phone import PhoneDoor, Phones
 from sentient.gateway.routes import ROUTERS
+from sentient.gateway.sends import sends_of
 
 log = logging.getLogger(__name__)
 
@@ -64,6 +66,7 @@ def create_app(sentient: SentientApp | None = None) -> FastAPI:
         CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"], allow_credentials=False
     )
     app.state.phones = Phones()
+    app.state.turns, app.state.sends = {}, None  # shared: a window that reconnects can stop the reply it asked for
     app.add_middleware(
         PhoneDoor, phones=app.state.phones, token=lambda: app.state.token,
         login=lambda: app.state.sentient.config.gateway.phone_login,
@@ -81,7 +84,8 @@ def create_app(sentient: SentientApp | None = None) -> FastAPI:
         assert s.agent is not None
         send_lock = asyncio.Lock()
         # per session: the running turn plus turns queued behind it (a message sent while a turn was finishing)
-        turns: dict[str, list[asyncio.Task]] = {}
+        turns: dict[str, list[asyncio.Task]] = ws.app.state.turns
+        sends = sends_of(ws.app)
         closed = False
         presence_id = uuid.uuid4().hex  # this connection's "is the person looking?" answer (#139)
 
@@ -97,13 +101,18 @@ def create_app(sentient: SentientApp | None = None) -> FastAPI:
             turn = None
             stopped: dict = {}
             ended = False  # the last event sent was a done
+            op, state = sent_as.of(msg)[0], "done"
+
+            async def tell(event: dict) -> None:
+                await sends.tell(op, event, send)
+
             try:
                 if previous is not None and not previous.done():
                     await asyncio.wait({previous})
                 if s.stop_generation != generation:
                     # queued behind a reply when Stop everything was pressed: never sent (docs/API.md section 17)
                     # client_id lets the window match these to the message it queued, not the latest turn
-                    client_id = msg.get("client_id")
+                    client_id, state = msg.get("client_id"), "stopped"
                     await send({"type": "error", "message": DROPPED_NOTE, "session_id": session_id, "recoverable": True,
                                 "dropped": True, "client_id": client_id})
                     await send({"type": "done", "content": "", "session_id": session_id, "cancelled": True,
@@ -119,16 +128,19 @@ def create_app(sentient: SentientApp | None = None) -> FastAPI:
                 )
                 async for event in turn:
                     # keep consuming even if the window went away so the turn is fully persisted
-                    await send(event.model_dump())
+                    await tell(event.model_dump())
                     ended = event.type == "done"
+                    if event.type == "error" and not event.recoverable:
+                        state = "failed"
             except asyncio.CancelledError:
+                state = "stopped"
                 if turn is not None:  # stopped between events: close it now so the kept reply is saved first
                     with contextlib.suppress(Exception):
                         await turn.aclose()
-                await send({"type": "error", "message": "Stopped.", "session_id": session_id, "recoverable": True})
+                await tell({"type": "error", "message": "Stopped.", "session_id": session_id, "recoverable": True})
                 # the kept reply's id and memory sources, so the window shows them without a reload
                 kept = {"message_id": stopped["message_id"]} if stopped.get("message_id") else {}
-                await send({"type": "done", "content": "", "session_id": session_id, "cancelled": True, **kept,
+                await tell({"type": "done", "content": "", "session_id": session_id, "cancelled": True, **kept,
                             "memory_sources": stopped.get("memory_sources") or [],
                             "sources": stopped.get("sources") or [], "checks": stopped.get("checks") or []})
                 raise
@@ -136,17 +148,20 @@ def create_app(sentient: SentientApp | None = None) -> FastAPI:
                 log.exception("chat turn failed")
                 if ended:  # it broke after its done: the turn already ended
                     return
-                await send({"type": "error", "message": str(exc), "session_id": session_id, "recoverable": False})
+                state = "failed"
+                await tell({"type": "error", "message": str(exc), "session_id": session_id, "recoverable": False})
                 # every turn ends with one done, also when it broke (docs/API.md section 1, #334)
-                await send({"type": "done", "content": "", "session_id": session_id, "message_id": None,
+                await tell({"type": "done", "content": "", "session_id": session_id, "message_id": None,
                             "error": str(exc), "checks": []})
             else:
-                if closed and ended:  # nobody saw it end: the phone's screen went dark, or the window was closed
+                if closed and ended and not sends.watched(op):  # nobody saw it end: the phone's screen went dark, or the window was closed
                     with contextlib.suppress(Exception):
                         if not (await s.store.get_session(session_id) or {}).get("incognito"):
                             await s.notify("info", "Your answer is ready.", title="Answer ready",
                                            payload={"event": "reply_ready", "session_id": session_id})
             finally:
+                with contextlib.suppress(Exception):
+                    await sends.note(op, session_id, state)
                 chain = turns.get(session_id) or []
                 if me in chain:
                     chain.remove(me)
@@ -176,21 +191,36 @@ def create_app(sentient: SentientApp | None = None) -> FastAPI:
                     if not text.strip() and not msg.get("attachments"):
                         continue
                     session_id = msg.get("session_id")
+                    op, waited_s, confirmed = sent_as.of(msg)
+                    echo = {"op": op} if op else {}
+                    if known := await sends.refused(op, waited_s=waited_s, confirmed=confirmed):
+                        await send(known | {"client_id": msg.get("client_id")})
+                        if known["state"] == "running":
+                            await sends.watch(op, send, s.approvals.is_waiting)
+                        continue
                     if session_id and not msg.get("attachments") and s.agent.steer(str(session_id), text):
                         # a reply is running: the text is applied at its next model round
+                        await sends.note(op, str(session_id), "steered")
                         await send({"type": "steer_ack", "session_id": session_id, "queued": True,
-                                    "client_id": msg.get("client_id")})
+                                    "client_id": msg.get("client_id")} | echo)
                         continue
                     if kind == "chat.steer" and session_id:
                         await send({"type": "steer_ack", "session_id": session_id, "queued": False,
-                                    "client_id": msg.get("client_id")})
+                                    "client_id": msg.get("client_id")} | echo)
                     session_id = session_id or await s.store.create_session(
                         channel=str(msg.get("channel", "desktop")), incognito=msg.get("incognito") is True
                     )
-                    await send({"type": "session", "session_id": session_id, "client_id": msg.get("client_id")})
+                    await sends.note(op, session_id)
+                    await send({"type": "session", "session_id": session_id, "client_id": msg.get("client_id")} | echo)
                     chain = turns.setdefault(session_id, [])
                     previous = chain[-1] if chain else None
                     chain.append(asyncio.create_task(run_chat(session_id, msg, previous, s.stop_generation)))
+                elif kind == "send.status":  # a window that came back asks what became of what it sent
+                    for op in [str(o)[:sent_as.OP_CHARS] for o in (msg.get("ops") or [])[:50]]:
+                        known = await sends.known(op)
+                        await send(known)
+                        if known["state"] == "running":
+                            await sends.watch(op, send, s.approvals.is_waiting)
                 elif kind == "chat.cancel":
                     for t in list(turns.get(str(msg.get("session_id"))) or []):
                         t.cancel()
@@ -210,6 +240,7 @@ def create_app(sentient: SentientApp | None = None) -> FastAPI:
         finally:
             closed = True
             s.presence.drop(presence_id)
+            sends.left(send)
             bus_task.cancel()
             # turns keep running to completion so nothing is lost; they just stop sending
 

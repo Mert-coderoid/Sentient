@@ -12,10 +12,11 @@ import { create } from 'zustand'
 import { api, errorMessage, isApiError } from '@/lib/api'
 import { applyAgentEvent, emptyTurn, meterFrom, resendable, type AssistantTurnView, type AttachmentView, type TimelineItem, type UserMessageView } from '@/lib/chatFold'
 import { queryClient } from '@/lib/queryClient'
-import type { AgentEvent, ApprovalDecision, ChatEvent, ContextMeter, Session, TranscriptMessage, UndoAction, UndoWindowEvent } from '@/lib/types'
+import type { AgentEvent, ApprovalDecision, ChatEvent, ContextMeter, SendKnownEvent, Session, TranscriptMessage, UndoAction, UndoWindowEvent } from '@/lib/types'
 import { uid } from '@/lib/utils'
 import { live } from '@/lib/ws'
 import { qk } from '@/hooks/queryKeys'
+import { isLate, useOutbox } from './outbox'
 
 export interface ChatRequestDraft {
   text: string
@@ -23,6 +24,11 @@ export interface ChatRequestDraft {
   model?: string
   /** Start a new incognito chat (#154). Only used for a chat that has no id yet. */
   incognito?: boolean
+  /** The message's own id and when it was written, kept when it is sent again (stores/outbox.ts). */
+  op?: string
+  at?: number
+  /** The user said again that it should go, after it waited for long. */
+  confirmed?: boolean
 }
 
 export interface LiveSession {
@@ -56,6 +62,10 @@ interface ChatState {
   send: (sessionId: string | null, draft: ChatRequestDraft) => Promise<string>
   cancel: (sessionId: string) => void
   retry: (sessionId: string) => Promise<void>
+  /** Send a message that waits on this device. `confirmed`: the user said so after a long wait. */
+  sendWaiting: (op: string, confirmed?: boolean) => Promise<void>
+  /** The connection is back: ask what became of the replies, and send what waited for a short while. */
+  reconnected: () => Promise<void>
   respondApproval: (sessionId: string, approvalId: string, decision: ApprovalDecision) => Promise<void>
   /** Undo, or send now, an email, message or post waiting in its undo window (#142). */
   /** False when the answer couldn't be sent, so the buttons can be pressed again. */
@@ -120,13 +130,19 @@ export const useChat = create<ChatState>((set, get) => ({
       // Steering: the text reaches the model at its next round (§10). Attachments wait for the next turn.
       const text = draft.text.trim()
       if (!text) return key
-      if (existing.transport === 'ws' && live.send({ type: 'chat.steer', session_id: sessionId, text })) {
+      const op = draft.op ?? uid()
+      if (existing.transport === 'ws' && live.send({ type: 'chat.steer', session_id: sessionId, text, op })) {
+        if (!existing.request.incognito) useOutbox.getState().add({ op, sessionId, text, attachments: [], at: draft.at ?? Date.now() })
         set(patchLive(get(), sessionId, (l) => ({ ...l, steers: [...l.steers, { id: uid(), text }] })))
+      } else if (!live.isOpen && !existing.request.incognito) {
+        useOutbox.getState().add({ op, sessionId, text, attachments: [], at: draft.at ?? Date.now() })
       } else {
         toast.message('Sentient is still replying', { description: 'Stop the current reply or wait for it to finish.' })
       }
       return key
     }
+    const op = draft.op ?? uid()
+    const written = draft.at ?? Date.now()
     const rows = sessionId ? queryClient.getQueryData<TranscriptMessage[]>(qk.messages(sessionId)) : undefined
     const now = new Date().toISOString()
     const entry: LiveSession = {
@@ -137,7 +153,7 @@ export const useChat = create<ChatState>((set, get) => ({
       turn: emptyTurn(`a-${clientId}`),
       streaming: true,
       baseCount: rows?.length ?? 0,
-      request: draft,
+      request: { ...draft, op },
       transport: 'ws',
       steers: []
     }
@@ -146,7 +162,11 @@ export const useChat = create<ChatState>((set, get) => ({
     const attachments = (draft.attachments ?? []).map((a) => a.name)
     const wsOk = live.isOpen || (await live.waitOpen(1500))
     const incognito = !sessionId && draft.incognito ? true : undefined
-    if (wsOk && live.send({ type: 'chat.send', session_id: sessionId ?? undefined, text: draft.text, attachments, model: draft.model, client_id: clientId, channel: 'desktop', incognito })) {
+    // an incognito chat leaves nothing behind, so its messages don't wait on the device either
+    const kept = !incognito && !(sessionId && get().incognito[sessionId])
+    if (kept) useOutbox.getState().add({ op, sessionId, text: draft.text, attachments, model: draft.model, at: written })
+    const once = { op, waited_s: Math.round((Date.now() - written) / 1000), confirmed: draft.confirmed }
+    if (wsOk && live.send({ type: 'chat.send', session_id: sessionId ?? undefined, text: draft.text, attachments, model: draft.model, client_id: clientId, channel: 'desktop', incognito, ...once })) {
       return key
     }
 
@@ -156,12 +176,15 @@ export const useChat = create<ChatState>((set, get) => ({
     void (async () => {
       let currentKey = key
       try {
-        for await (const ev of api.chat.stream({ text: draft.text, session_id: sessionId ?? undefined, attachments, model: draft.model, channel: 'desktop', incognito }, abort.signal)) {
+        for await (const ev of api.chat.stream({ text: draft.text, session_id: sessionId ?? undefined, attachments, model: draft.model, channel: 'desktop', incognito, ...once }, abort.signal)) {
           if (ev.type === 'rule_proposal.updated') {
             // the card is fetched like on /ws (lib/events.ts)
             if (ev.data?.session_id) void queryClient.invalidateQueries({ queryKey: qk.ruleProposals(ev.data.session_id) })
+          } else if ((ev as ChatEvent).type === 'send_known') {
+            get().handleEvent({ ...(ev as unknown as SendKnownEvent), client_id: clientId })
+            return
           } else if (ev.type === 'session') {
-            get().handleEvent({ ...ev, client_id: clientId })
+            get().handleEvent({ ...ev, client_id: clientId, op })
             currentKey = ev.session_id
           } else {
             get().handleEvent({ ...ev, session_id: ev.session_id ?? get().live[currentKey]?.sessionId ?? undefined } as ChatEvent)
@@ -173,7 +196,12 @@ export const useChat = create<ChatState>((set, get) => ({
       } catch (err) {
         if ((err as Error)?.name === 'AbortError') {
           get().handleEvent({ type: 'done', content: '', message_id: null, cancelled: true, session_id: get().live[currentKey]?.sessionId })
+        } else if (kept && (!isApiError(err) || err.status === 0)) {
+          // no way to the computer: the message waits on this device (stores/outbox.ts)
+          useOutbox.getState().add({ op, sessionId: get().live[currentKey]?.sessionId ?? sessionId, text: draft.text, attachments, model: draft.model, at: written })
+          get().dropLive(currentKey)
         } else {
+          useOutbox.getState().settle(op)
           set(patchLive(get(), currentKey, (l) => ({
             ...l,
             streaming: false,
@@ -183,6 +211,22 @@ export const useChat = create<ChatState>((set, get) => ({
       }
     })()
     return key
+  },
+
+  sendWaiting: async (op, confirmed) => {
+    const item = useOutbox.getState().items.find((i) => i.op === op)
+    if (!item) return
+    const attachments = item.attachments.map((name) => ({ name }) as AttachmentView)
+    await get().send(item.sessionId, { text: item.text, attachments, model: item.model, op, at: item.at, confirmed })
+  },
+
+  reconnected: async () => {
+    const replying = Object.values(get().live).filter((l) => l.streaming && l.request.op)
+    if (replying.length) live.send({ type: 'send.status', ops: replying.map((l) => l.request.op!) })
+    const known = new Set(replying.map((l) => l.request.op))
+    for (const item of useOutbox.getState().items) {
+      if (!known.has(item.op) && !isLate(item)) await get().sendWaiting(item.op)
+    }
   },
 
   cancel: (sessionId) => {
@@ -237,7 +281,42 @@ export const useChat = create<ChatState>((set, get) => ({
         if (!ev.done && ev.action === 'undo') toast.message('Too late to undo', { description: 'It already went out.' })
         return
       }
+      case 'send_known': {
+        const l = Object.values(state.live).find((x) => x.request.op === ev.op)
+        if (ev.state === 'unknown') {
+          // it never arrived: send the same message, with the same id
+          const waiting = useOutbox.getState().items.find((i) => i.op === ev.op)
+          if (l) get().dropLive(l.key)
+          if (waiting && !isLate(waiting)) void get().sendWaiting(ev.op)
+          return
+        }
+        if (ev.state === 'late') {
+          if (l) get().dropLive(l.key)
+          return
+        }
+        useOutbox.getState().settle(ev.op)
+        if (!l) {
+          if (ev.session_id) void queryClient.invalidateQueries({ queryKey: qk.messages(ev.session_id) })
+          return
+        }
+        if (ev.session_id && !l.sessionId) get().handleEvent({ type: 'session', session_id: ev.session_id, client_id: l.clientId })
+        const key = ev.session_id && get().live[ev.session_id] ? ev.session_id : l.key
+        if (ev.state === 'running') return // the rest of the reply comes to this connection now
+        const ended = ev.state === 'done' || ev.state === 'steered'
+        set(patchLive(get(), key, (x) => ({
+          ...x,
+          streaming: false,
+          user: { ...x.user, pending: false },
+          request: { ...x.request, op: undefined },
+          turn: ended
+            ? { ...x.turn, status: 'done' }
+            : { ...x.turn, status: 'error', error: { message: 'This reply was cut off. What it had done stays done; look before you ask again.', recoverable: true } }
+        })))
+        void finishTurn(key, ev.session_id)
+        return
+      }
       case 'session': {
+        useOutbox.getState().settle(ev.op)
         const pk = ev.client_id ? pendingKey(ev.client_id) : null
         const pending = pk ? state.live[pk] : undefined
         if (pending && pk) {
@@ -262,6 +341,7 @@ export const useChat = create<ChatState>((set, get) => ({
         return
       }
       case 'steer_ack': {
+        useOutbox.getState().settle(ev.op)
         const l = state.live[ev.session_id]
         if (!l || ev.queued) return
         // No reply was running any more: the engine starts a new turn with the oldest queued text.
@@ -359,6 +439,8 @@ export const useChat = create<ChatState>((set, get) => ({
           turn: orphanError ? { ...next, status: 'error' } : next,
           streaming: finished || orphanError || fatal ? false : l.streaming,
           user: { ...l.user, pending: false },
+          // its end is known: sending it again is a new wish, not a second copy
+          request: finished || fatal ? { ...l.request, op: undefined, at: undefined, confirmed: undefined } : l.request,
           steers: stopped ? [] : l.steers,
           unsent: stopped ? [...(l.unsent ?? []), ...l.steers] : l.unsent
         })))

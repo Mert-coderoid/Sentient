@@ -656,6 +656,9 @@ export interface ChatRequest {
   channel?: string
   /** Start a new incognito chat (#154); ignored with `session_id`. */
   incognito?: boolean
+  op?: string
+  waited_s?: number
+  confirmed?: boolean
 }
 
 /** How wide a yes is (#139): once, this chat, this task (task runs only), a while, or an Allow rule. */
@@ -1019,6 +1022,16 @@ export interface SessionEvent {
   type: 'session'
   session_id: string
   client_id?: string | null
+  op?: string | null
+}
+/** The engine knows this message: it isn't carried out again. `late`: it waited too long and needs a second word;
+ *  `cut`: the engine ended while it replied; `unknown`: it never arrived. */
+export interface SendKnownEvent {
+  type: 'send_known'
+  op: string
+  state: 'running' | 'done' | 'failed' | 'stopped' | 'cut' | 'steered' | 'late' | 'unknown'
+  session_id: string | null
+  client_id?: string | null
 }
 export interface ThinkingDeltaEvent extends TurnScoped {
   type: 'thinking_delta'
@@ -1181,6 +1194,7 @@ export interface SteerAckEvent {
   type: 'steer_ack'
   session_id: string
   queued: boolean
+  op?: string | null
 }
 /** §10 The model received a steer message mid-reply. */
 export interface UserInterjectionEvent extends TurnScoped {
@@ -1219,6 +1233,7 @@ export type ChatEvent =
   | UndoAckEvent
   | PongEvent
   | SteerAckEvent
+  | SendKnownEvent
   | UserInterjectionEvent
 
 export type ChatEventType = ChatEvent['type']
@@ -1333,9 +1348,16 @@ export type ClientMessage =
       channel?: string
       /** Start a new incognito chat (#154); ignored with `session_id`. */
       incognito?: boolean
+      /** The message's own id, the same each time it is sent: the engine carries it out once. */
+      op?: string
+      /** Seconds since the user wrote it, and whether they said again that it should go. */
+      waited_s?: number
+      confirmed?: boolean
     }
+  /** What became of messages this window sent before it lost the connection. */
+  | { type: 'send.status'; ops: string[] }
   | { type: 'chat.cancel'; session_id: string }
-  | { type: 'chat.steer'; session_id: string; text: string }
+  | { type: 'chat.steer'; session_id: string; text: string; op?: string }
   | { type: 'approval.respond'; approval_id: string; decision: ApprovalDecision }
   /** §10 Undo, or send now, a send waiting in its undo window (#142). */
   | { type: 'undo.respond'; undo_id: string; action: UndoAction }
