@@ -24,7 +24,8 @@ from typing import TYPE_CHECKING, Any
 
 from sentient.files.extract import IMAGE_SUFFIXES
 from sentient.files.local import OFFICE
-from sentient.worklog.readers import Unavailable, hide
+from sentient.outgoing.secret_text import mask
+from sentient.worklog.readers import Unavailable
 
 if TYPE_CHECKING:
     from sentient.signals.readers import Conversation
@@ -39,9 +40,9 @@ KEPT_CHARS, SHOWN_CHARS = 4000, 1200
 KINDS = {".pdf", ".docx", ".txt", ".csv", ".md", *OFFICE, *IMAGE_SUFFIXES}
 
 
-async def attach(app: Any, c: Conversation, now: datetime) -> None:
+async def attach(app: Any, c: Conversation, now: datetime, most: int = SHOWN_CHARS) -> None:
     """Put the words of a conversation's files beside its messages, the newest first, as far as the day's number goes."""
-    left = SHOWN_CHARS
+    left = most
     for m in reversed(c.messages):
         if not m.place or left <= 0:
             continue
@@ -85,8 +86,8 @@ async def _read_mail(app: Any, m: Any, now: datetime) -> None:
             if why:
                 await count(f"files_skipped:{why}", 1, now)
             await store.execute("INSERT OR IGNORE INTO signal_files(hash, kind, size, why, text, ms, at) VALUES(?,?,?,?,?,?,?)",
-                                (key, Path(name).suffix.lower()[:10], len(data), why, hide(text).strip()[:KEPT_CHARS], took, stamp))
-        await store.execute("INSERT OR IGNORE INTO signal_mail_files(mail, hash, name, at) VALUES(?,?,?,?)", (m.id, key, hide(name)[:80], stamp))
+                                (key, Path(name).suffix.lower()[:10], len(data), why, mask(text).strip()[:KEPT_CHARS], took, stamp))
+        await store.execute("INSERT OR IGNORE INTO signal_mail_files(mail, hash, name, at) VALUES(?,?,?,?)", (m.id, key, mask(name)[:80], stamp))
     if complete:  # looked through, also when there was nothing in it
         await store.execute("INSERT OR IGNORE INTO signal_mail_files(mail, hash, name, at) VALUES(?,'','',?)", (m.id, stamp))
 

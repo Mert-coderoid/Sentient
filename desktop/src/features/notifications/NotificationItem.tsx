@@ -25,7 +25,6 @@ import { Badge, Button, IconButton, Markdown } from '@/components/ui'
 import { qk } from '@/hooks/queryKeys'
 import { useNotificationActions } from '@/hooks/notifications'
 import { useAwayActions, useTaskActions } from '@/hooks/tasks'
-import { staysOnDevice } from '@/lib/aboutNotice'
 import { api, errorMessage } from '@/lib/api'
 import type { ApprovalDecision, Notification, NotificationKind, NotificationList } from '@/lib/types'
 import { cn, formatTime, relativeTime, truncate } from '@/lib/utils'
@@ -179,7 +178,7 @@ export function NotificationItem({
               onClick={() => {
                 if (!n.read) actions.markRead.mutate(n.id)
                 onNavigate?.()
-                navigate(staysOnDevice(n) ? `/private/${encodeURIComponent(n.id)}` : `/chat?about=${encodeURIComponent(n.id)}`)
+                navigate(`/chat?about=${encodeURIComponent(n.id)}`)
               }}
             >
               Talk about it

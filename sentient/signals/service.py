@@ -33,11 +33,11 @@ import httpx
 from sentient.llm.limits import CallLimits
 from sentient.services import Service
 from sentient.signals import calendar, ledger, readers, talks, unsaid
+from sentient.signals.behind import Behind
 from sentient.signals.idle import Idle, plugged_in
 from sentient.signals.judge import LocalModel, Message, ModelAway, NotJudged, copies, translate
 from sentient.signals.ledger import Ledger, OutOfTurns
 from sentient.signals.prepare import Prepared, prepare, subject
-from sentient.signals.private_chat import PrivateChat
 from sentient.signals.readers import Conversation, Event, Found, Mailbox, Signal
 from sentient.signals.texts import language_name, say
 from sentient.tools.builtin.time_tool import resolve_tz
@@ -48,6 +48,7 @@ log = logging.getLogger(__name__)
 USER_SAID = "The user said so"
 MODEL_CLOSED = "'reply', 'link'"  # closings a local model decided on
 COUNTS = "COALESCE(related, linked) = 1"  # evidence: the user's word over what was decided here
+ON_REQUEST = ("mail", "phone", "meeting")  # private, but the user's own question in a chat may bring them up; other private signals never
 PRIVATE_SOURCE = "local"    # suggestions of private signals: never listed to a model
 SHARED_SOURCE = "signals"
 LEARNED = 0.04              # for each answer the user gave to this kind, up or down
@@ -147,7 +148,7 @@ class SignalService(Service):
         self._failures: dict[str, int] = {}
         self._mailbox: Mailbox | None = None
         self._more_boxes: dict[str, Mailbox] = {}
-        self.private = PrivateChat(app)
+        self.behind = Behind(app)
         self._journals: dict[Path, tuple] = {}
         self._looking = asyncio.Lock()
         self._idle: Idle | None = None
@@ -159,12 +160,16 @@ class SignalService(Service):
         return self.app.config.signals
 
     async def start(self) -> None:
+        from sentient.ask_tools import EverythingPlugin
         from sentient.signals.tools import DutiesPlugin
 
         await self._upgrade()
         if self.app.registry.plugin(DutiesPlugin.id) is None:
             self.app.registry.register(DutiesPlugin())
         self.app.registry.set_hidden(DutiesPlugin.id, not self.cfg.enabled)
+        if self.app.registry.plugin(EverythingPlugin.id) is None:
+            self.app.registry.register(EverythingPlugin())
+        self.app.registry.set_hidden(EverythingPlugin.id, not self.cfg.enabled)
         if self.app.enable_background:
             self.run_every(self.cfg.interval_minutes * 60, self._look_if_on, name="look", initial_delay=45)
             self.run_every(SAMPLE_EVERY_S, self.sample, name="resources", initial_delay=20)
@@ -947,22 +952,22 @@ class SignalService(Service):
             raise NotJudged("the wording repeats the source")
         return texts
 
-    async def shared(self, limit: int = 8) -> list[dict]:
-        """What is open and a model may see, most pressing first: whose duty it is, since when, until when, and how far
-        it has come. What the local model found to need nobody isn't open, so it isn't here."""
+    async def shared(self, limit: int = 8, *, asked: bool = False) -> list[dict]:
+        """What is open and a model may see, with ``asked`` also what ``ON_REQUEST`` allows. Most pressing first: whose duty it is,
+        since when, until when, and how far it has come. What the local model found to need nobody isn't open, so it isn't here."""
         if not self.cfg.enabled:
             return []
         now = datetime.now(UTC)
         rows = await self.app.store.fetchall(
-            "SELECT * FROM signals WHERE closed_at IS NULL AND private = 0 AND source NOT IN ('mail', 'browser')"
-            " AND (done_when != 'source' OR last_seen >= ?)", (_iso(now - timedelta(days=2)),))
+            "SELECT * FROM signals WHERE closed_at IS NULL AND (private = 0 AND source NOT IN ('mail', 'browser') OR ? AND source IN ('mail', 'phone', 'meeting'))"
+            " AND (done_when != 'source' OR last_seen >= ?)", (int(asked), _iso(now - timedelta(days=2))))
         today = self._now_local(now).date()
         out = []
         for r in sorted(rows, key=lambda r: (self._worth(r, today), r["since"] or r["first_seen"]), reverse=True)[:limit]:
             steps = await self.app.store.fetchall(
-                f"SELECT stage, source, at FROM signal_evidence WHERE key = ? AND private = 0 AND {COUNTS} ORDER BY at", (r["key"],))
+                f"SELECT stage, source, at FROM signal_evidence WHERE key = ? AND (private = 0 OR ? AND source IN ('mail', 'phone', 'meeting')) AND {COUNTS} ORDER BY at", (r["key"], int(asked)))
             out.append({k: v for k, v in {
-                "key": r["key"], "kind": r["kind"], "source": r["source"], "project": r["project"], "text": r["text"],
+                "key": r["key"], "kind": r["kind"], "source": r["source"], "project": r["project"], "person": r["person"] if asked else None, "text": r["text"],
                 "who_acts": "the user" if r["owner"] == "me" else "somebody else", "since": (r["since"] or r["first_seen"])[:10],
                 "due_at": r["due_at"], "progress": [f"{e['at'][:10]} {e['stage']} ({e['source']})" for e in steps],
                 "value": self._worth(r, today), "mark": r["mark"], "time_has_come": bool(r["next_check"] and r["next_check"] <= _iso(now)),
@@ -976,12 +981,12 @@ class SignalService(Service):
             " FROM signals WHERE closed_at IS NULL ORDER BY COALESCE(due_at, next_check, '9999'), first_seen")
         return [dict(r) | {"private": bool(r["private"])} for r in rows]
 
-    async def close_duty(self, key: str, how: str = "done", *, only_shared: bool = False) -> bool:
+    async def close_duty(self, key: str, how: str = "done", *, only_shared: bool = False, asked: bool = False) -> bool:
         """The user says it is done, or not needed any more (``dropped``)."""
         if how not in ("done", "dropped"):
             raise ValueError("how must be done or dropped")
-        row = await self.app.store.fetchone("SELECT private FROM signals WHERE key = ?", (key,))
-        if row is None or (only_shared and row["private"]):
+        row = await self.app.store.fetchone("SELECT private, source FROM signals WHERE key = ?", (key,))
+        if row is None or (row["private"] and (only_shared or (asked and row["source"] not in ON_REQUEST))):
             return False
         return await ledger.close(self.app, key, how, USER_SAID, datetime.now(UTC), by="user")
 

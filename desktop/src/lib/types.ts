@@ -2520,12 +2520,7 @@ export interface Handset {
   dropped: Record<string, number>
 }
 
-export interface PrivateChat {
-  notice: { id: string; message: string; created_at: ISODate }
-  messages: { id: number; role: 'user' | 'assistant'; text: string; at: ISODate }[]
-}
-
-export interface PrivateMail {
+export interface NoticeMail {
   who: string
   mine: boolean
   at: ISODate

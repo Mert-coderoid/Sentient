@@ -174,17 +174,17 @@ def test_nothing_else_in_the_code_asks_for_meetings():
     root = Path(sentient.__file__).parent
     asks = {p.relative_to(root).as_posix() for p in root.rglob("*.py")
             if re.search(r"(?<!config)(?<!sentient)\.meeting_texts\b|\"meeting_texts\"|\bmeetings\.db\b|import MeetingTextService", p.read_text(encoding="utf-8"))}
-    # find.py searches for the user's own screen; tests/test_find.py holds that only its route reaches it
+    # find.py searches for the user's own screen and chat; tests/test_find.py holds that nothing else reaches it
     # sandbox/fence.py only wants their paths, to hide them from commands; config/schema.py names their settings
     assert asks == {"app.py", "config/schema.py", "find.py", "gateway/routes/meeting_texts.py", "meeting_texts/service.py", "sandbox/fence.py", "signals/prepare.py",
                     "signals/service.py", "signals/unsaid.py"}
     # unsaid.py only learns which meetings were read, by project and day, for a notice of this computer
     texts = re.findall(r"meeting_texts\.(\w+)", (root / "signals/unsaid.py").read_text(encoding="utf-8"))
     assert texts == ["read_since"]
-    # signals has the model on this computer read notes; prepare() is for the user's own notice and command, and for the
-    # private chat, which only that model answers
+    # signals has the model on this computer read notes; prepare() is for the user's own notice and command, and behind.py for
+    # a chat in which the user asks about such a notice
     asking = {p.relative_to(root).as_posix() for p in root.rglob("*.py") if re.search(r"signals\.prepare import .*\bprepare\b", p.read_text(encoding="utf-8"))}
-    assert asking == {"cli.py", "signals/private_chat.py", "signals/service.py"}
+    assert asking == {"cli.py", "signals/behind.py", "signals/service.py"}
     assert "await texts.files()" in (own := (root / "sandbox/fence.py").read_text(encoding="utf-8")) and own.count("texts.") == 2
 
 

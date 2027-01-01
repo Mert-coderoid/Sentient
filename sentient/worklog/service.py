@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from sentient.folders.notes import heading_day
+from sentient.outgoing import secret_text  # the module, because it imports this package itself
 from sentient.services import Service
 from sentient.tools.builtin.time_tool import resolve_tz
 from sentient.worklog import readers
@@ -101,12 +102,12 @@ class WorkLogService(Service):
             name = f"{p}*" if any(o in readers._letters(p) for o in others) else p
             by_day.setdefault(day if day >= month_ago else "earlier", []).append(name)
         lines = [f"- {day}: {', '.join(names)}" for day, names in by_day.items()]
-        local = [name for name, on in (("mails", config.signals.enabled and (config.signals.mail_account or config.signals.more_mail_accounts)), ("meeting texts", config.meeting_texts.enabled),
-                                       ("phone messages and calls", config.handset.enabled)) if on]
         return "\n".join([
             "## Where to look things up about the user",
             "Memories hold only part of what is known. Before you say you don't know something about the user, their work, a "
             "project, a person or a decision, look it up:",
+            *(["- find_everywhere: every source at once (mails, phone messages, meetings, files, calendar, duties, sessions, chats), by "
+               "words or by person; open_source then reads the original"] if config.signals.enabled else []),
             "- work_recent: the last 14 days, all projects or one",
             "- sessions_search: coding sessions of any age, by words",
             "- folder_search: project journals and notes of any age, by meaning; a folder called Claude notes (X) holds what a "
@@ -116,15 +117,14 @@ class WorkLogService(Service):
             "A client's wish is not the user's own preference, a rule given for one project holds for that project, and a "
             "proposal of a coding assistant is no decision of the user. Say which source and day an answer rests on, and "
             "what is a conclusion of yours.",
-            *([f"Kept from you on purpose, readable for the user in this app: {', '.join(local)}. Say so when the answer may stand there."] if local else []),
             *(["", "Projects by the day of the last work (* for a client):", *lines] if lines else []),
         ])
 
     def hide(self, file: str, text: str) -> str:
-        """A note of one of the user's projects without secrets, contact details and mails. Other notes stay as they are."""
+        """A note of one of the user's projects without secrets. Other notes stay as they are."""
         if not self.cfg.enabled:
             return text
-        return readers.hide(text) if readers.coding_notes(file) or self.projects().of(file) else text
+        return secret_text.mask(text) if readers.coding_notes(file) or self.projects().of(file) else text
 
     def folder_name(self, path: str | Path) -> str:
         """What a folder of Claude Code's notes is called, so that every result says whose notes they are; "" for others.

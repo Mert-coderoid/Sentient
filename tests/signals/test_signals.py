@@ -946,14 +946,18 @@ async def test_what_needs_nobody_is_not_shared(app, local):
 
 
 # ---------------------------------------------------------------- the user's word, the upgrade, measuring
-async def test_the_tools_show_shared_duties_only(app):
+async def test_the_tools_show_everything_to_the_user_and_shared_duties_to_unasked_work(app):
     from sentient.signals.tools import close_duty, open_duties
     from sentient.tools.base import ToolContext
 
-    await app.signals._store([signal("mine"), signal("secret", private=True, text="Ann waits")], datetime.now(UTC))
+    await app.signals._store([signal("mine"), signal("secret", private=True, text="Ann waits"), signal("own", private=True, text="A task of a project kept back")], datetime.now(UTC))
+    await app.store.execute("UPDATE signals SET source = 'mail' WHERE key = 'secret'")
+    await app.store.execute("UPDATE signals SET source = 'odoo' WHERE key = 'own'")
     ctx = ToolContext(session_id="s", store=app.store, config=app.config, llm=app.llm, extra={"app": app})
     shown = await open_duties.fn(ctx)
-    assert [d["key"] for d in shown["open"]] == ["mine"] and shown["kept_back"] == 1
+    assert {d["key"] for d in shown["open"]} == {"mine", "secret"} and shown["of"] == 2
+    unasked = ToolContext(session_id="s", store=app.store, config=app.config, llm=app.llm, extra={"app": app}, origin="proactive")
+    assert [d["key"] for d in (await open_duties.fn(unasked))["open"]] == ["mine"]
     assert "calendar" not in shown  # not connected
     app.config.signals.calendar = app.config.signals.calendar_titles = True
     start = datetime.now(UTC) + timedelta(hours=20)
@@ -962,7 +966,8 @@ async def test_the_tools_show_shared_duties_only(app):
                                 (str(i), (start + timedelta(days=days)).isoformat(), (start + timedelta(days=days, hours=1)).isoformat(), title, private, '["ann@acme.test"]'))
     seen = (await open_duties.fn(ctx))["calendar"]
     assert seen[0]["summary"] == "Shop call" and len(seen) == 2 and "Miller" not in str(seen) and "acme" not in str(seen)
-    assert (await close_duty.fn(ctx, key="secret"))["ok"] is False
+    assert (await close_duty.fn(unasked, key="secret"))["ok"] is False and (await close_duty.fn(ctx, key="secret"))["ok"] is True
+    assert (await close_duty.fn(ctx, key="own"))["ok"] is False
     assert (await close_duty.fn(ctx, key="mine"))["ok"] is True
 
 

@@ -246,12 +246,10 @@ def test_nothing_else_in_the_code_asks_for_the_phone():
     root = Path(sentient.__file__).parent
     asks = {p.relative_to(root).as_posix() for p in root.rglob("*.py")
             if re.search(r"(?<!sentient)\.handset\b|\bphone\.db\b|import HandsetService", p.read_text(encoding="utf-8"))}
-    # find.py searches for the user's own screen; tests/test_find.py holds that only its route reaches it
+    # find.py searches for the user's own screen and chat; tests/test_find.py holds that nothing else reaches it
     # gateway/trusted.py only wants the name of the paired phone, to send it a sign-in code
-    assert asks == {"app.py", "find.py", "gateway/routes/handset.py", "gateway/trusted.py", "handset/service.py", "signals/service.py", "worklog/service.py"}
+    assert asks == {"app.py", "find.py", "gateway/routes/handset.py", "gateway/trusted.py", "handset/service.py", "signals/service.py"}
     assert ".handset.device" in (door := (root / "gateway/trusted.py").read_text(encoding="utf-8")) and door.count(".handset") == 1
-    # worklog/service.py only asks whether it is on, to tell a chat that something is kept from it
-    assert "config.handset.enabled" in (work := (root / "worklog/service.py").read_text(encoding="utf-8")) and work.count(".handset") == 1
     # signals/service.py hands chats to the model on this computer, as something private, and only when asked to
     assert ".handset.letters" in (duty := (root / "signals/service.py").read_text(encoding="utf-8")) and duty.count(".handset") == 3
     assert duty.count("config.handset.enabled") == 1  # only to say which sources are off

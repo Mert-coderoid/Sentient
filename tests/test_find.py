@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 import sentient
 from sentient.app import SentientApp
+from sentient.ask_tools import find_everywhere, open_source
 from sentient.gateway import mcp_token
 from sentient.gateway.app import create_app
 from sentient.signals import readers
@@ -131,7 +132,26 @@ async def test_only_the_users_own_window_gets_in(app):
     assert web.post("/api/find/open", json={"open": {"mail": ["a", "b", "c", "d"]}}, headers=mine).status_code in (400, 404)
     root = Path(sentient.__file__).parent
     users = {str(p.relative_to(root)) for p in root.rglob("*.py") if re.search(r"\bsentient\.find\b|\)\.find\.(search|original|news|left_off)|app\.find\b", p.read_text(encoding="utf-8"))}
-    assert users == {"app.py", "gateway/routes/find.py"}  # no tool, check-in or chat
+    assert users == {"app.py", "gateway/routes/find.py", "ask_tools.py"}  # the window and the chat, no check-in
+    asked = app.agent.tool_context(None, "mcp")
+    assert "error" in await find_everywhere.fn(asked, words=WORD)  # another app is not the user
+
+
+async def test_the_chat_finds_everything_but_a_project_and_an_event_kept_back(app):
+    for i, (title, private) in enumerate(((f"{WORD} delivery", 0), (f"{WORD} at the doctor", 1))):
+        await app.store.execute("INSERT INTO signal_meetings(id, start, end, all_day, title, private, people, mark, first_seen) VALUES(?,?,?,0,?,?,'[]','1','2026')",
+                                (str(i), "2027-01-05T08:00:00+00:00", "2027-01-05T09:00:00+00:00", title, private))
+    for key, source, private in (("o", "odoo", 1), ("w", "browser", 0), ("m", "mail", 1)):  # a private task, a visited page, a mail
+        await app.store.execute("INSERT INTO signals (key, kind, source, project, person, text, private, value, mark, first_seen, last_seen, since)"
+                                " VALUES (?,'asked_of_you',?,'','',?,?,0.5,'m','2027-01-03','2027-01-03','2027-01-03')", (key, source, f"{WORD} from {source}", private))
+    found = await find_everywhere.fn(app.agent.tool_context(None, "desktop"), words=WORD)
+    assert {r["source"] for r in found["results"]} == {"file", "duty", "phone", "session", "chat", "calendar"}
+    assert "from mail" in str(found) and "from odoo" not in str(found) and "from browser" not in str(found)
+    assert found["kept_back"] >= 4 and "doctor" not in str(found) and "anybody else" not in str(found) and "secret" not in str(found)
+    journal = next(r for r in found["results"] if r["source"] == "file")
+    opened = await open_source.fn(app.agent.tool_context(None, "desktop"), ref=journal["ref"], near="labels")
+    assert "labels are blue" in opened["text"]
+    assert "error" in await open_source.fn(app.agent.tool_context(None, "desktop"), ref="file-00000000")
 
 
 class Server:

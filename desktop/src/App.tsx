@@ -11,12 +11,12 @@ import { PhoneLogin } from '@/components/shell/PhoneLogin'
 import { TooltipProvider } from '@/components/ui'
 import { FilePreviewHost } from '@/features/files/FilePreview'
 import { ChannelsPage } from '@/features/channels/ChannelsPage'
+import { NoticeChat } from '@/features/chat/AboutNoticeCard'
 import { ChatPage } from '@/features/chat/ChatPage'
 import { DutiesPage } from '@/features/duties/DutiesPage'
 import { FindPage } from '@/features/find/FindPage'
 import { HandsetPage } from '@/features/handset/HandsetPage'
 import { MeetingTextsPage } from '@/features/meeting-texts/MeetingTextsPage'
-import { PrivateChatPage } from '@/features/chat/PrivateChatPage'
 import { holdScreenShare } from '@/features/chat/screenShare'
 import { DevicesPage } from '@/features/devices/DevicesPage'
 import { IntegrationsPage } from '@/features/integrations/IntegrationsPage'
@@ -77,7 +77,7 @@ export function App() {
                     <Route index element={<Navigate to="/chat" replace />} />
                     <Route path="/chat" element={<ChatPage />} />
                     <Route path="/chat/:sessionId" element={<ChatPage />} />
-                    <Route path="/private/:noticeId" element={<PrivateChatPage />} />
+                    <Route path="/private/:noticeId" element={<NoticeChat />} />
                     <Route path="/meeting-texts" element={<MeetingTextsPage />} />
                     <Route path="/find" element={<FindPage />} />
                     <Route path="/duties" element={<DutiesPage />} />

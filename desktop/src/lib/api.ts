@@ -114,8 +114,7 @@ import type {
   ProviderSignInStatus,
   Notification,
   NotificationList,
-  PrivateChat,
-  PrivateMail,
+  NoticeMail,
   Duty,
   DutyAnswer,
   DutyClosing,
@@ -769,26 +768,9 @@ export const api = {
     clear: () => http.delete<OkResponse>('/api/notifications')
   },
 
-  /** Talking about a private notice with the model on this computer. */
-  privateChats: {
-    read: (id: string) => http.get<PrivateChat>(`/api/private-chats/${enc(id)}`),
-    mail: (id: string) => http.get<{ messages: PrivateMail[] }>(`/api/private-chats/${enc(id)}/mail`),
-    ask: async (id: string, text: string, onPiece: (piece: string) => void, signal?: AbortSignal) => {
-      const res = await send('POST', `/api/private-chats/${enc(id)}`, { body: { text }, signal })
-      const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader()
-      let rest = ''
-      for (;;) {
-        const { done, value } = await reader.read()
-        const lines = (rest + (value ?? '')).split('\n')
-        rest = lines.pop() ?? ''
-        for (const line of lines.filter(Boolean)) {
-          const said = JSON.parse(line) as { text?: string; error?: string }
-          if (said.error) throw new ApiError(503, said.error, said, 'private-chats')
-          if (said.text) onPiece(said.text)
-        }
-        if (done) return
-      }
-    }
+  /** The mails a notice rests on, for the user's own eyes. */
+  notices: {
+    mail: (id: string) => http.get<{ messages: NoticeMail[] }>(`/api/notices/${enc(id)}/mail`)
   },
 
   /** What is open between the user and others: read on this computer, for this screen only. */

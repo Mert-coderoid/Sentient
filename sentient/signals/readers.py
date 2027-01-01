@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 
 from sentient.folders.notes import heading_day
 from sentient.proactivity import followups
-from sentient.signals import calendar, talks
+from sentient.signals import calendar, mailtext, talks
 from sentient.signals.dates import due_days
 from sentient.signals.judge import Message
 from sentient.worklog import readers as work
@@ -272,7 +272,10 @@ class Mailbox:
         A server reads through every mail for this, which takes seconds: the last months first, older ones only when
         those don't hold enough, and a few connections read different mails at the same time."""
         plain = [p for w in words if (p := re.sub(r'["\\\r\n]', "", w))]
-        asked: list[Any] = [part for w in plain for part in ("TEXT", f'"{w}"'.encode())]
+        asked: list[Any] = []
+        for w in plain:  # some servers tell "é" from "e"
+            spellings = list(dict.fromkeys((w, talks._fold(w))))
+            asked += [*(["OR"] if len(spellings) > 1 else []), *(part for s in spellings for part in ("TEXT", f'"{s}"'.encode()))]
         if not asked:
             return []
         first, end = date.fromisoformat(since) if since else None, (date.fromisoformat(until) if until else datetime.now(UTC).date()) + timedelta(days=1)
@@ -326,6 +329,27 @@ class Mailbox:
                 with suppress(OSError, imaplib.IMAP4.error):
                     b.logout()
         return newest
+
+    def with_person(self, name: str, most: int = 20) -> list[dict]:
+        """The newest mails from or to somebody, by the headers already known, however the name is spelled."""
+        words = talks._fold(name).split()
+        known = {h["message_id"]: h for h in dict(self.headers).values() if h["date"] and all(w in talks._fold(f"{h['from']} {h['to']} {h['cc']}") for w in words)}
+        newest = sorted(known.values(), key=lambda h: h["date"], reverse=True)[:most] if words else []
+        if any("body" not in h for h in newest):
+            box, _ = self._open()
+            try:
+                for h in newest:
+                    self._text(box, h)
+            except (OSError, imaplib.IMAP4.error, IndexError, ValueError) as exc:
+                raise Unavailable(f"The mailbox stopped answering ({type(exc).__name__}).") from None
+            finally:
+                with suppress(OSError, imaplib.IMAP4.error):
+                    box.logout()
+        return newest
+
+    def key_of(self, place: tuple[str, int, int]) -> str:
+        """The conversation a mail belongs to, "" when it is older than what is kept in mind."""
+        return next((_mail_key(t) for t in _threads(dict(self.headers)) if any(m.get("place") == place for m in t["messages"])), "")
 
     def read(self, place: tuple[str, int, int]) -> tuple[str, str] | None:
         """``(subject, text)`` of one mail, with who wrote it and when."""
@@ -424,17 +448,16 @@ def _threads(headers: dict[tuple[str, int, int], dict]) -> list[dict]:
 
 
 def _body(raw: bytes) -> str:
-    """The new text of a mail, without what it quotes."""
+    """The new text of a mail, without what it quotes and without the signature."""
     message = email.message_from_bytes(raw, policy=email.policy.default)
     try:
         part = message.get_body(preferencelist=("plain", "html"))
         text = part.get_content() if part else ""
         if part is not None and part.get_content_type() == "text/html":
-            text = re.sub(r"<(style|script).*?</\1>|<[^>]+>", " ", text, flags=re.S | re.I)
+            text = mailtext.from_html(text)
+        return mailtext.new_words(text, str(message.get("subject", "")))[:8000]
     except (LookupError, ValueError, KeyError, AssertionError):
         return ""
-    text = re.split(r"(?im)^\s*(?:-{2,}\s*(?:original|ursprüngliche).*|(?:on|am) .{5,120}(?:wrote|schrieb).*|(?:von|from|kimden):\s.+)$", text)[0]
-    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(">"))[:8000]
 
 
 def _left_out(thread: dict, me: str) -> str:

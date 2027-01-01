@@ -34,7 +34,7 @@ Her soruda bütün geçmiş gönderilmez. Sohbetin başına yalnız küçük bir
 | Kimlik | Ad, dil, saat dilimi, profil cümleleri | `USER.md`, kullanıcı modeli (haftada bir, kullanıcının kendi notlarından; her parça bir kez okunur) |
 | Çalışma haritası | Projeler ve son çalışma günleri, hangi aracın neye baktığı | `worklog/service.py`, `overview`; model çağrısı yok |
 | Hafıza | Soruya uyan kayıtlar; sorudaki projenin kayıtları da | `memory/scopes.py`, `with_named` |
-| Araçlar | `folder_search` (günlükler), `work_recent` (son işler), `sessions_search` (eski oturumlar), `open_duties` (açık işler ve takvim), `terminal_run` | Bu beşi her istekte vardır (`agent/toolselect.py`) |
+| Araçlar | `find_everywhere` ve `open_source` (bütün kaynaklar, aşağıda), `folder_search` (günlükler), `work_recent` (son işler), `sessions_search` (eski oturumlar), `open_duties` (açık işler ve takvim), `terminal_run` | Her istekte vardır (`agent/toolselect.py`) |
 
 Hafıza kaydı, oturumun açıldığı klasöre değil işin ait olduğu projeye yazılır (`signals/talks.py`, `Place.work`). Projeye ait kural başka projede görünmez. Müşterinin isteği ve asistanın önerisi kullanıcının tercihi sayılmaz. Uzun sohbet 15.000 token sınırını aşarsa istek reddedilmez; yer açılır („Bir istekte ne kadar yer var“ bölümü).
 
@@ -54,12 +54,22 @@ Asistan `terminal_run` ile çalışır. Dar bir okuma listesi sormadan, ağsız 
 
 Kuralların ürettiği bildirim günde en çok 5'tir; çalışma başlangıcı bunun içinde en çok 2, toplantı hazırlığı günde en çok 4 kez gelir.
 
+### Tek sohbet, bütün kaynaklar
+
+Ayrı özel sohbet yoktur. `find_everywhere` mail, mail eki, telefon mesajı, toplantı, dosya, günlük, takvim, açık iş, kod oturumu, eski sohbet ve hafızada aynı anda arar; kelimeyle ya da yalnız kişi adıyla. Sonuçlar kısa parçalardır. `open_source` seçilenin aslını açar: mailde yazışmanın bütününü, eklerin metnini ve son mesajı kullanıcının mı yazdığını verir. Her bildirim olağan sohbette açılır; model `notice:<kimlik>` ile dayandığı maili ve işin bugün açık mı kapalı mı olduğunu okur.
+
+- İçerik yalnız kullanıcı sorunca ve yalnız ilgili parçalar hâlinde gider. Saatli kontrol, bildirimler ve profil öğrenme eskisi gibidir: mail, telefon ve toplantı metni almazlar.
+- Kullanıcının paylaşıma açmadığı projeler ve görevleri, takvimde özel işaretli etkinlikler ve tarayıcıdan gelen işler sohbete de verilmez; kaç tanesinin tutulduğu söylenir. Kullanıcı böyle bir işin bildirimine dokunup sohbet açarsa, kartta gördüğü bildirim metni mesajıyla birlikte gider.
+- Başkasının yazdığı metin okunduktan sonra dışarıya bir şey gönderen her araç onay ister. Adres, uzun numara ya da uzun cümle taşıyan internet araması da buna dahildir (`integrations/plugins/search.py`).
+
 ## Kaynaklar
+
+„Sorunca“: yalnız kullanıcı sohbette sorduğunda, ilgili parçası, gizli bilgi süzgecinden geçerek.
 
 | Kaynak | Nasıl okunur | Claude görür mü |
 |---|---|---|
-| İş maili | IMAP, salt okunur | Hayır |
-| Mail ekleri | Yazışma okunurken, her dosya bir kez, ayrı süreçte | Hayır |
+| İş maili | IMAP, salt okunur; imza, alıntı ve HTML ayıklanır, metin kalır (`signals/mailtext.py`) | Sorunca |
+| Mail ekleri | Yazışma okunurken, her dosya bir kez, ayrı süreçte | Sorunca, yalnız metni |
 | Proje günlükleri | Dosyadan, yalnız yeni satırlar | İzinli projelerin seçilen satırları |
 | Claude Code ve Codex | Oturum dosyalarından, yalnız yeni kullanıcı mesajları | İzinli projelerde seçilenler, süzülerek |
 | Claude Code hafıza notları | Klasör olarak dizinlenir (`Claude notes (proje)`), yalnız `folder_search` sorulunca | İzinli projelerin ve genel klasörün notları, süzülerek; her sohbete eklenmez |
@@ -67,8 +77,8 @@ Kuralların ürettiği bildirim günde en çok 5'tir; çalışma başlangıcı b
 | Joplin, kişisel Odoo | Yerel veritabanından | İzinli defter ve projeler |
 | Tarayıcı geçmişi | Yerel dosyadan | Hayır |
 | Google Takvim | Gizli iCal adresi, salt okunur | Yalnız saat ve başlık; özel etkinlik „dolu“ |
-| Birebir telefon yazışmaları | Telefonun bildirimlerinden, yerel modelle (`handset.duties`) | Hayır |
-| Toplantı notları | Yerel modelle, en yeni toplantıdan başlayarak (`meeting_texts.points_days`) | Hayır |
+| Birebir telefon yazışmaları | Telefonun bildirimlerinden, yerel modelle (`handset.duties`) | Sorunca |
+| Toplantı notları | Yerel modelle, en yeni toplantıdan başlayarak (`meeting_texts.points_days`) | Sorunca |
 
 ## Model kullanımı
 
@@ -117,18 +127,26 @@ bağlamı için „çok uzun“ derse istek bir kez küçültülüp yinelenir; a
 
 ## Dışarı gitmeyenler
 
-Mail metni, mail ekleri, mailden çıkan işler, tarayıcı geçmişi ve özel projeler yerelde kalır. Oturuma yapıştırılmış mail metni de mail kayıtlarıyla karşılaştırılıp ayıklanır. Şifre, anahtar, doğrulama kodu ve banka bilgisi her çıkışta süzülür. Şifre listesi okunamazsa hiçbir şey okunmaz ve gönderilmez.
+Tarayıcı geçmişi ve paylaşıma açılmamış projeler yerelde kalır. Dosyaların kendisi hiçbir zaman gönderilmez; yalnız metinleri gider. Görüntü önce bu bilgisayarda okunur; içinde gizli bilgi varsa ya da okunamıyorsa gönderilmez.
+
+### Gizli bilgi süzgeci
+
+Dışarıdaki bir modele giden her istek tek yerden geçer (`llm/provider.py` → `outgoing/screen.py`): sohbet, geçmiş konuşma, araç sonucu, belge metni, saatli kontrol, profil ve embedding. Süzgeç çalışmazsa ya da gizli bilgi dosyaları okunamazsa istek gönderilmez.
+
+Gizlenenler: `worklog.secret_files` içindeki değerler, şifre ve doğrulama kodları (Türkçe, Almanca, İngilizce ipuçlarıyla), API anahtarları ve erişim anahtarları (gitleaks'in 216 kuralı, MIT), özel anahtarlar, bağlantı parolaları, çerez ve yetki başlıkları, giriş bağlantıları, geçerli IBAN ve kart numaraları. Kişi, firma, telefon, adres ve tarih kalır; işin anlaşılması için gerekir.
+
+Yakalayamadıkları: yanında ipucu olmayan ve sıradan kelimelerden oluşan şifre; iki mesaja bölünmüş şifre; ipucu olmadan yazılmış, yalnız küçük harf ve rakamdan oluşan anahtar; yerel okumanın görüntüde göremediği yazı. Buluttan ses tanıma ve seslendirme kullanılırsa süzgeçten geçmez; şu an kapalıdır.
 
 ### Toplantı metinleri
 
 Toplantı metinleri proje klasörlerinde adından bulunur (`meeting_texts.folder_names`, `meeting_texts.file_words`), kopyaları ayıklanır ve „Toplantılar“ sayfasında doğal dille aranır. Sonuçta tarih, müşteri, proje ve özgün dosya görünür. Hiçbir ses kaydı işlenmez, hiçbir ücretli model çağrılmaz.
 
-Metinlerin yerelde kalması dört ayrı şeye dayanır:
+Metinler yalnız kullanıcının sohbetteki sorusuyla dışarı çıkabilir. Kendiliğinden çıkmamaları dört ayrı şeye dayanır:
 
 1. Dizin ayrı bir dosyadadır (`~/.sentient/private/meetings.db`). `folder_search`, `folder_read`, `worklog.related()`, iş günlüğü, saatli kontrol ve MCP yalnız ana veritabanını okur.
 2. `meeting_texts.enabled` açıkken olağan klasör dizini toplantı metinlerini almaz; proje sonradan klasör olarak eklense de.
 3. Embedding modeli bu bilgisayarda değilse metin gönderilmez, arama yalnız kelimeyle sürer.
-4. Dizini sayfanın üç adresi ve yerel modelle çalışan iş defteri okur. Başka bir kod okumaya başlarsa `tests/meeting_texts` kırmızı yanar.
+4. Dizini sayfanın üç adresi, yerel modelle çalışan iş defteri ve ortak arama (`find.py`) okur. Başka bir kod okumaya başlarsa `tests/meeting_texts` kırmızı yanar.
 
 Notlardan görev, söz, karar, değişen istek ve açık soru çıkarılır (`meeting_texts/points.py`). Model yalnız satır numarası, tür ve isim verir; metni o yazmaz. İsmin satırda ya da başlığında geçtiğini kod denetler. İsim yoksa görev kimseye yazılmaz, yalnız toplantının yanında görünür. Yalnız son 14 günün isimli görevleri deftere girer. Konuşma metinleri kimin konuştuğunu göstermediği için bu işte okunmaz.
 
@@ -138,7 +156,7 @@ Sınır: `execute_code` aracı bu bilgisayarda kullanıcının yetkisiyle çalı
 
 ### Telefon bildirimleri ve cevapsız aramalar
 
-Telefonun bildirimleri KDE Connect üzerinden okunur ve „Telefon“ sayfasında görünür (`handset` ayarları). Kayıt toplantı metinleri gibi ayrı bir dosyadadır (`~/.sentient/private/phone.db`), yedeğe girmez ve 90 gün sonra silinir. Hiçbir araç, saatli kontrol ya da MCP bu dosyayı okumaz; telefona hiçbir şey yazılmaz. `handset.duties` açıkken birebir yazışmaları yalnız yerel model okur. Gruplar okunmaz.
+Telefonun bildirimleri KDE Connect üzerinden okunur ve „Telefon“ sayfasında görünür (`handset` ayarları). Kayıt toplantı metinleri gibi ayrı bir dosyadadır (`~/.sentient/private/phone.db`), yedeğe girmez ve 90 gün sonra silinir. Saatli kontrol ve MCP bu dosyayı okumaz, sohbet yalnız sorunca ortak aramayla okur; telefona hiçbir şey yazılmaz. `handset.duties` açıkken birebir yazışmaları yalnız yerel model okur. Gruplar okunmaz.
 
 - **İzin listesi:** Uygulama, bildirimin kimliğindeki paket adından tanınır. Listede olmayan uygulamanın başlığı ve metni hiç istenmez.
 - **Eleme:** Kod, şifre, giriş bağlantısı, banka ya da ödeme bilgisi içeren ve buna benzeyen mesaj kaydedilmeden tümüyle atılır, yalnız sayısı tutulur. Şifre sorusundan sonraki kısa cevap da atılır. Kalan mesajda telefon numarası, adres ve bağlantı yolu gizlenir. Kural bilerek geniştir: sıradan bir mesaj da elenebilir.
@@ -185,8 +203,9 @@ Bilgisayara ulaşılamadığında sayfa açılır, yazılan mesaj telefonda bekl
 
 Bildirime dokununca:
 
-- **Paylaşılabilen bildirim** normal sohbette açılır. Aynı bildirim sonra hep aynı sohbete götürür.
-- **Özel bildirim** (posta, posta içeren hazırlık) özel sohbette açılır. Yerel model yazışmayı ve eklerinin metnini salt okunur açar, Türkçe cevaplar. Hiçbir ücretli model çağrılmaz; konuşma `private_talks` tablosunda 90 gün durur, sohbet geçmişine, aramaya, özetlere ve hafızaya girmez. Yalnız taslak yazar, göndermez.
+- Normal sohbet açılır. Aynı bildirim sonra hep aynı sohbete götürür.
+- Mailden çıkan bildirimin kartında „Maili göster“ vardır; modelin okuduğu metnin aynısını gösterir.
+- Eski özel sohbetlerin kayıtları `private_talks` tablosunda durur, yeni kayıt yazılmaz.
 
 ## Bilgisayar açılınca
 
@@ -248,7 +267,9 @@ Anahtarlar, toplantı dizini ve telefon kayıtları yedekte yoktur. Anahtarlar y
 | Gece bakımı | Canlıda hatasız bitti (4 kayıt baktı); birleştirme ve çelişki çözme prova: uydurma kayıtlarla, yerel modelle (31.12.2026) |
 | Haftalık profil | `evolution.profile_own_words` açıkken kayıtlar kelimesi kelimesine yazılır, model çağrılmaz. Testle doğrulandı; canlıdaki ilk çalışması 06.01.2027 akşamı |
 | Tailscale üzerinden erişim ve kodla giriş | Canlı; gerçek telefon 31.12.2026 16.54'te, sayfadan istenen kodla mobil veri üzerinden bağlandı |
-| Özel posta sohbeti | Canlı serviste gerçek bir yazışmayla denendi: cevap Türkçe, sohbet tablosuna kayıt yok, ilk söz sayfa açıkken 1–2 saniye, soğukken 41 saniye |
+| Tek sohbet, bütün kaynaklarda arama ve bildirimin arkasındaki maili okuma | Test, uydurma Türkçe, Almanca ve İngilizce maillerle; Claude'dan gerçek cevap henüz alınmadı |
+| Gizli bilgi süzgeci | Test; 48.000 harfte 0,06 saniye |
+| Mail gövdesinin korunması | Test, üç dilde uydurma maillerle |
 | Onay, görev, hatırlatma ve „cevabın hazır“ bildirimi | Test: telefon kopunca iş sürüyor, onay bildirim olarak bekliyor, sonuç haber veriliyor. Hatırlatma canlıda ntfy'a ulaştı (31.12.2026); gerçek bir onay ve görev henüz görülmedi |
 | Komut ve betiklerden gizlenen klasörler | Canlı hesapta ölçüldü (31.12.2026): 22 klasör boş, 4 dosya ve 133 toplantı metni 0 bayt göründü; Git, servisler ve Herdr çalıştı |
 | Toplantı metinlerinde arama | Canlı; 127 metin, 2.536 bölüm. Özetlerden alınan 40 başlığın 39'unda doğru toplantı ilk sırada. Konuşma metninin kendisi: 120 başlıkta ilk 12'ye girme %52'den %83'e, ilk 3'e girme %18'den %57'ye çıktı (kopyada). Canlıda aynı 40 başlığın 31'inde ilk 12'de, önce 19 |
@@ -275,7 +296,6 @@ Anahtarlar, toplantı dizini ve telefon kayıtları yedekte yoktur. Anahtarlar y
 - Yerel kanıt denetimi küçük bir modeldir. Doğru bir iddiayı eleyebilir, „gönder“ ile „gönderildi“ ayrımını her zaman yapamaz.
 - Bir cevap yarıda kesilirse sayılmaz, daha sonra yeniden sorulur.
 - Sonnet, bir kez yapılacak işi ya da başkasının isteğini „kural“ sanabilir. 31.12.2026'da 10 kaydın 2'si böyleydi; talimat düzeltildi, sonucu sonraki kontrolde görülecek.
-- Özel sohbeti cevaplayan yerel model küçüktür: Türkçesi yer yer tutuktur, uzun yazışmanın yalnız son 6 mesajını ve yaklaşık 4.500 harfini okur. Cevap, aynı sayfadaki „Yazışmayı göster“ ile aslından denetlenir.
 - Arayüz çevirisi sözlükten gelir (`desktop/src/i18n/tr.json`); sözlükte olmayan metin İngilizce kalır.
 - HTTPS olmadığı için telefonda mikrofon ve kamera çalışmaz (bilerek ertelendi).
 - Hafıza kaydının projesi, o sırada değişen dosyalardan ve anılan projeden anlaşılır. İkisi de yoksa oturumun klasörü kullanılır ve yanlış olabilir.

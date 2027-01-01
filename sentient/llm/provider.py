@@ -80,6 +80,12 @@ class LimitsUnavailable(BudgetReached):
     code = "limits_unavailable"
 
 
+class FilterFailed(ModelRefused):
+    """A request couldn't be looked through for passwords and keys, so nothing was sent."""
+
+    code = "filter_failed"
+
+
 class Stopped(PlainProviderError):
     """Stop everything ended this call before it started (a Claude Code call waiting its turn, #444): no fallback
     model is tried, since everything was meant to stop."""
@@ -273,6 +279,22 @@ class LiteLLMProvider:
         elif self.config.models.limits.enabled and not runs_here(self.config, model):
             raise LimitsUnavailable("Model limits are on, but this call has no meter to check them, so it wasn't sent.")
 
+    async def _screened(
+        self, model: str, messages: list[dict], tools: list[dict] | None = None
+    ) -> tuple[list[dict], list[dict] | None]:
+        """What a model outside this computer is given: the request without passwords, keys and codes. Every request
+        passes here right after ``_admit``, whoever made it. A model on this computer gets it as it is."""
+        if runs_here(self.config, model):
+            return messages, tools
+        try:
+            from sentient.outgoing.screen import screen
+
+            return await asyncio.to_thread(screen, self.config, messages, tools)
+        except Exception as exc:
+            log.error("a request to %s was not sent, the filter failed: %s", model, type(exc).__name__)
+            reason = f" {exc}" if type(exc).__name__ == "Unavailable" else ""  # a plain sentence; others could quote the text
+            raise FilterFailed(f"Nothing was sent: the check for passwords and keys didn't work.{reason}") from None
+
     @contextlib.asynccontextmanager
     async def _limited(
         self, model: str, role: str, messages: list[dict], tools: list[dict] | None, kwargs: dict
@@ -448,11 +470,12 @@ class LiteLLMProvider:
             emitted = False
             try:
                 await self._admit(model, role)
+                given, given_tools = await self._screened(model, messages, tools)
                 if _provider_prefix(model) in {CHATGPT, CLAUDE_CODE}:
                     from sentient.llm import claude_code
 
-                    other = (self._chatgpt_stream(model, role, messages, tools) if _provider_prefix(model) == CHATGPT
-                             else claude_code.stream(self.config, model, role, messages, tools))
+                    other = (self._chatgpt_stream(model, role, given, given_tools) if _provider_prefix(model) == CHATGPT
+                             else claude_code.stream(self.config, model, role, given, given_tools))
                     async for chunk in other:
                         emitted = emitted or bool(chunk.text or chunk.thinking)
                         if chunk.done:
@@ -463,7 +486,7 @@ class LiteLLMProvider:
                 if _provider_prefix(model) not in {"ollama", "ollama_chat"}:
                     # OpenAI-style streams leave out token usage unless asked; budgets and prices need it
                     kwargs["stream_options"] = {"include_usage": True}
-                sent_messages, sent_tools = apply_prompt_cache(model, messages, tools)
+                sent_messages, sent_tools = apply_prompt_cache(model, given, given_tools)
                 if sent_tools:
                     kwargs["tools"] = sent_tools
                     kwargs["tool_choice"] = "auto"
@@ -507,7 +530,7 @@ class LiteLLMProvider:
                             # stopped early (Stop, an error): end the request so the model really is free for the next
                             with contextlib.suppress(Exception):
                                 await aclose()
-                    full = litellm.stream_chunk_builder(chunks, messages=messages)
+                    full = litellm.stream_chunk_builder(chunks, messages=given)
                     limited_cost = await settle(full)
                 # the slot is free again before the last chunk: its caller runs tools that may call the model again
                 tool_calls: list[ToolCall] = []
@@ -599,13 +622,14 @@ class LiteLLMProvider:
             try:
                 _refuse_claude_code(self.config, model, role)
                 await self._admit(model, role)
+                given, _ = await self._screened(model, messages)
                 if _provider_prefix(model) == CHATGPT:
-                    text = await self._chatgpt_text(model, role, messages)
+                    text = await self._chatgpt_text(model, role, given)
                 elif _provider_prefix(model) == CLAUDE_CODE:
-                    text = await self._claude_code_text(model, role, messages)
+                    text = await self._claude_code_text(model, role, given)
                 else:
                     kwargs = await self._call_kwargs(model, role)
-                    sent, _ = apply_prompt_cache(model, messages)
+                    sent, _ = apply_prompt_cache(model, given)
                     async with self._limited(model, role, sent, None, kwargs) as settle, self.jobs.slot(model):
                         resp = await litellm.acompletion(model=litellm_model(model), messages=sent, **kwargs)
                         cost = await settle(resp)
@@ -630,15 +654,16 @@ class LiteLLMProvider:
             try:
                 _refuse_claude_code(self.config, model, role)
                 await self._admit(model, role)
+                given, _ = await self._screened(model, messages)
                 if _provider_prefix(model) == CHATGPT:
-                    return parse_json_loose(await self._chatgpt_text(model, role, messages))
+                    return parse_json_loose(await self._chatgpt_text(model, role, given))
                 if _provider_prefix(model) == CLAUDE_CODE:
-                    return parse_json_loose(await self._claude_code_text(model, role, messages))
+                    return parse_json_loose(await self._claude_code_text(model, role, given))
                 kwargs = await self._call_kwargs(model, role)
                 # Ollama's JSON mode corrupts qwen3 output ({"{"name": ...); ask for plain text and parse loosely
                 if _provider_prefix(model) not in {"ollama", "ollama_chat"}:
                     kwargs["response_format"] = {"type": "json_object"}
-                sent, _ = apply_prompt_cache(model, messages)
+                sent, _ = apply_prompt_cache(model, given)
                 async with self._limited(model, role, sent, None, kwargs) as settle, self.jobs.slot(model):
                     resp = await litellm.acompletion(model=litellm_model(model), messages=sent, **kwargs)
                     cost = await settle(resp)
@@ -667,6 +692,8 @@ class LiteLLMProvider:
         await self._admit(model, "embedding")
         if self.config.models.limits.enabled and not runs_here(self.config, model):
             raise LimitsUnavailable("Model limits are on: embeddings only run on this computer.")
+        if not runs_here(self.config, model):
+            texts = [m["content"] for m in (await self._screened(model, [{"content": t} for t in texts]))[0]]
         kwargs = self._kwargs_for(model)
         kwargs.pop("timeout", None)
         try:

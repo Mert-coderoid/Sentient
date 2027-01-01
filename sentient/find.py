@@ -1,4 +1,4 @@
-"""One search over everything Sentient may read on this computer, for the user's own screen: no tool and no model gets here.
+"""One search over everything Sentient may read on this computer: for the user's own screen, and for the chat (``ask_tools``).
 
 It keeps no index of its own. Each source is asked with the search it already has (words and meaning for files, memories
 and meetings; the mail server's own search for mail; words elsewhere) and the lists are put in one order. Nothing waits
@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from sentient.folders.service import content_words, excerpt
+from sentient.outgoing.secret_text import mask
 from sentient.signals import talks
 from sentient.signals.readers import Mailbox
 from sentient.tools.builtin.time_tool import resolve_tz
@@ -50,7 +51,9 @@ class Item:
     at: str = ""  # when it was written, or the day it is about
     project: str = ""
     person: str = ""
-    private: bool = False  # never goes to a model elsewhere
+    private: bool = False  # no model elsewhere gets it unasked
+    mine: bool = False  # the user wrote it
+    kept: bool = False  # not for a model either when the user asks: nobody lifted this
     open: dict = field(default_factory=dict)  # how the window gets to the original
 
 
@@ -67,6 +70,9 @@ class Find:
         """``{results, searched, unavailable, off}``: a source that couldn't be read is named, never taken for empty. ``near``:
         the result holds none of the words and is only the closest in meaning, which something always is."""
         ask = Ask(content_words(query) or query.lower().split(), query.strip(), since, until, project.strip(), person.strip().lower())
+        named = not ask.words and bool(ask.person)
+        if named:  # only a person: everything with them, the newest first
+            ask.words, ask.query = ask.person.split(), ask.person
         wanted = [s for s in self.sources if not sources or s in set(sources)]
         on = [s for s in wanted if self._on(s)]
         out: dict[str, Any] = {"results": [], "searched": [], "unavailable": {}, "off": [s for s in wanted if s not in on]}
@@ -91,7 +97,7 @@ class Find:
         for items in await asyncio.gather(*(one(s) for s in on)) if ask.query else []:
             for rank, item in enumerate(items):
                 scored.append((self._score(item, ask, rank), item.at, item))
-        scored.sort(key=lambda s: s[:2], reverse=True)
+        scored.sort(key=lambda s: (s[1], s[0]) if named else s[:2], reverse=True)
         out["results"] = [asdict(i) | {"score": round(score, 5), "near": i.source in BY_MEANING and not self._held(i, ask)} for score, _, i in scored[:MOST]]
         return out
 
@@ -106,7 +112,7 @@ class Find:
             return False
         if ask.project and item.project.lower() != ask.project.lower():
             return False
-        return not ask.person or ask.person in f"{item.person} {item.title} {item.text}".lower()
+        return not ask.person or all(w in talks._fold(f"{item.person} {item.title} {item.text}") for w in talks._fold(ask.person).split())
 
     def _day(self, at: str) -> str:
         if len(at) <= 10:
@@ -123,18 +129,19 @@ class Find:
 
     @staticmethod
     def _held(item: Item, ask: Ask) -> float:
-        text = f"{item.title} {item.text} {item.project} {item.person}".lower()
-        return sum(w in text for w in ask.words) / max(len(ask.words), 1)
+        text = talks._fold(f"{item.title} {item.text} {item.project} {item.person}")
+        return sum(talks._fold(w) in text for w in ask.words) / max(len(ask.words), 1)
 
     def _by_words(self, rows: Iterable[tuple[str, Item]], ask: Ask) -> list[Item]:
         """The items whose whole text holds the most words, newest first."""
-        hits = [(sum(w in text.lower() for w in ask.words), item.at, n, item) for n, (text, item) in enumerate(rows)]
+        words = [talks._fold(w) for w in ask.words]
+        hits = [(sum(w in folded for w in words), item.at, n, item) for n, (text, item) in enumerate(rows) if (folded := talks._fold(text))]
         most = max((h[0] for h in hits), default=0)
         best = sorted((h for h in hits if h[0] and h[0] >= max(1, most - 1)), key=lambda h: h[:3], reverse=True)
         return [h[3] for h in best if self._fits(h[3], ask)][:EACH]
 
     def _cut(self, text: str, ask: Ask | None = None) -> str:
-        return excerpt(readers.hide(text), ask.words if ask else [], TEXT_CHARS)
+        return excerpt(mask(text), ask.words if ask else [], TEXT_CHARS)
 
     # ------------------------------------------------------------------ the sources
     async def _files(self, ask: Ask) -> list[Item]:
@@ -172,14 +179,20 @@ class Find:
 
     def _duty(self, r: Any, ask: Ask | None = None) -> Item:
         return Item("duty", "closed" if r["closed_at"] else "open", "", self._cut(r["text"], ask), r["since"] or r["first_seen"], r["project"], r["person"] or "",
-                    bool(r["private"]), {"path": "/duties"} if not r["closed_at"] else {})
+                    bool(r["private"]), kept=self._kept(r), open={"path": "/duties"} if not r["closed_at"] else {})
 
     async def _duties(self, ask: Ask) -> list[Item]:
-        rows = await self.app.store.fetchall("SELECT text, project, person, private, since, first_seen, closed_at FROM signals ORDER BY first_seen DESC LIMIT 3000")
+        rows = await self.app.store.fetchall("SELECT text, source, project, person, private, since, first_seen, closed_at FROM signals ORDER BY first_seen DESC LIMIT 3000")
         return self._by_words(((f"{r['text']} {r['project']} {r['person']}", self._duty(r, ask)) for r in rows), ask)
 
+    @staticmethod
+    def _kept(r: Any) -> bool:
+        from sentient.signals.service import ON_REQUEST
+
+        return r["source"] not in ON_REQUEST and (bool(r["private"]) or r["source"] == "browser")
+
     def _event(self, r: Any, ask: Ask | None = None) -> Item:
-        return Item("event", r["source"], "", self._cut(r["text"], ask), r["at"], r["project"], private=bool(r["private"]))
+        return Item("event", r["source"], "", self._cut(r["text"], ask), r["at"], r["project"], private=bool(r["private"]), kept=self._kept(r))
 
     async def _events(self, ask: Ask) -> list[Item]:
         rows = await self.app.store.fetchall("SELECT source, project, private, at, text FROM signal_events ORDER BY at DESC LIMIT 3000")
@@ -187,7 +200,7 @@ class Find:
 
     async def _calendar(self, ask: Ask) -> list[Item]:
         rows = await self.app.store.fetchall("SELECT start, title, people, private FROM signal_meetings ORDER BY start DESC LIMIT 1000")
-        return self._by_words(((f"{r['title']} {r['people']}", Item("calendar", "", r["title"], "", r["start"], private=bool(r["private"]))) for r in rows), ask)
+        return self._by_words(((f"{r['title']} {r['people']}", Item("calendar", "", r["title"], "", r["start"], private=bool(r["private"]), kept=bool(r["private"]))) for r in rows), ask)
 
     async def _chats(self, ask: Ask) -> list[Item]:
         # every word, each also as the beginning of a longer one; the store leaves incognito chats out
@@ -223,14 +236,20 @@ class Find:
         boxes, out, failed = self.app.signals.mailboxes(), [], []
         projects = self.app.worklog.projects()
         client = self.app.signals._client(projects)
-        for box, found in zip(boxes, await asyncio.gather(*(asyncio.to_thread(b.find, ask.words, ask.since, ask.until, EACH) for b in boxes), return_exceptions=True), strict=True):
+        words = [*ask.words, *(w for w in ask.person.split() if w not in ask.words)]
+
+        def look(box: Mailbox) -> list[dict]:
+            known = box.with_person(ask.person, EACH) if words == ask.person.split() else []
+            return list({m["message_id"]: m for m in [*box.find(words, ask.since, ask.until, EACH), *known]}.values())
+
+        for box, found in zip(boxes, await asyncio.gather(*(asyncio.to_thread(look, b) for b in boxes), return_exceptions=True), strict=True):
             if isinstance(found, BaseException):
                 failed.append(found)
                 continue
             for m in found:
                 about = " ".join((m["from"], m["to"], m["subject"]))
-                out.append(Item("mail", "", m["subject"], self._cut(m.get("body", ""), ask), m["date"], client(about), m["to"] if m["from_me"] else m["from"], True,
-                                {"mail": [box.account, *m["place"]]}))
+                out.append(Item("mail", "", m["subject"], self._cut(m.get("body", ""), ask), m["date"], client(about), m["to"] if m["from_me"] else m["from"], True, m["from_me"],
+                                open={"mail": [box.account, *m["place"]]}))
         if failed and len(failed) == len(boxes):
             raise failed[0]
         return sorted(out, key=lambda i: i.at, reverse=True)
@@ -269,7 +288,7 @@ class Find:
                 more.append(source)
             return rows[:NEWS_EACH]
 
-        for r in listed("duty", await store.fetchall("SELECT text, project, person, private, since, first_seen, closed_at FROM signals WHERE first_seen > ? OR closed_at > ? ORDER BY first_seen DESC LIMIT ?",
+        for r in listed("duty", await store.fetchall("SELECT text, source, project, person, private, since, first_seen, closed_at FROM signals WHERE first_seen > ? OR closed_at > ? ORDER BY first_seen DESC LIMIT ?",
                                       (since, since, NEWS_EACH + 1))):
             duty = self._duty(r)
             items.append(replace(duty, at=r["closed_at"] or duty.at))

@@ -9,7 +9,7 @@ import { useBrowserView } from '@/features/browser/state'
 import { ChannelBadge } from '@/features/channels/meta'
 import { HelpersTray } from './HelpersTray'
 import { useQuery } from '@tanstack/react-query'
-import { staysOnDevice, withNotice } from '@/lib/aboutNotice'
+import { withNotice } from '@/lib/aboutNotice'
 import { AboutNoticeCard } from './AboutNoticeCard'
 import { useBootstrap, useConfig, useMessages, useRuleProposals, useSessions, useSetChatModel, useSetChatScope, useSideQuestion } from '@/hooks/core'
 import { qk } from '@/hooks/queryKeys'
@@ -184,8 +184,7 @@ function ChatView({
   const notice = useQuery({ queryKey: ['notice', aboutId], queryFn: () => api.notifications.get(aboutId as string), enabled: !sessionId && !!aboutId, gcTime: 0 })
   const about = (!sessionId && aboutId && notice.data) || null
   useEffect(() => {
-    if (about && staysOnDevice(about)) navigate(`/private/${encodeURIComponent(about.id)}`, { replace: true })
-    else if (about?.chat) navigate(`/chat/${encodeURIComponent(about.chat)}`, { replace: true })
+    if (about?.chat) navigate(`/chat/${encodeURIComponent(about.chat)}`, { replace: true })
   }, [about, navigate])
 
   const streaming = !!liveSession?.streaming

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from sentient.migrate import exports
+from sentient.outgoing.secret_text import mask
 from sentient.worklog.readers import Projects, Unavailable, hide
 
 SOURCES = ("claude_code", "codex")
@@ -346,7 +347,7 @@ def search(projects: Projects, folders: dict[str, str], words: str, *, since: da
         text, place = hit["text"]
         start = max(0, min(place, len(text)) - EXCERPT_CHARS // 3)
         # secrets are hidden in the whole text first: cut out, one may no longer look like one
-        shown = " ".join(hide(text[max(0, start - 2000):start + EXCERPT_CHARS + 2000]).split())
+        shown = " ".join(mask(text[max(0, start - 2000):start + EXCERPT_CHARS + 2000]).split())
         near = next((i for t in terms if (i := _fold(shown).find(t)) >= 0), 0)
         begin = max(0, near - EXCERPT_CHARS // 3)
         out["found"].append(hit | {"text": ("… " if begin else "") + shown[begin:begin + EXCERPT_CHARS]})
@@ -359,12 +360,12 @@ def whole(source: str, folder: str, session: str, most: int) -> str | None:
     ``folder`` is the file of an exported chat."""
     if source in exports.EXPORTED:
         said = next((chat for key, chat in exports.EXPORTED[source](Path(folder).expanduser()) if key == session), None)
-        return None if said is None else hide("\n\n".join(f"{datetime.fromtimestamp(at, UTC):%Y-%m-%d %H:%M} {who}\n{text}" for who, at, text in said)[-most:])
+        return None if said is None else mask("\n\n".join(f"{datetime.fromtimestamp(at, UTC):%Y-%m-%d %H:%M} {who}\n{text}" for who, at, text in said)[-most:])
     path = next((p for key, p in _transcripts(source, Path(folder).expanduser()).items() if key.split("/")[-1].split(":")[-1] == session), None)
     if path is None:
         return None
     said = [f"{at[:16].replace('T', ' ')} {who}\n{text}" for who, at, _, text in _turns(source, path)]
-    return hide("\n\n".join(said)[-most:])
+    return mask("\n\n".join(said)[-most:])
 
 
 def _turns(source: str, path: Path) -> Iterator[tuple[str, str, str, str]]:

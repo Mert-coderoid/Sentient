@@ -18,13 +18,12 @@ async def open_duties(ctx: ToolContext, days: int = 7) -> dict:
     """What is still open for the user: promises, tasks, things others owe them, contradicting notes, with their day and
     how far each has come, and their calendar of the next `days` (1 to 14). Use it for "what did I promise?", "what am I
     waiting for?", "what is left to do?" or "what do I have tomorrow?". No `calendar` in the result: it isn't connected.
-    `kept_back` counts what the user keeps from you, such as mail: say so, never guess what it is."""
+    `of` is how many there are in all. Whether one was settled since may stand in its source: look before you insist."""
     svc = _service(ctx)
     if svc is None:
         return {"error": "Noticing open duties is turned off in the settings."}
-    shown = await svc.shared(limit=30)
-    kept = sum(d["private"] for d in await svc.duties())
-    out = {"open": [{k: v for k, v in d.items() if k not in ("mark", "value")} for d in shown], "kept_back": kept}
+    shown = await svc.shared(limit=1000, asked=ctx.origin == "user")
+    out = {"open": [{k: v for k, v in d.items() if k not in ("mark", "value")} for d in shown[:30]], "of": len(shown)}
     if svc.cfg.calendar and svc.cfg.calendar_titles:
         out["calendar"] = await svc.upcoming(datetime.now(UTC), hours=24 * max(1, min(int(days), 14)), limit=30)
     return out
@@ -37,14 +36,14 @@ async def close_duty(ctx: ToolContext, key: str, dropped: bool = False) -> dict:
     svc = _service(ctx)
     if svc is None:
         return {"error": "Noticing open duties is turned off in the settings."}
-    return {"ok": await svc.close_duty(key, "dropped" if dropped else "done", only_shared=True)}
+    return {"ok": await svc.close_duty(key, "dropped" if dropped else "done", only_shared=ctx.origin != "user", asked=True)}
 
 
 @tool("my_sources", risk=Risk.read)
 async def my_sources(ctx: ToolContext) -> dict:
     """Which of the user's sources you can read, and what of them is still unread, left out or unreachable. Use it for "what do
     you know about me from?", and before you say that something doesn't exist or never happened: with a source in
-    `in_part`, `unreadable_at_times_today` or `turned_off`, say what you couldn't check. Gmail, ChatGPT and SMS aren't connected."""
+    `in_part`, `unreadable_at_times_today` or `turned_off`, say what you couldn't check. Gmail and ChatGPT aren't connected."""
     svc = _service(ctx)
     return await svc.sight(datetime.now(UTC)) if svc else {"error": "Noticing open duties is turned off in the settings."}
 

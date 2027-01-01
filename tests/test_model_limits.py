@@ -16,8 +16,8 @@ import pytest
 from sentient.app import SentientApp
 from sentient.config.schema import ModelLimit, ProviderConfig, SentientConfig
 from sentient.llm import jobs
-from sentient.llm.limits import CallLimits, create_ledger, ledger_path
-from sentient.llm.provider import BudgetReached, ProviderError
+from sentient.llm.limits import CallLimits, create_ledger, ledger_path, measure
+from sentient.llm.provider import BudgetReached, LimitsUnavailable, ProviderError
 
 BIG, SMALL = "anthropic/claude-sonnet-5-6", "anthropic/claude-haiku-5-5"
 ASK = [{"role": "user", "content": "hello"}]
@@ -192,7 +192,8 @@ async def test_a_new_month_starts_empty_and_an_old_one_is_kept(app, api):
 
 async def test_long_requests_are_refused(app, api):
     await refused(app, api, "tokens long", messages=[{"role": "user", "content": "ş" * 6_001}])
-    await refused(app, api, "no known size", messages=[{"role": "user", "content": [{"type": "file", "file": {}}]}])
+    with pytest.raises(LimitsUnavailable, match="no known size"):
+        measure([{"role": "user", "content": [{"type": "file", "file": {}}]}], None)
 
 
 @pytest.mark.parametrize("damage", ["missing", "garbage", "version"])

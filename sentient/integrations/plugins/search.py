@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+from typing import Any
 
 import httpx
 
@@ -14,6 +16,7 @@ from sentient.tools.base import ToolContext
 
 log = logging.getLogger(__name__)
 
+MAX_PLAIN_QUERY = 120
 GOOGLE_CSE_URL = "https://www.googleapis.com/customsearch/v1"
 
 
@@ -105,7 +108,17 @@ def _failure(provider: str, exc: Exception) -> str:
     return said
 
 
-@itool("internet_search", "web_search")
+def says_private(args: dict, ctx: Any) -> bool:
+    """In a chat that has read mail or other people's words, a search may carry something of it to the search engine: one
+    with an address or a long number the user didn't type, or as long as a sentence, asks first."""
+    if not getattr(ctx, "untrusted", ""):
+        return False
+    query, typed = str(args.get("query") or ""), " ".join(getattr(ctx, "user_words", None) or [])
+    found = re.findall(r"[\w.+-]+@[\w-]+\.\w+|\d[\d ./-]{5,}\d", query)
+    return len(query) > MAX_PLAIN_QUERY or any(f not in typed for f in found)
+
+
+@itool("internet_search", "web_search", exfiltrates=says_private)
 async def web_search(ctx: ToolContext, query: str, max_results: int = 8) -> dict:
     """Search the internet for current, factual information (news, facts, prices, people, places, how-tos).
     Returns titles, URLs and snippets. Use web_fetch on a result URL to read the full page."""
