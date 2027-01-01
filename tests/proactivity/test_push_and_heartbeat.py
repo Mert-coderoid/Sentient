@@ -251,6 +251,45 @@ async def test_a_failed_check_is_not_taken_for_a_seen_one(app, fake_tasks):
     assert len(llm.text_calls) == 1
 
 
+@pytest.mark.parametrize(("refused", "counted", "calls"), [(False, {"check:asked": 3, "check:failed": 3}, 3), (True, {"check:asked": 0, "check:refused": 1}, 1)])
+async def test_a_failed_check_is_tried_again_soon_and_a_refused_one_is_not(app, fake_tasks, refused, counted, calls):
+    from sentient.llm.provider import DailyLimitReached
+
+    pro, cfg, made = app.proactivity, app.config.proactivity, []
+    app.config.assistant.timezone = "UTC"
+    cfg.check_times, cfg.check_role, cfg.quiet_hours, cfg.followups.enabled, cfg.urgent_checks_per_day = ["09:00"], "primary", "", False, 0
+    fake_tasks.tasks = [FAILED_TASK]
+
+    async def no_answer(*a, **kw):
+        made.append(1)
+        raise DailyLimitReached("has made its 4 automatic calls for today.") if refused else RuntimeError("the line dropped")
+
+    app.fake.complete_text = no_answer
+    day = datetime(2026, 9, 15, 9, tzinfo=UTC)
+    for minutes in range(0, 120, 5):
+        await pro._tick(day + timedelta(minutes=minutes))
+    assert len(made) == calls and await pro._seen_marks() == set()  # the next check takes it all along
+    rows = await app.store.fetchall("SELECT name, n FROM signal_counts WHERE name LIKE 'check:%'")
+    assert {r["name"]: r["n"] for r in rows} == counted
+
+
+async def test_a_check_gathers_nothing_when_no_call_is_left(app, fake_tasks, tmp_path):
+    from sentient.config.schema import ModelLimit
+    from sentient.llm import limits
+
+    cfg, model = app.config.models.limits, "anthropic/x"
+    app.config.models.roles.primary, app.fake.model_for = model, lambda role: model
+    cfg.enabled, cfg.ledger, cfg.environment, cfg.monthly_usd = True, str(tmp_path / "l.db"), "live", 5
+    cfg.models = {model: ModelLimit(input_usd=1, output_usd=1, cache_write_usd=1, cache_read_usd=1, daily_automatic_calls=1)}
+    limits.create_ledger(limits.ledger_path(cfg))
+    assert await app.proactivity._no_call_left("primary") == ""
+    limits.CallLimits(cfg).reserve(model, "primary", [], None, purpose="p", component="c", automatic=True)
+    fake_tasks.tasks = [FAILED_TASK]
+    await app.proactivity.heartbeat(datetime(2026, 9, 15, 9, tzinfo=UTC), role="primary", only_new=True)
+    assert not app.fake.text_calls
+    assert [r["name"] for r in await app.store.fetchall("SELECT name FROM signal_counts WHERE name LIKE 'check:%'")] == ["check:refused"]
+
+
 async def test_no_check_times_means_no_extra_check(app, fake_tasks):
     fake_tasks.tasks = [FAILED_TASK]
     assert app.config.proactivity.check_times == []

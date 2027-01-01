@@ -57,7 +57,9 @@ except ImportError:  # pragma: no cover
         pass
 
 from sentient.integrations import redact
-from sentient.llm.provider import parse_json_loose
+from sentient.llm.limits import CallLimits
+from sentient.llm.locality import runs_here
+from sentient.llm.provider import BudgetReached, parse_json_loose
 from sentient.proactivity import errands, followups, prompts, timing
 from sentient.proactivity.brief import BriefPlugin, DailyBrief
 from sentient.proactivity.prefilter import (
@@ -102,6 +104,7 @@ CHANGE_TYPE = "calendar_change"
 COMEBACK_TYPE = "dismissed_item_changed"
 CODE_TYPES = {CHANGE_TYPE, COMEBACK_TYPE, *errands.TYPES}  # only code gives these: they decide when something is told
 HEARTBEAT_TTL_HOURS = 12
+CHECK_AGAIN, CHECK_RETRIES = timedelta(minutes=20), 2  # a check the model never answered
 DUPLICATE_SIMILARITY = 0.8
 FOLLOWUP_SOURCES = ("gmail", "email_imap")  # email accounts follow-ups can read; followups.sources picks among them
 FOLLOWUP_LOCAL_TIME = time(8, 0)  # the daily follow-up check runs from this local time on
@@ -254,6 +257,7 @@ class ProactiveEngine(Service):
         super().__init__(app)
         self._poll_lock = asyncio.Lock()  # one pipeline at a time: polls and pushed items share the model
         self._followup_lock = asyncio.Lock()
+        self._check_failed = False
         self._acting: set[str] = set()  # suggestions being approved or dismissed right now
         self._background: set[asyncio.Task] = set()
         self.brief = DailyBrief(self)
@@ -304,8 +308,10 @@ class ProactiveEngine(Service):
             "proactivity.heartbeat_last_run", timedelta(minutes=self.cfg.heartbeat_minutes), now
         ):
             await self.heartbeat()
-        if self.cfg.enabled and (await self._check_time_due(now) or await self._urgent_check_due(now)):
+        if self.cfg.enabled and (await self._check_time_due(now) or await self._check_retry_due(now) or await self._urgent_check_due(now)):
+            self._check_failed = False
             await self.heartbeat(now, role=self.cfg.check_role, only_new=True)
+            await self._plan_check_retry(now)
         if self.cfg.enabled and self.cfg.followups.enabled and await self._followups_due(now):
             await self.run_followups(now=now)
         if self.cfg.enabled:
@@ -326,6 +332,35 @@ class ProactiveEngine(Service):
             return False
         await self.app.store.set_meta("proactivity.check_last_slot", slot)
         return True
+
+    async def _check_retry_due(self, now: datetime) -> bool:
+        plan = json.loads(await self.app.store.get_meta("proactivity.check_retry") or "{}")
+        return bool(plan.get("at")) and plan["at"] <= _iso(now)
+
+    async def _plan_check_retry(self, now: datetime) -> None:
+        """A check the model didn't answer is tried again soon, a few times. One that a limit refused isn't: nothing was
+        marked as seen, so the next check that may ask takes all of it along."""
+        plan = json.loads(await self.app.store.get_meta("proactivity.check_retry") or "{}")
+        tries = plan.get("tries", 0) + 1 if self._check_failed else 0
+        again = {"at": _iso(now + CHECK_AGAIN), "tries": tries} if 0 < tries <= CHECK_RETRIES else {}
+        await self.app.store.set_meta("proactivity.check_retry", json.dumps(again))
+
+    async def _no_call_left(self, role: str) -> str:
+        model, limits = self.app.llm.model_for(role), self.app.config.models.limits
+        if not limits.enabled or runs_here(self.app.config, model):
+            return ""
+        try:
+            return await asyncio.to_thread(CallLimits(limits).planned_call_refused, model)
+        except BudgetReached as exc:
+            return str(exc)
+
+    async def _not_answered(self, exc: Exception, count: Callable, now: datetime) -> None:
+        """A call that was refused never left: that is the limit at work, not a check that failed."""
+        refused = isinstance(exc, BudgetReached)
+        self._check_failed = not refused
+        await count("refused" if refused else "failed")
+        if refused:
+            await self.app.signals.count("check:asked", -1, now)
 
     async def _urgent_check_due(self, now: datetime) -> bool:
         """A task failed, or local rules found something pressing, that no check has seen yet, and today's urgent checks
@@ -1896,6 +1931,10 @@ class ProactiveEngine(Service):
         if await self.heartbeats_today(now) >= self.cfg.heartbeat_daily_cap:
             await count("daily_number_reached")
             return None
+        if only_new and (why := await self._no_call_left(role)):
+            log.info("no check-in: %s", why)
+            await count("refused")
+            return None
         if self.app.config.worklog.enabled:
             try:  # without the list of secrets none could be hidden, so nothing goes to a model
                 self.app.worklog.projects()
@@ -1965,7 +2004,7 @@ class ProactiveEngine(Service):
             )
         except Exception as exc:
             log.warning("heartbeat failed: %s", exc)
-            await count("failed")
+            await self._not_answered(exc, count, now)
             return None
         await self.app.store.set_meta("proactivity.check_seen", json.dumps(sorted(seen)))
         await self.app.store.set_meta("proactivity.check_last_at", _iso(now))
@@ -2013,7 +2052,7 @@ class ProactiveEngine(Service):
                                                         "note_lines": _lines_shown(note_lines)}, ensure_ascii=False)}])
         except Exception as exc:
             log.warning("the waiting lines were not sorted: %s", exc)
-            await count("failed")
+            await self._not_answered(exc, count, now)
             return
         try:
             parsed = parse_json_loose(text or "")
