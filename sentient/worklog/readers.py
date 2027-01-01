@@ -286,45 +286,45 @@ def _iso(stamp: float) -> str:
 def commits(projects: Projects, since: datetime, limit: int) -> tuple[list[dict], int, int]:
     """The user's own commits on local branches, newest first: ``(items, held back, repositories that failed)``.
     Commits fetched from others are left out: they are not the user's work, and someone else wrote their text."""
-    found: dict[tuple[str, str], dict] = {}
+    found: dict[tuple[str, str, str], dict] = {}
     held, failed = set(), 0
     for project, folder in projects.repositories():
         git = ["git", "-C", str(folder)]
         try:
             me = _run([*git, "config", "--default", "", "user.email"], GIT_TIMEOUT_S).strip().lower()
             out = _run([*git, "log", "--branches", "HEAD", f"--since=@{int(since.timestamp())}",
-                        "--format=%H%x09%ct%x09%ae%x09%s"], GIT_TIMEOUT_S) if me else ""
+                        "--format=%H%x09%ct%x09%at%x09%ae%x09%s"], GIT_TIMEOUT_S) if me else ""
         except Unavailable:
             # a repository without a single commit has no HEAD: that is empty, not broken
             if _has_commits(git):
                 failed += 1
             continue
         for line in out.splitlines():
-            sha, at, author, subject = line.split("\t", 3)
+            sha, at, written, author, subject = line.split("\t", 4)
             if author.lower() != me:
                 continue
             if not projects.is_shared(project) or projects.mentions_private(subject):
-                held.add((project, subject))
+                held.add((project, written, subject))
                 continue
-            # the same work on two branches, or before and after a rebase, is one entry: the newest
-            found.setdefault((project, subject), {"project": project, "at": _iso(float(at)), "commit": sha[:8], "subject": clean(subject, 200)})
+            # the same work on two branches, or before and after a rebase, is one entry: the newest. It keeps the time it was written
+            found.setdefault((project, written, subject), {"project": project, "at": _iso(float(at)), "commit": sha[:8], "subject": clean(subject, 200)})
     items = sorted(found.values(), key=lambda c: c["at"], reverse=True)
     return items[:limit], len(held), failed
 
 
 def commits_about(projects: Projects, words: list[str], since: datetime | None, limit: int) -> list[dict]:
     """The user's own commits whose message holds one of ``words``, of every project, newest first. ``text`` is the whole message."""
-    found: dict[tuple[str, str], dict] = {}
+    found: dict[tuple[str, str, str], dict] = {}
     for project, folder in projects.repositories():
         git = ["git", "-C", str(folder)]
         with contextlib.suppress(Unavailable):  # one without a commit has nothing to say
             if me := _run([*git, "config", "--default", "", "user.email"], GIT_TIMEOUT_S).strip():
                 out = _run([*git, "log", "--branches", "HEAD", "-i", "-F", f"--author={me}", *(f"--grep={w}" for w in words), *([f"--since=@{int(since.timestamp())}"] if since else []),
-                            f"--max-count={limit}", "--format=%h%x1f%ct%x1f%s%x1f%b%x1e"], GIT_TIMEOUT_S)
+                            f"--max-count={limit}", "--format=%h%x1f%ct%x1f%at%x1f%s%x1f%b%x1e"], GIT_TIMEOUT_S)
                 for entry in out.split("\x1e"):
                     if entry.strip():
-                        sha, at, subject, body = entry.strip("\n").split("\x1f")  # a bare strip() eats the separator before an empty body
-                        found.setdefault((project, subject), {"project": project, "at": _iso(float(at)), "commit": sha, "subject": clean(subject, 200), "text": f"{subject}\n{body}".strip()})
+                        sha, at, written, subject, body = entry.strip("\n").split("\x1f")  # a bare strip() eats the separator before an empty body
+                        found.setdefault((project, written, subject), {"project": project, "at": _iso(float(at)), "commit": sha, "subject": clean(subject, 200), "text": f"{subject}\n{body}".strip()})
     return sorted(found.values(), key=lambda c: c["at"], reverse=True)
 
 

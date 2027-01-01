@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import logging
 import os
+import re
 import time
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
@@ -182,8 +183,17 @@ class MeetingTextService(FolderService):
 
     # ------------------------------------------------------------------ what the user's screen asks
     def _client(self, project: str) -> str | None:
-        mine = _letters(project)
-        return next((c for c in self.core.config.signals.clients if (n := _letters(c)) and mine and (n in mine or mine in n)), None)
+        """The client a project belongs to, by its name: the same one, or a whole word of it, or else its beginning. None when two are as
+        likely: a name somewhere inside another word means nothing."""
+        def words(name: str) -> str:
+            return f" {' '.join(re.findall(r'[^\W_]+', name.lower()))} "
+
+        def alike(client: str) -> int:
+            a, b = sorted((_letters(client), _letters(project)), key=len)
+            return 3 if a == b else 2 if words(client) in words(project) or words(project) in words(client) else 1 if len(a) >= 4 and b.startswith(a) else 0
+
+        best = max(likely := {c: alike(c) for c in self.core.config.signals.clients if _letters(c) and _letters(project)}.items(), key=lambda x: x[1], default=("", 0))
+        return best[0] if best[1] and sum(n == best[1] for _, n in likely) == 1 else None
 
     def _shown(self, m: Meeting) -> dict:
         copies = [*m.also, *(o.path for o in self._meetings() if o.group == m.group and o.path != m.path)]

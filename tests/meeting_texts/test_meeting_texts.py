@@ -234,3 +234,10 @@ def test_settings_saved_under_the_old_name_still_keep_meeting_texts_away_from_mo
     assert old.meeting_texts.enabled and old.meeting_texts.folder_names == ["talks*"] and old.meeting_texts.points_days == 60
     new = SentientConfig.model_validate(old.model_dump(mode="json"))
     assert new.meeting_texts == old.meeting_texts
+
+
+async def test_the_client_of_a_project_is_told_only_by_its_name(app):
+    texts, app.config.signals.clients = app.meeting_texts, ["Acme", "Acme Nord", "Mono"]
+    assert [texts._client(p) for p in ("acme", "acme-nord", "AcmeConnect", "monorail", "sumono", "")] == ["Acme", "Acme Nord", "Acme", "Mono", None, None]
+    app.config.signals.clients = ["Acme West", "Acme Nord"]
+    assert texts._client("acme") is None  # either of them

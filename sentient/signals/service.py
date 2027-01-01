@@ -604,10 +604,15 @@ class SignalService(Service):
         return list(out.values())
 
     def _client(self, projects: Projects) -> Callable[[str], str]:
-        """Which client a text names, called like the client's project: "" when none."""
-        names = [re.escape(c.strip()) for c in self.cfg.clients if c.strip()]
-        pattern = re.compile("|".join(names), re.IGNORECASE) if names else None
-        return lambda text: projects.named(re.sub(r"[\W_]", "", m[0].lower())) if pattern and (m := pattern.search(text or "")) else ""
+        """Which client a text names, called like the client's project: "" when none, and also when it names several, because then
+        the text alone doesn't say whose it is. A name inside a longer word is another word, except in a mail domain."""
+        names = "|".join(re.escape(c.strip()) for c in sorted(self.cfg.clients, key=len, reverse=True) if c.strip())
+        pattern = re.compile(rf"(?<![^\W_])({names})(?:s?(?![^\W_])|(?=[\w-]*\.[a-z]{{2,}}))", re.IGNORECASE) if names else None
+
+        def client(text: str) -> str:
+            found = {projects.named(re.sub(r"[\W_]", "", m[1].lower())) for m in pattern.finditer(text or "")} if pattern else set()
+            return found.pop() if len(found) == 1 else ""
+        return client
 
     async def _store(self, found: list[Signal], now: datetime) -> None:
         """What a source states by itself. One the user closed opens again only when something new happened; one its source

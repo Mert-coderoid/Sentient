@@ -241,3 +241,10 @@ async def test_what_is_kept_under_an_older_name_moves_to_the_project(app, local)
     app.config.worklog.same_project = {"garden": ["gardn"]}
     await app.signals.look(NOW)
     assert (await app.store.fetchone("SELECT project FROM signals WHERE key = 'a'"))["project"] == "garden"
+
+
+async def test_a_text_that_names_two_clients_or_only_part_of_a_word_is_nobodys(app):
+    app.config.signals.clients = ["Acme", "Orion"]
+    client = app.signals._client(app.worklog.projects())
+    assert client("Call with Acme-Team") == client("mia@acmegroup.example") == client("Acmes Liste") == "acme"
+    assert client("Orionis fliegt") == client("from acme about Orion") == client("macmerson") == ""

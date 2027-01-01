@@ -90,9 +90,19 @@ def test_a_rebased_commit_is_listed_once(root, projects):
     git(garden, "checkout", "-q", "-b", "old")
     git(garden, "commit", "-q", "--allow-empty", "-m", "same work")
     git(garden, "checkout", "-q", "-b", "new", "HEAD~1")
-    git(garden, "commit", "-q", "--allow-empty", "-m", "same work", "--date=2020-01-01T00:00:00Z")
+    git(garden, "commit", "-q", "--allow-empty", "-m", "between")
+    git(garden, "cherry-pick", "--allow-empty", "old")  # as a rebase does: a new commit that keeps the time it was written
     items, _, _ = readers.commits(projects, NOW - timedelta(hours=1), 10)
-    assert sorted(c["subject"] for c in items) == ["same work", "start"]
+    assert sorted(c["subject"] for c in items) == ["between", "same work", "start"]
+    assert len(readers.commits_about(projects, ["same"], None, 10)) == 1
+
+
+def test_two_commits_with_the_same_subject_are_two(root, projects):
+    garden = repo(root, "garden", "start")
+    for day in ("01", "02"):
+        git(garden, "commit", "-q", "--allow-empty", "-m", "fix the label", f"--date=2027-01-{day}T00:00:00Z")
+    assert [c["subject"] for c in readers.commits(projects, NOW - timedelta(hours=1), 10)[0]].count("fix the label") == 2
+    assert len(readers.commits_about(projects, ["label"], None, 10)) == 2
 
 
 def test_a_broken_repository_is_reported_not_empty(root, projects):
