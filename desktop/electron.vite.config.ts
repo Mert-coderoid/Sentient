@@ -35,6 +35,18 @@ function cspPlugin(): Plugin {
   }
 }
 
+/** The names of the built files, for the script that keeps the interface on a phone (public/sw.js). */
+function filesPlugin(): Plugin {
+  return {
+    name: 'sentient-files',
+    apply: 'build',
+    generateBundle(_, bundle) {
+      const names = Object.keys(bundle).filter((n) => /\.(js|css|woff2)$/.test(n))
+      this.emitFile({ type: 'asset', fileName: 'files.json', source: JSON.stringify(names.sort()) })
+    }
+  }
+}
+
 export default defineConfig({
   main: {
     build: {
@@ -53,7 +65,7 @@ export default defineConfig({
     base: './',
     publicDir: resolve(__dirname, 'public'),
     resolve: { alias: { '@': resolve(__dirname, 'src') } },
-    plugins: [react({ jsxImportSource: '@/i18n' }), tailwindcss(), cspPlugin()],
+    plugins: [react({ jsxImportSource: '@/i18n' }), tailwindcss(), cspPlugin(), filesPlugin()],
     server: { port: 5199, strictPort: false },
     build: {
       outDir: 'out/renderer',

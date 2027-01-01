@@ -30,5 +30,14 @@ export async function openInApp(path: string): Promise<void> {
     if (!ok) toast.error("Couldn't open that file", { description: 'It may have been moved or deleted.' })
     return
   }
-  window.open(api.files.contentUrl(path), '_blank', 'noopener,noreferrer')
+  // a phone saves it: the access token stays out of an address the browser would remember
+  try {
+    const link = document.createElement('a')
+    link.href = URL.createObjectURL(await api.files.download(path))
+    link.download = path.split('/').pop() || path
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(link.href), 60_000)
+  } catch {
+    toast.error("Couldn't open that file", { description: 'It may have been moved or deleted.' })
+  }
 }

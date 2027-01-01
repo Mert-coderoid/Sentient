@@ -13,6 +13,7 @@ import {
   Spinner
 } from '@/components/ui'
 import { qk } from '@/hooks/queryKeys'
+import { getBridge } from '@/lib/bridge'
 import { api, ApiError } from '@/lib/api'
 import type { FilePreview as Preview } from '@/lib/types'
 import { formatBytes, formatDateTime } from '@/lib/utils'
@@ -115,7 +116,7 @@ function PreviewDialog({ name, open, onClose }: { name: string; open: boolean; o
             </Button>
           ) : (
             <Button size="sm" leftIcon={<IconExternalLink size={14} />} disabled={gone} onClick={() => void openInApp(name)}>
-              Open
+              {getBridge().isDesktop ? 'Open' : 'Download'}
             </Button>
           )}
         </>

@@ -6,6 +6,7 @@ import { toast, Toaster } from 'sonner'
 import { AppShell } from '@/components/shell/AppShell'
 import { ActivityPage } from '@/features/activity/ActivityPage'
 import { EngineError, Splash } from '@/components/shell/EngineScreens'
+import { OutOfReach } from '@/components/shell/OutOfReach'
 import { PhoneLogin } from '@/components/shell/PhoneLogin'
 import { TooltipProvider } from '@/components/ui'
 import { FilePreviewHost } from '@/features/files/FilePreview'
@@ -164,7 +165,7 @@ function EngineGate() {
   const everReady = useConnection((s) => s.everReady)
   const connection = useConnection((s) => s.connection)
   if (backend.needsCode) return <PhoneLogin />
-  if (backend.state === 'failed') return <EngineError status={backend} />
+  if (backend.state === 'failed') return !getBridge().isDesktop && navigator.maxTouchPoints > 0 ? <OutOfReach /> : <EngineError status={backend} />
   if (!everReady || !connection) return <Splash status={backend} />
   return <Outlet />
 }
