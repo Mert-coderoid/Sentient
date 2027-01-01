@@ -28,6 +28,7 @@ LOOKED = "find.looked_at"
 EACH, MOST, WAIT_S, TEXT_CHARS, RRF = 20, 60, 45.0, 400, 10
 NEWS_DAYS, NEWS_EACH, LEFT_DAYS, LEFT_PROJECTS = 14, 30, 30, 8
 OPENED_CHARS = 200_000
+BY_MEANING = {"file", "memory", "meeting"}  # these searches answer with the nearest, also when nothing fits
 
 
 @dataclass
@@ -63,7 +64,8 @@ class Find:
 
     # ------------------------------------------------------------------ searching
     async def search(self, query: str, *, since: str = "", until: str = "", project: str = "", person: str = "", sources: Iterable[str] = ()) -> dict:
-        """``{results, searched, unavailable, off}``: a source that couldn't be read is named, never taken for empty."""
+        """``{results, searched, unavailable, off}``: a source that couldn't be read is named, never taken for empty. ``near``:
+        the result holds none of the words and is only the closest in meaning, which something always is."""
         ask = Ask(content_words(query) or query.lower().split(), query.strip(), since, until, project.strip(), person.strip().lower())
         wanted = [s for s in self.sources if not sources or s in set(sources)]
         on = [s for s in wanted if self._on(s)]
@@ -90,7 +92,7 @@ class Find:
             for rank, item in enumerate(items):
                 scored.append((self._score(item, ask, rank), item.at, item))
         scored.sort(key=lambda s: s[:2], reverse=True)
-        out["results"] = [asdict(i) | {"score": round(score, 5)} for score, _, i in scored[:MOST]]
+        out["results"] = [asdict(i) | {"score": round(score, 5), "near": i.source in BY_MEANING and not self._held(i, ask)} for score, _, i in scored[:MOST]]
         return out
 
     def _on(self, source: str) -> bool:
@@ -117,9 +119,12 @@ class Find:
     @staticmethod
     def _score(item: Item, ask: Ask, rank: int) -> float:
         """Place in its own source, and how many of the words it really holds: scores of two searches don't compare."""
+        return (0.4 + 0.6 * Find._held(item, ask)) / (RRF + rank)
+
+    @staticmethod
+    def _held(item: Item, ask: Ask) -> float:
         text = f"{item.title} {item.text} {item.project} {item.person}".lower()
-        held = sum(w in text for w in ask.words) / max(len(ask.words), 1)
-        return (0.4 + 0.6 * held) / (RRF + rank)
+        return sum(w in text for w in ask.words) / max(len(ask.words), 1)
 
     def _by_words(self, rows: Iterable[tuple[str, Item]], ask: Ask) -> list[Item]:
         """The items whose whole text holds the most words, newest first."""

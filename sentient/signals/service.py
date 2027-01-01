@@ -14,6 +14,7 @@ check-in (``shared``)."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -1320,23 +1321,23 @@ class SignalService(Service):
         return out
 
 
-def _processes() -> tuple[tuple[float, float], tuple[float | None, float | None]]:
-    """``(cpu seconds, resident MB)`` of this process, and of the local Ollama server with its model runners."""
+def _processes(proc: Path = Path("/proc")) -> tuple[tuple[float, float], tuple[float | None, float | None]]:
+    """``(cpu seconds, resident MB)`` of this process, and of the local Ollama server with its model runners, whatever those
+    are called. The time of runners that have ended is in the server's own count of its children."""
     tick, page = os.sysconf("SC_CLK_TCK"), os.sysconf("SC_PAGE_SIZE")
 
-    def one(folder: Path) -> tuple[float, float]:
-        fields = (folder / "stat").read_text().rsplit(")", 1)[1].split()
-        return (int(fields[11]) + int(fields[12])) / tick, int(fields[21]) * page / 2**20
+    def one(fields: list[str], ended: bool = False) -> tuple[float, float]:
+        return sum(map(int, fields[11:15 if ended else 13])) / tick, int(fields[21]) * page / 2**20
 
-    cpu, memory, seen = 0.0, 0.0, False
-    for folder in Path("/proc").glob("[0-9]*"):
-        try:
-            if (folder / "comm").read_text().strip().startswith("ollama"):
-                used = one(folder)
-                cpu, memory, seen = cpu + used[0], memory + used[1], True
-        except OSError:  # it ended while we looked
-            continue
-    return one(Path("/proc/self")), (cpu, memory) if seen else (None, None)
+    found: dict[str, tuple[str, list[str]]] = {}
+    for folder in proc.glob("[0-9]*"):
+        with contextlib.suppress(OSError):  # it ended while we looked
+            name, rest = (folder / "stat").read_text().split("(", 1)[1].rsplit(")", 1)
+            found[folder.name] = (name, rest.split())
+    servers = {pid for pid, (name, _) in found.items() if name.startswith("ollama")}
+    used = [one(fields, ended=pid in servers) for pid, (_, fields) in found.items() if pid in servers or fields[1] in servers]
+    own = one((proc / "self/stat").read_text().rsplit(")", 1)[1].split())
+    return own, (sum(u[0] for u in used), sum(u[1] for u in used)) if used else (None, None)
 
 
 def _days_left(need: dict[str, float], daily: float) -> dict[str, float]:
@@ -1362,8 +1363,10 @@ def _use(samples: list[Any]) -> dict:
         used = seconds = 0.0
         for a, b in pairwise(samples):
             if a[key] is not None and b[key] is not None and b[key] >= a[key]:
-                used += b[key] - a[key]
-                seconds += (datetime.fromisoformat(b["at"]) - datetime.fromisoformat(a["at"])).total_seconds()
+                took = (datetime.fromisoformat(b["at"]) - datetime.fromisoformat(a["at"])).total_seconds()
+                if b[key] - a[key] > took * (os.cpu_count() or 1) + 1:  # more than the computer has: counted in another way before
+                    continue
+                used, seconds = used + b[key] - a[key], seconds + took
         return round(100 * used / seconds, 2) if seconds else None
 
     def mb(key: str, how: Callable) -> int | None:

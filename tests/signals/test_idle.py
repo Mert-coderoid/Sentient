@@ -1,6 +1,7 @@
 """Work of the local model while nobody uses the computer."""
 
 import asyncio
+import os
 import struct
 from datetime import timedelta
 
@@ -169,3 +170,23 @@ def test_kinds_of_work_share_the_days_questions():
     assert _days_left({"mail": 5}, 0) == {} and _days_left({}, 30) == {}
 
 
+
+
+def test_the_load_of_the_local_models_counts_runners_by_any_name_and_those_that_ended(tmp_path):
+    def process(pid: str, name: str, parent: int, *times: int, pages: int = 0):
+        (tmp_path / pid).mkdir()
+        (tmp_path / pid / "stat").write_text(f"{pid} ({name}) S {parent} " + " ".join(["0"] * 9 + [str(t) for t in times] + ["0"] * 6 + [str(pages)]))
+
+    tick, mb = os.sysconf("SC_CLK_TCK"), 2**20 // os.sysconf("SC_PAGE_SIZE")
+    process("self", "python", 1, tick, 0, 0, 0, pages=mb)
+    process("10", "ollama", 1, tick, tick, 7 * tick, tick, pages=mb)
+    process("11", "llama-server (x)", 10, 20 * tick, 0, 0, 0, pages=3 * mb)
+    process("12", "llama-server", 99, 500 * tick, 0, 0, 0, pages=mb)  # somebody else's
+    assert signals._processes(tmp_path) == ((1.0, 1.0), (30.0, 4.0))
+
+
+def test_a_count_that_jumps_by_more_than_the_computer_has_is_left_out():
+    at = [f"2027-01-01T0{h}:00:00+00:00" for h in range(3)]
+    samples = [{"at": t, "cpu_seconds": 0, "memory_mb": 1, "model_cpu_seconds": c, "model_memory_mb": 1, "gpu_memory_mb": None}
+               for t, c in zip(at, (5, 9_000_000, 9_001_800), strict=True)]
+    assert signals._use(samples)["local_models_cpu_percent"] == 50.0

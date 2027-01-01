@@ -2413,6 +2413,8 @@ export interface FoundItem {
   private: boolean
   open: Record<string, unknown>
   score?: number
+  /** Holds none of the words: only the closest in meaning. */
+  near?: boolean
 }
 
 export interface FindAsk {

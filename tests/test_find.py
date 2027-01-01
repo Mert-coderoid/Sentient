@@ -216,3 +216,16 @@ def test_a_big_mailbox_is_read_in_pieces_and_every_connection_is_closed(monkeypa
     monkeypatch.setattr(readers.Mailbox, "_open", one)
     assert sorted(m["subject"] for m in readers.Mailbox("", "me").find([WORD])) == [f"No {n}" for n in range(1, 8)]
     assert 1 <= len(opened) <= readers.FIND_BOXES and [s.out for s in opened] == [1] * len(opened)
+
+
+async def test_a_result_without_the_words_is_marked_as_only_close_in_meaning(app, monkeypatch):
+    real = app.folders._search
+
+    async def nearest(query, **more):  # search by meaning answers with something for every question
+        return await real(WORD, **more)
+
+    monkeypatch.setattr(app.folders, "_search", nearest)
+    found = await app.find.search("qqxzz")
+    assert by(found, "file") and all(i["near"] for i in found["results"])
+    found = await app.find.search(f"qqxzz {WORD}")
+    assert by(found, "file") and not any(i["near"] for i in found["results"])

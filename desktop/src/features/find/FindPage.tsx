@@ -126,6 +126,9 @@ function Results({ ask, source }: { ask: FindAsk; source: string }) {
           <span>Couldn't be read, so it may hold more:</span> <Names sources={failed} />
         </p>
       )}
+      {items.length > 0 && !waiting.length && items.every((i) => i.near) && (
+        <p className="text-sm text-fg-muted">Your words are in none of these. They are only the closest in meaning.</p>
+      )}
       {items.slice(0, shown).map((i, n) => (
         <Found key={`${i.source} ${i.at} ${n}`} item={i} />
       ))}
@@ -168,6 +171,7 @@ function Found({ item }: { item: FoundItem }) {
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
         <Badge tone="neutral">{SOURCES[item.source]}</Badge>
         {KINDS[item.kind] && <span>{KINDS[item.kind]}</span>}
+        {item.near && <span>Close in meaning</span>}
         <When at={item.at} />
         {(item.project || item.person) && (
           <span translate="no" className="min-w-0 truncate">
