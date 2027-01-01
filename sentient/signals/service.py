@@ -780,6 +780,8 @@ class SignalService(Service):
         return "\n".join(out)
 
     async def _upkeep(self, now: datetime) -> None:
+        if (find := getattr(self.app, "find", None)) is not None:
+            await find.learn()
         store, today, old_day = self.app.store, self._now_local(now).date().isoformat(), _iso(now - timedelta(days=KEEP_DAYS))
         await self._rename_projects()
         await store.execute("UPDATE signals SET missed = 'The day passed and nothing was said' WHERE due_at < ? AND told_at IS NULL"

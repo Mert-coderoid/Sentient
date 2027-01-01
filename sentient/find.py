@@ -1,17 +1,22 @@
 """One search over everything Sentient may read on this computer: for the user's own screen, and for the chat (``ask_tools``).
 
-It keeps no index of its own. Each source is asked with the search it already has (words and meaning for files, memories
-and meetings; the mail server's own search for mail; words elsewhere) and the lists are put in one order. Nothing waits
-for the local model: what it hasn't read yet is found all the same. The same items tell what is new since the user last
-looked and where each project was left off."""
+Each source is asked with the search it already has (the mail server's own for mail, words for sessions, chats, phone
+messages and the calendar, words and meaning elsewhere) and the lists are put in one order. Of its own it keeps only the
+meaning of notes and tasks, by their content, so that nothing unchanged is embedded twice. Nothing waits for the local
+model: what it hasn't read yet is found by its words. The same items tell what is new since the user last looked and where
+each project was left off."""
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
+from functools import lru_cache
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
@@ -24,12 +29,17 @@ from sentient.worklog import readers
 from sentient.worklog.readers import Unavailable
 
 log = logging.getLogger(__name__)
+_fold = lru_cache(1024)(talks._fold)  # the same notes are compared for every question and every wording
 
 LOOKED = "find.looked_at"
 EACH, MOST, WAIT_S, TEXT_CHARS, RRF = 20, 60, 45.0, 400, 10
 NEWS_DAYS, NEWS_EACH, LEFT_DAYS, LEFT_PROJECTS = 14, 30, 30, 8
 OPENED_CHARS = 200_000
-BY_MEANING = {"file", "memory", "meeting", "document"}  # these searches answer with the nearest, also when nothing fits
+SAYS_WHERE = {"file", "meeting", "document", "note", "task", "commit", "session", "mail"}  # its original can be opened
+BY_MEANING = {"file", "memory", "meeting", "document", "duty", "event", "note", "task"}  # these searches answer with the nearest, also when nothing fits
+NEAR, FUSED, WORDINGS, LEARN_AT_ONCE, LEARN_MOST = 0.45, 60, 3, 4, 48  # what is closer than NEAR counts; FUSED as in the other searches by words and meaning
+AT_ONCE = {"session", "commit", "mail"}  # read where they are, in seconds: once for all wordings
+MEANINGS = "CREATE TABLE IF NOT EXISTS find_meanings (hash TEXT PRIMARY KEY, model TEXT NOT NULL, vector BLOB NOT NULL)"
 
 
 @dataclass
@@ -40,6 +50,8 @@ class Ask:
     until: str = ""
     project: str = ""
     person: str = ""
+    vector: bytes | None = None  # what the question means; None: words only
+    others: list[list[str]] = field(default_factory=list)  # the other wordings, for the sources that are slow to read
 
 
 @dataclass
@@ -67,10 +79,12 @@ class Find:
         }
 
     # ------------------------------------------------------------------ searching
-    async def search(self, query: str, *, since: str = "", until: str = "", project: str = "", person: str = "", sources: Iterable[str] = ()) -> dict:
+    async def search(self, query: str, *, since: str = "", until: str = "", project: str = "", person: str = "", sources: Iterable[str] = (), also: Iterable[str] = ()) -> dict:
         """``{results, searched, unavailable, off}``: a source that couldn't be read is named, never taken for empty. ``near``:
-        the result holds none of the words and is only the closest in meaning, which something always is."""
+        the result holds none of the words and is only the closest in meaning, which something always is. ``also``: the same
+        question in other words or languages; each counts where it finds the thing best."""
         ask = Ask(content_words(query) or query.lower().split(), query.strip(), since, until, project.strip(), person.strip().lower())
+        asks = [ask, *(replace(ask, words=w, query=a.strip()) for a in list(also)[:WORDINGS] if ask.query and (w := content_words(a)) and w != ask.words)]
         named = not ask.words and bool(ask.person)
         if named:  # only a person: the newest with them of each source in turn, or the one with the most entries hides the rest
             ask.words, ask.query = ask.person.split(), ask.person
@@ -78,7 +92,10 @@ class Find:
         on = [s for s in wanted if self._on(s)]
         out: dict[str, Any] = {"results": [], "searched": [], "unavailable": {}, "off": [s for s in wanted if s not in on]}
 
-        async def one(source: str) -> list[Item]:
+        for a, vector in zip(asks, await self._meaning([a.query for a in asks]) if ask.query and BY_MEANING & set(on) else [], strict=False):
+            a.vector = vector
+
+        async def one(source: str, ask: Ask) -> list[Item]:
             try:
                 found = await asyncio.wait_for(self.sources[source](ask), WAIT_S)
             except TimeoutError:
@@ -91,16 +108,44 @@ class Find:
                 log.exception("searching %s failed", source)
                 out["unavailable"][source] = type(exc).__name__
                 return []
-            out["searched"].append(source)
-            return [i for i in found if self._fits(i, ask)][:EACH]
+            if source not in out["searched"]:
+                out["searched"].append(source)
+            return [replace(i, text=self._cut(i.text, ask)) for i in [i for i in found if self._fits(i, ask)][:EACH]]  # secrets go out of the whole text first
 
-        scored = []
-        for items in await asyncio.gather(*(one(s) for s in on)) if ask.query else []:
+        whole = replace(ask, others=[a.words for a in asks[1:]])
+        jobs = [(s, a) for s in on for a in ([whole] if s in AT_ONCE else asks)] if ask.query else []
+        scored: dict[str, tuple[float, str, Item]] = {}
+        for (source, a), items in zip(jobs, await asyncio.gather(*(one(*j) for j in jobs)), strict=True):
             for rank, item in enumerate(sorted(items, key=lambda i: i.at, reverse=True) if named else items):
-                scored.append((self._score(item, ask, rank), item.at, item))
-        scored.sort(key=lambda s: s[:2], reverse=True)
-        out["results"] = [asdict(i) | {"score": round(score, 5), "near": i.source in BY_MEANING and not self._held(i, ask)} for score, _, i in scored[:MOST]]
+                key, score = f"{item.source} {json.dumps(item.open, sort_keys=True)} {item.text if item.source != 'mail' else ''}", max(self._score(item, x, rank) for x in (asks if source in AT_ONCE else [a]))
+                if key not in scored or score > scored[key][0]:
+                    scored[key] = (score, item.at, item)
+        best = sorted(scored.values(), key=lambda s: s[:2], reverse=True)
+        out["results"] = [asdict(i) | {"score": round(score, 5), "near": i.source in BY_MEANING and not any(self._held(i, a) for a in asks)} for score, _, i in self._once(best)[:MOST]]
         return out
+
+    @staticmethod
+    def _once(found: list[tuple[float, str, Item]]) -> list[tuple[float, str, Item]]:
+        """The same words from a second source are no second proof. The one whose original can be opened stands for both."""
+        out: list[tuple[float, str, Item]] = []
+        seen: dict[str, int] = {}
+        for score, at, item in found:
+            key = " ".join(f"{item.title} {item.text}".lower().replace("…", "").split())[:160]
+            if len(key) < 40 or (n := seen.get(key)) is None:
+                seen.setdefault(key, len(out))
+                out.append((score, at, item))
+            elif not SAYS_WHERE & set(out[n][2].open) and SAYS_WHERE & set(item.open):
+                out[n] = (out[n][0], at, item)
+        return out
+
+    async def _meaning(self, texts: list[str]) -> list[bytes | None]:
+        from sentient.memory.vectors import pack
+
+        try:
+            return [pack(v) for v in await self.app.llm.embed(texts)]
+        except Exception as exc:  # words go on without it
+            log.info("searching by words only: %s", type(exc).__name__)
+            return [None] * len(texts)
 
     def _on(self, source: str) -> bool:
         cfg = self.app.config
@@ -114,7 +159,7 @@ class Find:
             return False
         if ask.project and item.project.lower() != ask.project.lower():
             return False
-        return not ask.person or all(w in talks._fold(f"{item.person} {item.title} {item.text}") for w in talks._fold(ask.person).split())
+        return not ask.person or all(w in _fold(f"{item.person} {item.title} {item.text}") for w in _fold(ask.person).split())
 
     def _day(self, at: str) -> str:
         if len(at) <= 10:
@@ -131,16 +176,27 @@ class Find:
 
     @staticmethod
     def _held(item: Item, ask: Ask) -> float:
-        text = talks._fold(f"{item.title} {item.text} {item.project} {item.person}")
-        return sum(talks._fold(w) in text for w in ask.words) / max(len(ask.words), 1)
+        text = _fold(f"{item.title} {item.text} {item.project} {item.person}")
+        return sum(_fold(w) in text for w in ask.words) / max(len(ask.words), 1)
 
     def _by_words(self, rows: Iterable[tuple[str, Item]], ask: Ask) -> list[Item]:
         """The items whose whole text holds the most words, newest first."""
-        words = [talks._fold(w) for w in ask.words]
-        hits = [(sum(w in folded for w in words), item.at, n, item) for n, (text, item) in enumerate(rows) if (folded := talks._fold(text))]
+        ways = [[_fold(w) for w in some] for some in (ask.words, *ask.others)]
+        hits = [(max(sum(w in folded for w in words) for words in ways), item.at, n, item) for n, (text, item) in enumerate(rows) if (folded := _fold(text))]
         most = max((h[0] for h in hits), default=0)
         best = sorted((h for h in hits if h[0] and h[0] >= max(1, most - 1)), key=lambda h: h[:3], reverse=True)
         return [h[3] for h in best if self._fits(h[3], ask)][:EACH]
+
+    def _by_both(self, rows: Iterable[tuple[str, Item, float | None]], ask: Ask) -> list[Item]:
+        """By words and by meaning, each with its own order; the third of a row is how close its meaning is to the question's."""
+        rows = [r for r in rows if self._fits(r[1], ask)]
+        place = {id(r[1]): r[1] for r in rows}
+        score: dict[int, float] = {}
+        for order in (self._by_words(((text, item) for text, item, _ in rows), ask),
+                      [item for _, item, near in sorted((r for r in rows if (r[2] or 0) >= NEAR), key=lambda r: -(r[2] or 0))[:EACH]]):
+            for rank, item in enumerate(order):
+                score[id(item)] = score.get(id(item), 0) + 1 / (FUSED + rank)
+        return [place[i] for i in sorted(score, key=score.__getitem__, reverse=True)][:EACH]
 
     def _cut(self, text: str, ask: Ask | None = None) -> str:
         return excerpt(mask(text), ask.words if ask else [], TEXT_CHARS)
@@ -154,14 +210,14 @@ class Find:
                   if (not ask.project or project.lower() == ask.project.lower()) and (not ask.since or self._day(at) >= ask.since)}
         if not within:
             return []
-        found = (await self.app.folders._search(ask.query, limit=EACH, everywhere=True, files=within, per_file=3))[0]
+        found = (await self.app.folders._search(ask.query, limit=EACH, everywhere=True, files=within if len(within) < len(known) else None, per_file=3))[0]
         if "error" in found:
             raise Unavailable(found["error"])
         out = []
         for r in found.get("results", []):
             _, at, project = known.get(r["file"], (0, "", ""))
             heading = (r.get("heading") or "").split(" > ")[-1]
-            out.append(Item("file", "", " · ".join(dict.fromkeys(t for t in (r["title"], heading) if t)), self._cut(r["text"], ask), r.get("date") or at, project,
+            out.append(Item("file", "", " · ".join(dict.fromkeys(t for t in (r["title"], heading) if t)), r["text"], r.get("date") or at, project,
                             private=bool(project) and not projects.is_shared(project), open={"file": r["file"]}))
         return out
 
@@ -175,17 +231,26 @@ class Find:
         out = []
         for f in await self.app.memory.recall(ask.query, top_k=EACH, track=False):
             scope = f.get("scope") or ""
-            out.append(Item("memory", "", "", self._cut(f["content"], ask), f.get("created_at") or "", "" if scope in ("always", "personal", "work") else scope,
+            out.append(Item("memory", "", "", f["content"], f.get("created_at") or "", "" if scope in ("always", "personal", "work") else scope,
                             open={"path": "/memory"}))
         return out
 
     def _duty(self, r: Any, ask: Ask | None = None) -> Item:
-        return Item("duty", "closed" if r["closed_at"] else "open", "", self._cut(r["text"], ask), r["since"] or r["first_seen"], r["project"], r["person"] or "",
+        return Item("duty", "closed" if r["closed_at"] else "open", "", r["text"], r["since"] or r["first_seen"], r["project"], r["person"] or "",
                     bool(r["private"]), kept=self._kept(r), open={"path": "/duties"} if not r["closed_at"] else {})
 
     async def _duties(self, ask: Ask) -> list[Item]:
-        rows = await self.app.store.fetchall("SELECT text, source, project, person, private, since, first_seen, closed_at FROM signals ORDER BY first_seen DESC LIMIT 3000")
-        return self._by_words(((f"{r['text']} {r['project']} {r['person']}", self._duty(r, ask)) for r in rows), ask)
+        rows = await self._with_closeness("text, source, project, person, private, since, first_seen, closed_at FROM signals ORDER BY first_seen DESC LIMIT 3000", ask)
+        return self._by_both(((f"{r['text']} {r['project']} {r['person']}", self._duty(r, ask), r["near"]) for r in rows), ask)
+
+    async def _with_closeness(self, rows: str, ask: Ask) -> list[Any]:
+        """``rows`` of a table that keeps its vectors, each with ``near``."""
+        if ask.vector:
+            try:
+                return await self.app.store.fetchall(f"SELECT CASE WHEN length(vector) = ? THEN 1 - vec_distance_cosine(vector, ?) END AS near, {rows}", (len(ask.vector), ask.vector))
+            except Exception as exc:  # no vector extension here
+                log.info("searching by words only: %s", type(exc).__name__)
+        return await self.app.store.fetchall(f"SELECT NULL AS near, {rows}")
 
     @staticmethod
     def _kept(r: Any) -> bool:
@@ -194,11 +259,11 @@ class Find:
         return r["source"] not in ON_REQUEST and (bool(r["private"]) or r["source"] == "browser")
 
     def _event(self, r: Any, ask: Ask | None = None) -> Item:
-        return Item("event", r["source"], "", self._cut(r["text"], ask), r["at"], r["project"], private=bool(r["private"]), kept=self._kept(r))
+        return Item("event", r["source"], "", r["text"], r["at"], r["project"], private=bool(r["private"]), kept=self._kept(r))
 
     async def _events(self, ask: Ask) -> list[Item]:
-        rows = await self.app.store.fetchall("SELECT source, project, private, at, text FROM signal_events ORDER BY at DESC LIMIT 3000")
-        return self._by_words(((f"{r['text']} {r['project']}", self._event(r, ask)) for r in rows), ask)
+        rows = await self._with_closeness("source, project, private, at, text FROM signal_events ORDER BY at DESC LIMIT 3000", ask)
+        return self._by_both(((f"{r['text']} {r['project']}", self._event(r, ask), r["near"]) for r in rows), ask)
 
     async def _calendar(self, ask: Ask) -> list[Item]:
         rows = await self.app.store.fetchall("SELECT start, title, people, private FROM signal_meetings ORDER BY start DESC LIMIT 1000")
@@ -208,15 +273,16 @@ class Find:
         # every word, each also as the beginning of a longer one; the store leaves incognito chats out
         query = " ".join(f'"{w}"*' for w in ask.words if w.isalnum())
         rows = await self.app.store.search_messages(query, limit=100) if query else []
-        return [Item("chat", r["role"], "", self._cut(r["content"] or "", ask), r["created_at"], open={"path": f"/chat/{r['session_id']}"})
+        return [Item("chat", r["role"], "", r["content"] or "", r["created_at"], open={"path": f"/chat/{r['session_id']}"})
                 for r in rows if r["role"] in ("user", "assistant")]
 
     async def _meetings(self, ask: Ask) -> list[Item]:
-        out = []
-        for m in (await self.app.meeting_texts.find(ask.query, ask.project, everywhere=True))["results"]:
+        out, found = [], (await self.app.meeting_texts.find(ask.query, ask.project, everywhere=True))["results"]
+        notes, spoken = [m for m in found if not m["spoken"]], [m for m in found if m["spoken"]]
+        for m in (m for pair in zip_longest(notes, spoken) for m in pair if m):  # ranked apart there; here the best of each goes first
             project = next((p for p in m["projects"] if p.lower() == ask.project.lower()), m["projects"][0] if m["projects"] else "")
             best = m["passages"][0]
-            out.append(Item("meeting", "", best.get("heading") or m["name"], self._cut(best["text"], ask), m["day"] or m["saved"], project, private=True, open={"meeting": m["file"]}))
+            out.append(Item("meeting", "", best.get("heading") or m["name"], best["text"], m["day"] or m["saved"], project, private=True, open={"meeting": m["file"]}))
         return out
 
     async def _documents(self, ask: Ask) -> list[Item]:
@@ -229,19 +295,19 @@ class Find:
         for doc, text in found.items():
             r = await self.app.store.fetchone("SELECT name, first_seen FROM documents WHERE id = ?", (doc,))
             f = {k: v["value"] for k, v in fields[doc].items()}
-            out.append(Item("document", f.get("type", ""), r["name"], self._cut(text, ask), f.get("day") or r["first_seen"],
+            out.append(Item("document", f.get("type", ""), r["name"], text, f.get("day") or r["first_seen"],
                             person=" · ".join(f[k] for k in ("sender", "recipient", "product") if k in f), private=True, open={"document": doc}))
         return out
 
     async def _phone(self, ask: Ask) -> list[Item]:
         store = self.app.handset.store
         rows = await store.fetchall("SELECT m.who, m.text, m.at, m.mine, c.name, c.app FROM phone_messages m JOIN phone_chats c ON c.id = m.chat ORDER BY m.at DESC LIMIT 5000")
-        return self._by_words(((f"{r['who']} {r['name']} {r['text']}", Item("phone", r["app"], "", self._cut(r["text"], ask), r["at"], person=r["who"] or r["name"], private=True, mine=bool(r["mine"]),
+        return self._by_words(((f"{r['who']} {r['name']} {r['text']}", Item("phone", r["app"], "", r["text"], r["at"], person=r["who"] or r["name"], private=True, mine=bool(r["mine"]),
                                                                          open={"path": "/handset"})) for r in rows), ask)
 
     async def _sessions(self, ask: Ask) -> list[Item]:
         days = (date.today() - date.fromisoformat(ask.since)).days + 1 if ask.since else 0
-        found = await self.app.worklog.sessions(" ".join(ask.words), days=max(days, 1) if ask.since else 0, project=ask.project, private=True, limit=100 if ask.until else EACH)
+        found = await self.app.worklog.sessions(" ".join(ask.words), days=max(days, 1) if ask.since else 0, project=ask.project, private=True, limit=100 if ask.until else EACH, others=[" ".join(w) for w in ask.others])
         if found["unreadable"] and not found["found"]:
             raise Unavailable(f"{found['unreadable']} sessions couldn't be read.")
         projects = self.app.worklog.projects()
@@ -251,13 +317,14 @@ class Find:
     async def _notes(self, ask: Ask) -> list[Item]:
         cfg, projects = self.app.config.worklog, self.app.worklog.projects()
         allowed = {n.lower() for n in cfg.joplin_notebooks}
-        rows = []
+        rows, close = [], await self._closeness(ask)
         for n in await asyncio.to_thread(readers.joplin_notes, cfg.joplin_db, datetime.fromtimestamp(0, UTC)):
             text = f"{n.body}\n{n.pictures}".strip()
+            near, part = self._nearest(n.title, text, close)
             kept = n.notebook.lower() not in allowed or projects.mentions_private(n.title, text)
-            rows.append((f"{n.title} {n.notebook} {text}", Item("note", ("done" if n.done else "open") if n.todo else "", n.title, self._cut(text, ask), datetime.fromtimestamp(n.changed, UTC).isoformat(timespec="seconds"),
-                                                                projects.named(n.notebook), private=kept, kept=kept, open={"note": n.id})))
-        return self._by_words(rows, ask)
+            rows.append((f"{n.title} {n.notebook} {text}", Item("note", ("done" if n.done else "open") if n.todo else "", n.title, text if self._any_word(text, ask) else part, datetime.fromtimestamp(n.changed, UTC).isoformat(timespec="seconds"),
+                                                                projects.named(n.notebook), private=kept, kept=kept, open={"note": n.id}), near))
+        return self._by_both(rows, ask)
 
     async def _own_tasks(self) -> list[dict]:
         cfg = self.app.config.worklog
@@ -265,19 +332,82 @@ class Find:
 
     async def _tasks(self, ask: Ask) -> list[Item]:
         projects, allowed = self.app.worklog.projects(), {p.lower() for p in self.app.config.worklog.odoo_projects}
-        rows = []
+        rows, close = [], await self._closeness(ask)
         for t in await self._own_tasks():
+            near, part = self._nearest(t["task"], t["text"], close)
             kept = t["project"].lower() not in allowed or projects.mentions_private(t["task"], t["text"])
             state = ("dropped" if "cancel" in t["state"] else "done") if t["state"].startswith("1_") else "open"
-            rows.append((f"{t['task']} {t['project']} {t['text']}", Item("task", state, t["task"], self._cut(t["text"], ask), t["changed"], t["project"], private=kept, kept=kept, open={"task": t["id"]})))
-        return self._by_words(rows, ask)
+            rows.append((f"{t['task']} {t['project']} {t['text']}", Item("task", state, t["task"], t["text"] if self._any_word(t["text"], ask) else part, t["changed"], t["project"], private=kept, kept=kept, open={"task": t["id"]}), near))
+        return self._by_both(rows, ask)
+
+    # ------------------------------------------------------------------ the meaning of notes and tasks
+    @staticmethod
+    def _any_word(text: str, ask: Ask) -> bool:
+        return any(_fold(w) in _fold(text) for w in ask.words)
+
+    @staticmethod
+    def _parts(title: str, text: str) -> list[tuple[str, str]]:
+        """``(hash, words)`` of the pieces something is compared by, each with its title."""
+        from sentient.documents.service import pieces
+
+        return [(hashlib.sha256((said := f"{title}\n{p}".strip()).encode()).hexdigest()[:32], said) for p in pieces(text) or [""]]
+
+    async def _closeness(self, ask: Ask) -> dict[str, float]:
+        if not ask.vector:
+            return {}
+        try:
+            rows = await self.app.store.fetchall("SELECT hash, 1 - vec_distance_cosine(vector, ?) AS near FROM find_meanings WHERE length(vector) = ?", (ask.vector, len(ask.vector)))
+        except Exception as exc:  # nothing was learned yet, or there is no vector extension
+            log.debug("no meanings of notes and tasks: %s", exc)
+            return {}
+        return {r["hash"]: r["near"] for r in rows}
+
+    def _nearest(self, title: str, text: str, close: dict[str, float]) -> tuple[float | None, str]:
+        found = max(((close[h], said) for h, said in self._parts(title, text) if h in close), default=None) if close else None
+        return (found[0], found[1].removeprefix(title).strip()) if found else (None, text)
+
+    async def learn(self, most: int = LEARN_MOST) -> int:
+        """Embed the notes and tasks that are new or changed, on this computer, and forget what is gone. How many still wait."""
+        from sentient.llm.locality import runs_here
+        from sentient.memory.vectors import pack
+
+        model, store = self.app.llm.model_for("embedding") or "", self.app.store
+        if not model or not runs_here(self.app.config, model):
+            return 0
+        here: dict[str, str] = {}
+        whole = True  # a source that can't be read now has not lost its texts
+        try:
+            if self._on("note"):
+                for n in await asyncio.to_thread(readers.joplin_notes, self.app.config.worklog.joplin_db, datetime.fromtimestamp(0, UTC)):
+                    here |= self._parts(n.title, f"{n.body}\n{n.pictures}".strip())
+            if self._on("task"):
+                for t in await self._own_tasks():
+                    here |= self._parts(t["task"], t["text"])
+        except Unavailable:
+            whole = False
+        await store.execute(MEANINGS)
+        known = {r["hash"] for r in await store.fetchall("SELECT hash FROM find_meanings WHERE model = ?", (model,))}
+        if whole and (gone := known - here.keys()):
+            await store.db.executemany("DELETE FROM find_meanings WHERE hash = ?", [(h,) for h in gone])
+            await store.db.commit()
+        new = [h for h in here if h not in known]
+        for start in range(0, min(len(new), most), LEARN_AT_ONCE):
+            some = new[start:min(start + LEARN_AT_ONCE, most)]
+            try:
+                vectors = await self.app.llm.embed([here[h] for h in some])
+            except Exception as exc:
+                log.info("notes and tasks wait for the embedding model: %s", type(exc).__name__)
+                return len(new) - start
+            await store.db.executemany("INSERT OR REPLACE INTO find_meanings(hash, model, vector) VALUES(?,?,?)", [(h, model, pack(v)) for h, v in zip(some, vectors, strict=True)])
+            await store.db.commit()
+        return max(0, len(new) - most)
 
     async def _commits(self, ask: Ask) -> list[Item]:
         projects, work = self.app.worklog.projects(), self.app.config.worklog
         everything = Everything(work.roots, ["*"], [], work.same_project)
         since = datetime.fromisoformat(ask.since).replace(tzinfo=UTC) - timedelta(days=1) if ask.since else None
-        found = await asyncio.to_thread(readers.commits_about, everything, ask.words, since, 200)
-        return self._by_words(((f"{c['text']} {c['project']}", Item("commit", "", c["subject"], self._cut(c["text"], ask), c["at"], c["project"], mine=True,
+        found = await asyncio.to_thread(readers.commits_about, everything, list(dict.fromkeys(w for words in (ask.words, *ask.others) for w in words)), since, 200)
+        return self._by_words(((f"{c['text']} {c['project']}", Item("commit", "", c["subject"], c["text"], c["at"], c["project"], mine=True,
                                                                     private=(kept := not projects.is_shared(c["project"]) or projects.mentions_private(c["text"])), kept=kept,
                                                                     open={"commit": [c["project"], c["commit"]]})) for c in found), ask)
 
@@ -289,7 +419,7 @@ class Find:
 
         def look(box: Mailbox) -> list[dict]:
             known = box.with_person(ask.person, EACH) if words == ask.person.split() else []
-            return list({m["message_id"]: m for m in [*box.find(words, ask.since, ask.until, EACH), *known]}.values())
+            return list({m["message_id"]: m for m in [*box.find(words, ask.since, ask.until, EACH, others=[[*w, *ask.person.split()] for w in ask.others]), *known]}.values())
 
         for box, found in zip(boxes, await asyncio.gather(*(asyncio.to_thread(look, b) for b in boxes), return_exceptions=True), strict=True):
             if isinstance(found, BaseException):
@@ -297,7 +427,7 @@ class Find:
                 continue
             for m in found:
                 about = " ".join((m["from"], m["to"], m["subject"]))
-                out.append(Item("mail", "", m["subject"], self._cut(m.get("body", ""), ask), m["date"], client(about), m["to"] if m["from_me"] else m["from"], True, m["from_me"],
+                out.append(Item("mail", "", m["subject"], m.get("body", ""), m["date"], client(about), m["to"] if m["from_me"] else m["from"], True, m["from_me"],
                                 open={"mail": [box.account, *m["place"]]}))
         if failed and len(failed) == len(boxes):
             raise failed[0]
@@ -368,7 +498,7 @@ class Find:
             for r in listed("phone", await self.app.handset.store.fetchall(
                     "SELECT c.name, c.app, COUNT(*) AS n, MAX(m.at) AS at FROM phone_messages m JOIN phone_chats c ON c.id = m.chat WHERE m.at > ? AND m.mine = 0 GROUP BY c.id ORDER BY at DESC LIMIT ?", (since, NEWS_EACH + 1))):
                 items.append(Item("phone", r["app"], "", str(r["n"]), r["at"], person=r["name"], private=True, open={"path": "/handset"}))
-        return {"since": since, "until": now.isoformat(timespec="seconds"), "more": more, "first": not await store.get_meta(LOOKED), "items": [asdict(i) for i in sorted(items, key=lambda i: i.at, reverse=True)]}
+        return {"since": since, "until": now.isoformat(timespec="seconds"), "more": more, "first": not await store.get_meta(LOOKED), "items": [asdict(replace(i, text=self._cut(i.text))) for i in sorted(items, key=lambda i: i.at, reverse=True)]}
 
     async def looked(self, now: datetime | None = None) -> None:
         """Everything up to then was seen: what came in after the list was made is still new."""

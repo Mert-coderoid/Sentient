@@ -17,7 +17,7 @@ import threading
 import time
 import tomllib
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, suppress
 from dataclasses import dataclass, field
@@ -269,17 +269,24 @@ class Mailbox:
                 box.logout()
         return thread, me
 
-    def find(self, words: list[str], since: str = "", until: str = "", most: int = 20) -> list[dict]:
-        """The newest mails that hold every word, as the mail server finds them, each with its text. Dates: YYYY-MM-DD.
+    def find(self, words: list[str], since: str = "", until: str = "", most: int = 20, others: Iterable[list[str]] = ()) -> list[dict]:
+        """The newest mails that hold every word, or every word of one of ``others``, as the mail server finds them, each with
+        its text. Dates: YYYY-MM-DD.
         A server reads through every mail for this, which takes seconds: the last months first, older ones only when
         those don't hold enough, and a few connections read different mails at the same time."""
-        plain = [p for w in words if (p := re.sub(r'["\\\r\n]', "", w))]
-        asked: list[Any] = []
-        for w in plain:  # some servers tell "é" from "e"
-            spellings = list(dict.fromkeys((w, talks._fold(w))))
-            asked += [*(["OR"] if len(spellings) > 1 else []), *(part for s in spellings for part in ("TEXT", f'"{s}"'.encode()))]
-        if not asked:
+        ways: list[list[Any]] = []
+        for some in (words, *others):
+            way: list[Any] = []
+            for w in [p for w in some if (p := re.sub(r'["\\\r\n]', "", w))]:  # some servers tell "é" from "e"
+                spellings = list(dict.fromkeys((w, talks._fold(w))))
+                way += [*(["OR"] if len(spellings) > 1 else []), *(part for s in spellings for part in ("TEXT", f'"{s}"'.encode()))]
+            if way and way not in ways:
+                ways.append(way)
+        if not ways:
             return []
+        asked: list[Any] = ways[0]
+        if len(ways) > 1:  # one search for all of them: the server reads every mail for each
+            asked = [part for n, way in enumerate(ways) for part in (*(["OR"] if n < len(ways) - 1 else []), f"({way[0]}", *way[1:-1], way[-1] + b")")]
         first, end = date.fromisoformat(since) if since else None, (date.fromisoformat(until) if until else datetime.now(UTC).date()) + timedelta(days=1)
         mine, boxes = threading.local(), []
 

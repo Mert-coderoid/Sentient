@@ -300,20 +300,22 @@ def _fold(text: str) -> str:
 
 
 def search(projects: Projects, folders: dict[str, str], words: str, *, since: datetime | None = None, project: str = "",
-           private: bool = False, limit: int = 10, exported: dict[str, str] | None = None, exported_shared: Collection[str] = ()) -> dict:
+           private: bool = False, limit: int = 10, exported: dict[str, str] | None = None, exported_shared: Collection[str] = (), others: Iterable[str] = ()) -> dict:
     """What the user typed and the assistant's last words before each message that hold ``words``, the most words and the
     newest first. The transcripts are read where they are, when asked: there is no index and nothing is written down.
     ``held_back`` counts what a private project holds, unless ``private``. ``exported``: where the exports of the user's chats
-    with ChatGPT and Claude lie. They belong to no project, so all of one are held back until the user shares it (``exported_shared``)."""
-    terms = list(dict.fromkeys(_fold(words).split()))
+    with ChatGPT and Claude lie. They belong to no project, so all of one are held back until the user shares it (``exported_shared``).
+    ``others``: the same in other words; what holds the largest part of any of them comes first."""
+    ways = [way for w in (words, *others) if (way := list(dict.fromkeys(_fold(w).split())))]
+    terms = ways[0] if ways else []
     out: dict[str, Any] = {"found": [], "held_back": 0, "sessions": 0, "unreadable": 0}
-    hits: list[tuple[int, str, dict]] = []
+    hits: list[tuple[float, str, dict]] = []
     wanted = projects.named(project).lower() if project else ""
 
     def look(source: str, session: str, turns: Iterable[tuple[str, str, str, str]]) -> None:
         for who, at, cwd, text in turns:
             folded = _fold(text)
-            matched = [t for t in terms if t in folded]
+            matched = max(([t for t in way if t in folded] for way in ways), key=len)
             if not matched or (since and datetime.fromisoformat(at) < since):
                 continue
             name = projects.of(cwd) if cwd else ""
@@ -323,7 +325,7 @@ def search(projects: Projects, folders: dict[str, str], words: str, *, since: da
             if not private and (not shared or projects.mentions_private(text)):
                 out["held_back"] += 1
                 continue
-            hits.append((len(matched), at, {"day": at[:10], "project": name, "source": source, "session": session, "who": who, "text": (text, folded.find(matched[0]))}))
+            hits.append((len(matched), at, {"day": at[:10], "project": name, "source": source, "session": session, "who": who, "text": (text, folded.find(matched[0]), matched)}))
 
     for source, folder in folders.items() if terms else ():
         base = Path(folder).expanduser()
@@ -344,11 +346,11 @@ def search(projects: Projects, folders: dict[str, str], words: str, *, since: da
             out["unreadable"] += 1
     best = max((n for n, _, _ in hits), default=0)
     for _, _, hit in sorted((h for h in hits if h[0] == best), key=lambda h: h[1], reverse=True)[:limit]:
-        text, place = hit["text"]
+        text, place, matched = hit["text"]
         start = max(0, min(place, len(text)) - EXCERPT_CHARS // 3)
         # secrets are hidden in the whole text first: cut out, one may no longer look like one
         shown = " ".join(mask(text[max(0, start - 2000):start + EXCERPT_CHARS + 2000]).split())
-        near = next((i for t in terms if (i := _fold(shown).find(t)) >= 0), 0)
+        near = next((i for t in matched if (i := _fold(shown).find(t)) >= 0), 0)
         begin = max(0, near - EXCERPT_CHARS // 3)
         out["found"].append(hit | {"text": ("… " if begin else "") + shown[begin:begin + EXCERPT_CHARS]})
     out["words_found"] = f"{best} of {len(terms)}"

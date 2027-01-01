@@ -8,7 +8,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -179,14 +179,14 @@ class WorkLogService(Service):
         self._fit(out, max_chars)
         return out
 
-    async def sessions(self, words: str, *, days: int = 0, project: str = "", private: bool = False, limit: int = 10) -> dict:
+    async def sessions(self, words: str, *, days: int = 0, project: str = "", private: bool = False, limit: int = 10, others: Iterable[str] = ()) -> dict:
         """Look ``words`` up in the user's old sessions with Claude Code and Codex, read when asked. ``private`` is only
-        for the user's own window."""
+        for the user's own window. ``others``: the same in other words."""
         from sentient.signals import talks
 
         since = datetime.now(UTC) - timedelta(days=days) if days else None
         folders = {"claude_code": self.cfg.claude_code_dir, "codex": self.cfg.codex_dir}
-        return await asyncio.to_thread(talks.search, self.projects(), folders, words, since=since, project=project, private=private, limit=limit,
+        return await asyncio.to_thread(talks.search, self.projects(), folders, words, since=since, project=project, private=private, limit=limit, others=others,
                                        exported=self.exported(), exported_shared=[k for k, on in (
                                            ("chatgpt", self.cfg.chatgpt_shared), ("claude_ai", self.cfg.claude_shared)) if on])
 

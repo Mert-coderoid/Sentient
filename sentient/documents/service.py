@@ -44,7 +44,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS piece_words USING fts5(name, text, tokenize='
 """
 READ_PER_LOOK, READ_S = 120, 600     # files whose words are read in one look while the user is away, and how long it may take
 BUSY_FILES, BUSY_PIECES = 40, 48     # and while they work: a new download is there soon, an old pile waits
-PIECE, PIECES, EMBED = 1200, 500, 16
+PIECE, PIECES, EMBED = 1200, 500, 4  # a question waits for the batch before it, so a batch is small
 MOST_CHARS, FILE_S = 400_000, 120    # about 150 full pages; what was cut off is said, never passed over
 TABLES, TABLE_PIECES, WORDS_ONLY = {".xlsx", ".xlsm", ".xls", ".ods", ".csv"}, 10, "words only"  # a thousand rows mean nothing to the embedding model
 TRIES, RECENT_DAYS = 2, 14
@@ -265,7 +265,7 @@ class DocumentService(Service):
         db = self.words.db
         await db.execute("INSERT INTO texts(hash, text, most) VALUES(?,?,?) ON CONFLICT(hash) DO UPDATE SET text = excluded.text, most = excluded.most", (digest, text, MOST_CHARS))
         table = Path(name).suffix.lower() in TABLES
-        for n, piece in enumerate(_pieces(text)):
+        for n, piece in enumerate(pieces(text)):
             row = await db.execute("INSERT INTO pieces(hash, text, model) VALUES(?,?,?)", (digest, piece, WORDS_ONLY if table and n >= TABLE_PIECES else ""))
             await db.execute("INSERT INTO piece_words(rowid, name, text) VALUES(?,?,?)", (row.lastrowid, name.replace("_", " "), piece))
         await db.commit()
@@ -548,7 +548,7 @@ def _falling(day: str) -> tuple[int, ...]:
     return tuple(-ord(c) for c in day)
 
 
-def _pieces(text: str) -> list[str]:
+def pieces(text: str) -> list[str]:
     """Runs of whole paragraphs, about ``PIECE`` characters long."""
     out, now = [], ""
     for line in text.splitlines():

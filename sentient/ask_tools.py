@@ -40,12 +40,14 @@ def _kept_back(projects: Any, item: dict) -> bool:
 
 
 @tool("find_everywhere", risk=Risk.read, untrusted_output=True)
-async def find_everywhere(ctx: ToolContext, words: str = "", person: str = "", since: str = "", until: str = "", sources: list[str] | None = None) -> dict:
+async def find_everywhere(ctx: ToolContext, words: str = "", person: str = "", since: str = "", until: str = "", sources: list[str] | None = None,
+                          also: list[str] | None = None) -> dict:
     """Search all of the user's sources at once: mail with attachments, phone messages, meeting texts, documents, files and journals, Joplin notes, Odoo
     tasks, Git commits, calendar, open and closed duties, coding sessions, earlier chats, memories. The first step for any question about a person, a client, a
     project, a promise, a document or "what was ...?".
-    `words`: few words that stand in the text, in its language (a German client writes German). `person`: a name; alone it gives
-    the newest with that person. `since`, `until`: YYYY-MM-DD. `sources`: only these of mail, phone, meeting, document, file, note,
+    `words`: few words that stand in the text. `also`: the same in the user's other languages (Turkish, German, English), one entry each;
+    give them unless the words are names or numbers, because most texts are in another language than the question. `person`: a name;
+    alone it gives the newest with that person. `since`, `until`: YYYY-MM-DD. `sources`: only these of mail, phone, meeting, document, file, note,
     task, commit, calendar, duty, session, chat, memory, event. Open what matters with open_source before you answer; an excerpt is no proof. Nothing
     found may mean other words: try those, or one source. Name sources in `unavailable` and `off`. In phone messages
     the user's own replies are missing, except in SMS marked `mine`."""
@@ -55,7 +57,7 @@ async def find_everywhere(ctx: ToolContext, words: str = "", person: str = "", s
     if not words.strip() and not person.strip():
         return {"error": "Give words or a person to look for."}
     try:
-        found = await find.search(words, since=since, until=until, person=person, sources=sources or ())
+        found = await find.search(words, since=since, until=until, person=person, sources=sources or (), also=also or ())
     except ValueError:
         return {"error": "Days must be written like 2027-01-31."}
     projects = (ctx.extra or {})["app"].worklog.projects()

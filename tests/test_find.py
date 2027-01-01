@@ -315,3 +315,76 @@ async def test_a_result_without_the_words_is_marked_as_only_close_in_meaning(app
     assert by(found, "file") and all(i["near"] for i in found["results"])
     found = await app.find.search(f"qqxzz {WORD}")
     assert by(found, "file") and not any(i["near"] for i in found["results"])
+
+
+def meaning(monkeypatch, app, groups: list[tuple[str, ...]]):
+    """Texts that hold a word of the same group mean the same; everything else is far from all of them."""
+    async def embed(texts, *, model=None):
+        return [[1.0 if any(w in t.lower() for w in g) else 0.0 for g in groups] + [0.1] for t in texts]
+
+    monkeypatch.setattr(app.llm, "embed", embed)
+    monkeypatch.setattr("sentient.llm.locality.runs_here", lambda *a: True)
+
+
+async def test_duties_events_notes_and_tasks_are_found_by_meaning_in_another_language(work, monkeypatch):
+    from sentient.memory.vectors import pack
+
+    meaning(monkeypatch, work, [("shovel", "schaufel"), ("shelves", "regal"), ("list", "liste")])
+    await work.store.execute("UPDATE signals SET vector = ? WHERE key = 'a'", (pack((await work.llm.embed(["list"]))[0]),))
+    await work.store.execute("INSERT INTO signal_events (ref, source, project, private, at, text, stage, address, mine, vector, first_seen) VALUES ('git:1', 'git', 'garden', 0, '2027-01-02T00:00:00+00:00', 'Build shelves', '', '', 1, ?, '2027-01-02')",
+                             (pack((await work.llm.embed(["shelves"]))[0]),))
+    assert [i["text"] for i in by(await work.find.search("Liste"), "duty")] == [f"Send Tom the {WORD} list"]
+    assert [i["near"] for i in by(await work.find.search("Regal"), "event")] == [True]
+    assert by(await work.find.search("Schaufel"), "note") == []  # not learned yet
+    assert await work.find.learn() == 0
+    [note] = by(await work.find.search("Schaufel"), "note")
+    assert note["title"] == "Receipt" and "hunter2secret" not in note["text"]
+
+
+async def test_only_new_notes_are_learned_and_gone_ones_are_forgotten(work, monkeypatch, tmp_path):
+    meaning(monkeypatch, work, [("shovel",)])
+    await work.find.learn()
+    asked, embed = [], work.llm.embed
+    monkeypatch.setattr(work.llm, "embed", lambda texts, model=None: (asked.extend(texts), embed(texts))[1])
+    kept = len(await work.store.fetchall("SELECT hash FROM find_meanings"))
+    await work.find.learn()
+    assert asked == []
+    with sqlite3.connect(tmp_path / "joplin.sqlite") as con:
+        con.execute("DELETE FROM notes WHERE id = 'n3'")
+        con.execute("UPDATE notes SET body = 'a new scan' WHERE id = 'n1'")
+    await work.find.learn()
+    assert len(asked) == 1 and len(await work.store.fetchall("SELECT hash FROM find_meanings")) == kept - 1
+    (tmp_path / "joplin.sqlite").unlink()
+    await work.find.learn()  # a source that can't be read has lost nothing
+    assert len(await work.store.fetchall("SELECT hash FROM find_meanings")) == kept - 1
+
+
+async def test_other_wordings_find_what_the_first_does_not_and_slow_sources_are_read_once(work, monkeypatch):
+    read = []
+    sessions = work.worklog.sessions
+    monkeypatch.setattr(work.worklog, "sessions", lambda *a, **k: (read.append(1), sessions(*a, **k))[1])
+    found = await work.find.search("Zirkonium", also=[WORD, "zirkonyum"])
+    assert by(found, "task") and by(found, "session") and by(found, "commit") and by(found, "duty") and read == [1]
+    assert not any(i["near"] for i in by(found, "duty"))
+    assert found["searched"].count("duty") == 1
+
+
+async def test_the_same_words_from_two_sources_are_one_proof(work):
+    text = f"Count the {WORD} boxes that stand behind the long wall of the shed"
+    for ref in ("git:1", "journal:1"):
+        await work.store.execute("INSERT INTO signal_events (ref, source, project, private, at, text, stage, address, mine, first_seen) VALUES (?, ?, 'garden', 0, '2027-01-02T00:00:00+00:00', ?, '', '', 1, '2027-01-02')",
+                                 (ref, ref.split(":")[0], text))
+    assert len([i for i in (await work.find.search(f"{WORD} boxes wall"))["results"] if text in i["text"]]) == 1
+
+
+def test_one_mail_search_asks_for_every_wording(monkeypatch):
+    today = datetime.now(UTC).date().isoformat()
+    with served(monkeypatch, {1: (today, WORD)}) as (box, server):
+        box.find(["blue", "box"], most=1, others=[["kutu"], ["blau", "kiste"]])
+    asked = " ".join(a.decode() if isinstance(a, bytes) else str(a) for a in server.searches[0])
+    assert asked.endswith('OR (TEXT "blue" TEXT "box") OR (TEXT "kutu") (TEXT "blau" TEXT "kiste")'), asked
+
+
+async def test_news_hold_no_secret(app):
+    await app.store.execute("UPDATE signals SET text = 'the password: hunter2secret is new', first_seen = '2027-01-03T08:00:00+00:00' WHERE key = 'a'")
+    assert "hunter2secret" not in json.dumps((await app.find.news(NOW))["items"])
