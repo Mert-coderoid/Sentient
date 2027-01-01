@@ -246,7 +246,7 @@ Anahtarlar, toplantı dizini ve telefon kayıtları yedekte yoktur. Anahtarlar y
 | Bir kaynak okunamaz | O kaynağın işleri olduğu gibi kalır, raporda `unread_sources` artar |
 | Yerel model kapalı | Yeni mesajlar sırada bekler, model açılınca kaldığı yerden sürer |
 | Yerel model bozuk cevap verir | Hiçbir sonuç çıkarılmaz, sonra yeniden sorulur |
-| Çevirmen kapalı | Türkçe kurulamayan bildirim gönderilmez, en çok 3 kez denenir |
+| Çevirmen kapalı | Türkçe kurulamayan bildirim gönderilmez. Çevirmen ya da yerel model kapalıysa, günün soru hakkı bittiyse deneme sayılmaz: bildirim bekler, saatte bir yeniden sorulur. Cümlenin kendisi uymuyorsa en çok 3 kez denenir |
 | Ücretli çağrı sınırı dolar | Çağrı reddedilir, bekleyen satırlar ertesi kontrole kalır |
 | Bilgisayar kapalıydı | Açılınca en çok 30 gün geriye bakar |
 

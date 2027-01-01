@@ -74,6 +74,7 @@ CATCH_UP_DAYS = 30          # after a break, look back at most so far
 TELL_AGAIN_DAYS = 7
 TOLD_AT_MOST = 3
 WORDING_TRIES = 3
+WORDING_PAUSE = timedelta(hours=1)  # after a model or the translator could not be reached
 SPOKEN_LATELY = timedelta(days=2)  # one notice about a conversation is enough for so long
 KEPT_FREE = 6               # one in so many of the day's questions is kept for checking words and evidence
 # what the local model found in people's words, as opposed to what a source states by itself
@@ -145,6 +146,7 @@ class SignalService(Service):
     def __init__(self, app: Any):
         super().__init__(app)
         self._unsaid: dict[tuple[str, str], int] = {}
+        self._no_wording_until: datetime | None = None
         self._failures: dict[str, int] = {}
         self._mailbox: Mailbox | None = None
         self._more_boxes: dict[str, Mailbox] = {}
@@ -749,7 +751,7 @@ class SignalService(Service):
                 lines = await self._sides(about, now)
             except (NotJudged, Unavailable) as exc:
                 log.warning("what waits in a project could not be put into words: %s", exc)
-                self._unsaid[key, ""] = self._unsaid.get((key, ""), 0) + 1
+                self._tried((key, ""), exc)
                 continue
             await pro.tell(key=key, kind="work_begins", text="\n".join([say(language, "work_begins", project=project), *lines, say(language, "prepare_all", project=project)]),
                            value=CERTAIN, now=now, why=say(language, "why_work"), source=PRIVATE_SOURCE)
@@ -849,8 +851,8 @@ class SignalService(Service):
                 text, why = await self._words(r, now)
             except (NotJudged, Unavailable) as exc:
                 log.warning("a notice could not be put into words: %s", exc)
-                self._unsaid[this] = self._unsaid.get(this, 0) + 1
-                await self.count("not_worded", 1, now)
+                self._tried(this, exc)
+                await self.count("wording_away" if isinstance(exc, ModelAway) else "not_worded", 1, now)
                 continue
             await pro.tell(key=r["key"], kind=f"signal_{r['kind']}", text=text, value=min(1.0, value), now=now, why=why,
                            source=PRIVATE_SOURCE if r["private"] else SHARED_SOURCE)
@@ -885,7 +887,7 @@ class SignalService(Service):
             task, *line = await self._in_words([pair["duty"]] if letter else [pair["duty"], clean(pair["line"], 200)], pair["quote"] if pair["duty_private"] and pair["duty_source"] != "meeting" else "", now)
         except (NotJudged, Unavailable) as exc:
             log.warning("a question to the user could not be put into words: %s", exc)
-            self._unsaid[key, ""] = self._unsaid.get((key, ""), 0) + 1
+            self._tried((key, ""), exc)
             return None
         same_person = pair["address"] is None or pair["address"] == pair["theirs"]
         event = say(language, "a_message" if source == "phone" else "a_letter", person=pair["person"] if pair["person"] and same_person else pair["address"] or "?", day=day) if letter else say(
@@ -941,9 +943,23 @@ class SignalService(Service):
             notice += " " + say(language, "step", stage=step["stage"], source=step["source"])
         return notice, say(language, "why", source=r["source"], day=self._now_local(datetime.fromisoformat(r["since"] or r["first_seen"])).date())
 
+    def _tried(self, what: tuple[str, str], exc: Exception) -> None:
+        """Count a wording that failed by itself. One nobody could be asked for keeps all its tries."""
+        if not isinstance(exc, ModelAway):
+            self._unsaid[what] = self._unsaid.get(what, 0) + 1
+
     async def _in_words(self, texts: list[str], source: str, now: datetime) -> list[str]:
-        """``texts`` in the user's language, checked: a local model must agree on the language, and it must not repeat
-        ``source``, the other person's own words."""
+        """``texts`` in the user's language. Raises :class:`ModelAway` when nobody can be asked, and for a while after."""
+        if self._no_wording_until and now < self._no_wording_until:
+            raise ModelAway("a model or the translator was away a moment ago")
+        try:
+            return await self._worded(texts, source, now)
+        except ModelAway:
+            self._no_wording_until = now + WORDING_PAUSE
+            raise
+
+    async def _worded(self, texts: list[str], source: str, now: datetime) -> list[str]:
+        """Checked: a local model must agree on the language, and it must not repeat ``source``, the other person's own words."""
         url, language = self.cfg.translator_url, language_name(self.app.config.assistant.language)
         async with httpx.AsyncClient(trust_env=False) as client:
             if not self.cfg.judge_model:
@@ -952,7 +968,7 @@ class SignalService(Service):
 
             async def fits() -> bool:
                 if not await self._allowed(now):
-                    raise NotJudged("today's questions are used up")
+                    raise ModelAway("today's questions are used up")
                 return await model.in_language("\n".join(texts), language)
 
             if not await fits():

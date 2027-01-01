@@ -911,6 +911,26 @@ async def test_a_translation_in_the_wrong_language_is_not_told(app, local, spoke
     assert await told(app) == [] and local.asked.count("language") == 6  # three tries
 
 
+@pytest.mark.parametrize("off", ["translator", "language", "questions"])
+async def test_a_notice_waits_while_nothing_can_word_it_and_is_told_afterwards(app, local, monkeypatch, off):
+    allowed, said = app.signals._allowed, [talk(("Ann", "Send me the plan", 5))]
+
+    async def only_reading(now, reading=False):
+        return reading and await allowed(now, reading)
+
+    local.open, local.off = [asks("Send me the plan")], off
+    if off == "questions":
+        monkeypatch.setattr(app.signals, "_allowed", only_reading)
+    for i in range(7):  # two hours, and more often than a wording is tried
+        local.languages = ["English", "Turkish"]
+        assert await look(app, NOW + timedelta(minutes=20 * i), conversations=said) is None
+    assert local.asked.count("language") == {"translator": 3, "language": 3, "questions": 0}[off]  # once an hour, not at every look
+    local.off, local.languages = "", ["English", "Turkish"]
+    monkeypatch.setattr(app.signals, "_allowed", allowed)
+    assert await look(app, NOW + timedelta(hours=4), conversations=said)
+    assert len(await told(app)) == 1
+
+
 async def test_a_copied_text_is_not_told(app, local):
     text = "Kannst du mir bitte den Plan bis 16.09. schicken"
     local.open, local.translation, local.languages = [asks(text)], text + "!", ["English"]

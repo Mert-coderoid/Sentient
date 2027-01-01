@@ -28,14 +28,15 @@ class LocalModels:
         self.pick = None    # picks the lines with this in them, instead of ``kinds``
         self.broken = "\0"  # a text it answers with nonsense
         self.translation = "Ann'e planı gönder."
+        self.off = ""       # what gives no answer: "translator", or the name of a question
 
     def answer(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         fields = body["format"]["required"]
         self.asked.append(fields[0])
         self.texts.append(body["messages"][1]["content"])
-        if self.status != 200:
-            return httpx.Response(self.status)
+        if self.status != 200 or self.off == fields[0]:
+            return httpx.Response(503)
         if self.broken in self.texts[-1]:
             return httpx.Response(200, json={"message": {"content": "nonsense"}})
         said = {
@@ -50,6 +51,8 @@ class LocalModels:
         return httpx.Response(200, json={"message": {"content": json.dumps(said)}})
 
     def translate(self, request: httpx.Request) -> httpx.Response:
+        if self.off == "translator":
+            return httpx.Response(503)
         return httpx.Response(200, json={"choices": [{"message": {"content": self.translation}}]})
 
 

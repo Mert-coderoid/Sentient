@@ -110,7 +110,7 @@ class NotJudged(Exception):
 
 
 class ModelAway(NotJudged):
-    """The model server can't be reached: nothing was asked, so what waits keeps waiting."""
+    """A model server can't be reached, or today's questions are used up: nothing was answered, so what waits keeps waiting."""
 
 
 @dataclass
@@ -288,9 +288,12 @@ async def translate(client: httpx.AsyncClient, url: str, text: str, language: st
         r = await client.post(f"{url.rstrip('/')}/v1/chat/completions", timeout=TIMEOUT_S, json={
             "temperature": 0, "max_tokens": 200,
             "messages": [{"role": "user", "content": f"Translate the following segment into {language}, without additional explanation.\n\n{text}"}]})
-        r.raise_for_status()
+        if r.is_error:
+            raise ModelAway(f"no translation: status {r.status_code}")
         choice = r.json()["choices"][0]
         out = "" if choice.get("finish_reason") == "length" else " ".join(choice["message"]["content"].split())
+    except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+        raise ModelAway(f"no translation: {type(exc).__name__}") from None
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
         raise NotJudged(f"no translation: {type(exc).__name__}") from None
     if not out or out == text or len(out) > 4 * len(text) + 40:
