@@ -292,8 +292,12 @@ def _word_rule(p: Any) -> None:
 # ----------------------------------------------------------------------------- spreadsheet
 MAX_ROWS, MAX_COLS, MAX_CELL = 1_048_576, 16_384, 32_767
 DAY = "yyyy-mm-dd"
-_CURRENCY = {"$": "$", "€": "€", "£": "£", "₹": "₹", "¥": "¥"}
-_NUMBER = re.compile(r"([-+(]?)\s*([$€£₹¥]?)\s*([-+]?)((?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d+)?|\.\d+)\s*(%?)(\)?)")
+_CURRENCY = {"$": "$", "€": "€", "£": "£", "₹": "₹", "¥": "¥", "₺": "₺"}
+_NUMBER = re.compile(r"([-+(]?)\s*([$€£₹¥₺]?)\s*([-+]?)((?:\d{1,3}(?:,\d{2,3})*,\d{3}|\d+)(?:\.\d+)?|\.\d+)\s*(%?)(\)?)")
+_MONEY_AFTER = re.compile(r"(.*\d)\s*([$€£₹¥₺]|EUR|USD|CHF|TRY|TL)(\)?)")
+# 12,50 and 1.234,56, as most of Europe writes them. 1,234 and 1.234 could be either and are read as English
+_COMMA = re.compile(r"(?<![\d.,])(?:\d{1,3}(?:\.\d{3})+,\d+|\d+,\d{1,2})(?![\d.,])")
+_POINTS = re.compile(r"(?<![\d.,])\d{1,3}(?:\.\d{3})+(?![\d.,])")
 
 
 def value_of(text: str) -> tuple[Any, str]:
@@ -302,7 +306,13 @@ def value_of(text: str) -> tuple[Any, str]:
     raw = text.strip()
     if raw.startswith("=") and len(raw) > 1:
         return (formulas.tidy(raw), "") if formulas.allowed(raw) else (raw[:MAX_CELL], "")
-    if m := _NUMBER.fullmatch(raw):
+    plain, unit, grouped = raw, "", False
+    if m := _MONEY_AFTER.fullmatch(raw):
+        plain, unit = m[1] + m[3], m[2]
+    if (m := _COMMA.search(plain)) or (unit and (m := _POINTS.search(plain))):  # a price of 1.234 € has no thousandths
+        grouped = "." in m[0]
+        plain = plain[:m.start()] + m[0].replace(".", "").replace(",", ".") + plain[m.end():]
+    if (m := _NUMBER.fullmatch(plain)) and not (unit and (m[2] or m[5] or "," in m[4])):
         before, money, sign, digits, percent, after = m.groups()
         whole = digits.replace(",", "").split(".")[0]
         plain_text = (len(whole) > 1 and whole.startswith("0")) or len(whole) > 15 or before == "+" or sign == "+"
@@ -313,8 +323,10 @@ def value_of(text: str) -> tuple[Any, str]:
                 number = -number
             if percent:
                 return round(number / 100, places + 6), "0" + ("." + "0" * places if places else "") + "%"
-            shown = ("#,##0" if "," in digits or money else "0") + ("." + "0" * places if places else "")
-            return (number if places else int(number)), (f'"{_CURRENCY[money]}"{shown}' if money else shown if "," in digits or places else "")
+            grouped = grouped or "," in digits
+            shown = ("#,##0" if grouped or money or unit else "0") + ("." + "0" * places if places else "")
+            return (number if places else int(number)), (
+                f'"{_CURRENCY[money]}"{shown}' if money else f'{shown} "{unit}"' if unit else shown if grouped or places else "")
     if re.fullmatch(r"\d{4}-\d\d-\d\d", raw):
         try:
             day = date.fromisoformat(raw)

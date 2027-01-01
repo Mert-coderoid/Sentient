@@ -426,3 +426,13 @@ def test_a_damaged_or_unknown_file_says_so():
     own = preview.preview(d / "own.html")
     assert '<base target="_blank">' in own["html"] and "Scripts" in own["note"]
     json.dumps(own)
+
+
+@pytest.mark.parametrize(("text", "value", "shown"), [
+    ("12,50", 12.5, "0.00"), ("3,5", 3.5, "0.0"), ("-3,5", -3.5, "0.0"), ("1.234,56", 1234.56, "#,##0.00"), ("12,5 %", 0.125, "0.0%"),
+    ("12,50 €", 12.5, '#,##0.00 "€"'), ("1.234,56 €", 1234.56, '#,##0.00 "€"'), ("1.234 €", 1234, '#,##0 "€"'), ("99 EUR", 99, '#,##0 "EUR"'),
+    ("€ 12,50", 12.5, '"€"#,##0.00'), ("(12,50 €)", -12.5, '#,##0.00 "€"'), ("12.50 €", 12.5, '#,##0.00 "€"'), ("250 TL", 250, '#,##0 "TL"'),
+    ("1,234", 1234, "#,##0"), ("1.234", 1.234, "0.000"), ("12,34,567", 1234567, "#,##0"),  # as English and Indian numbers are written
+    ("1,234 €", "1,234 €", ""), ("15.01.2027", "15.01.2027", ""), ("1,2,3", "1,2,3", ""), ("12,50 € / kg", "12,50 € / kg", ""), ("0049,50", "0049,50", "")])
+def test_numbers_as_europe_writes_them(text, value, shown):
+    assert documents.value_of(text) == (value, shown)
