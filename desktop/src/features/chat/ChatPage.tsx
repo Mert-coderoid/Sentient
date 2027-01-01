@@ -355,6 +355,7 @@ function ChatView({
               <WaitingMessages />
               <Composer
                 draftKey={about ? `about:${about.id}` : 'new'}
+                incognito={incognito}
                 assistantName={assistantName}
                 streaming={false}
                 busy={creating}
@@ -449,6 +450,7 @@ function ChatView({
               <WaitingMessages />
               <Composer
                 draftKey={sessionId ?? 'pending'}
+                incognito={incognito}
                 assistantName={assistantName}
                 streaming={streaming}
                 busy={moving}

@@ -28,6 +28,8 @@ import { ContextGauge } from './ContextMeter'
 import { ChatModelMenu } from './ChatModelMenu'
 import { PlanIndicator } from './PlanIndicator'
 import { filterCommands, parseSlash, slashQuery, SlashMenu, type SlashCommand } from './slash'
+import { noRoom } from '@/stores/chat'
+import { hasRoom } from '@/stores/outbox'
 import { draftOf, keepDraft, registerBox } from './drafts'
 import type { useAttachments } from './useAttachments'
 import { useDictation } from './useDictation'
@@ -39,6 +41,8 @@ export interface Inject {
 
 export interface ComposerProps {
   draftKey: string
+  /** Nothing of this chat waits on the device. */
+  incognito?: boolean
   assistantName: string
   /** While a reply streams the composer stays usable: sending adds to the running reply (§10 steering). */
   streaming: boolean
@@ -61,6 +65,7 @@ export interface ComposerProps {
 
 export function Composer({
   draftKey,
+  incognito,
   assistantName,
   streaming,
   busy = false,
@@ -248,6 +253,7 @@ export function Composer({
       return
     }
     if (!canSend) return
+    if (!incognito && !hasRoom()) return noRoom() // before the box and its files are cleared
     onSend(text.trim(), streaming ? [] : attachments.take())
     clear()
   }

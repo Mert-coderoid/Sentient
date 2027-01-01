@@ -20,7 +20,8 @@ const vite = await createServer({
 })
 after(() => vite.close())
 const { useChat } = await vite.ssrLoadModule('/src/stores/chat.ts')
-const { useOutbox, LATE_MS } = await vite.ssrLoadModule('/src/stores/outbox.ts')
+const { useOutbox, LATE_MS, MOST } = await vite.ssrLoadModule('/src/stores/outbox.ts')
+const { draftOf } = await vite.ssrLoadModule('/src/features/chat/drafts.ts')
 const { live } = await vite.ssrLoadModule('/src/lib/ws.ts')
 const { api, ApiError } = await vite.ssrLoadModule('/src/lib/api.ts')
 
@@ -102,4 +103,53 @@ test('an incognito message never waits on the device', async () => {
   await useChat.getState().send(null, { text: 'secret', incognito: true })
   await settled()
   assert.equal(waiting().length, 0)
+})
+
+const waits = (n: number, at = Date.now()) => ({ op: `w${n}`, sessionId: 'chat', text: `No ${n}`, attachments: [], at })
+
+test('a full queue drops nothing: the next message stays in the box', async () => {
+  for (let n = 0; n < MOST; n++) assert.equal(useOutbox.getState().add(waits(n)), true)
+  assert.equal(useOutbox.getState().add(waits(MOST)), false)
+  assert.equal(useOutbox.getState().add({ ...waits(3), text: 'again' }), true) // the same one once more
+  await useChat.getState().send('chat', { text: 'one too many' })
+  await settled()
+  assert.equal(waiting().length, MOST)
+  assert.ok(waiting().some((i) => i.text === 'No 0') && !waiting().some((i) => i.text === 'one too many'))
+  assert.equal(draftOf('chat'), 'one too many')
+  assert.deepEqual(useChat.getState().live, {})
+  useOutbox.getState().settle('w0')
+  await useChat.getState().send('chat', { text: 'now it fits' })
+  await settled()
+  assert.equal(waiting().at(-1)!.text, 'now it fits')
+})
+
+test('all that waited goes out after a long break, oldest first', async () => {
+  for (let n = 0; n < MOST; n++) useOutbox.getState().add({ ...waits(n), sessionId: `chat${n}` })
+  open = true
+  await useChat.getState().reconnected()
+  assert.deepEqual(sent.map((m) => m.op), waiting().map((i) => i.op))
+  assert.equal(sent.length, MOST)
+})
+
+test('a browser that stores nothing is said, and the message still waits while the page is open', async () => {
+  const store = localStorage.setItem
+  localStorage.setItem = () => {
+    throw new Error('QuotaExceededError')
+  }
+  await useChat.getState().send('chat', { text: 'Write a.txt' })
+  await settled()
+  assert.deepEqual([waiting().length, useOutbox.getState().unsaved], [1, true])
+  localStorage.setItem = store
+  useOutbox.getState().settle(waiting()[0].op)
+  await settled()
+  assert.equal(useOutbox.getState().unsaved, false)
+})
+
+test('an approval that never arrived can be given again', async () => {
+  useChat.setState({ live: { chat: { key: 'chat', sessionId: 'chat', turn: { approvals: [{ approvalId: 'a', status: 'pending' }] }, request: {} } } })
+  api.approvals.respond = async () => {
+    throw new ApiError(0, "Can't reach the Sentient engine.", null, '/api/approvals')
+  }
+  await useChat.getState().respondApproval('chat', 'a', 'approved')
+  assert.equal(useChat.getState().live.chat.turn.approvals[0].status, 'pending')
 })

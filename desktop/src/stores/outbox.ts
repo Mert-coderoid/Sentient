@@ -4,7 +4,7 @@ import { create } from 'zustand'
 import { createJSONStorage, persist } from 'zustand/middleware'
 
 export const LATE_MS = 10 * 60_000 // what waited longer is sent only when the user says so again; the engine holds to it too
-const MOST = 50
+export const MOST = 50 // the next one stays in the message box: none of these is dropped for it
 
 export interface Waiting {
   op: string
@@ -18,7 +18,10 @@ export interface Waiting {
 
 interface OutboxState {
   items: Waiting[]
-  add: (item: Waiting) => void
+  /** The browser refused to store them: they wait only for as long as this page is open. */
+  unsaved: boolean
+  /** False when there is no room: the message isn't kept, so whoever asked has to keep it. */
+  add: (item: Waiting) => boolean
   settle: (op: string | null | undefined) => void
 }
 
@@ -26,14 +29,43 @@ export const useOutbox = create<OutboxState>()(
   persist(
     (set, get) => ({
       items: [],
-      add: (item) => set({ items: [...get().items.filter((i) => i.op !== item.op), item].slice(-MOST) }),
+      unsaved: false,
+      add: (item) => {
+        if (!hasRoom(item.op)) return false
+        set({ items: [...get().items.filter((i) => i.op !== item.op), item] })
+        return true
+      },
       settle: (op) => {
         if (op && get().items.some((i) => i.op === op)) set({ items: get().items.filter((i) => i.op !== op) })
       }
     }),
-    { name: 'sentient.outbox', storage: createJSONStorage(() => localStorage) }
+    {
+      name: 'sentient.outbox',
+      partialize: (s) => ({ items: s.items }),
+      storage: createJSONStorage(() => ({
+        getItem: (name) => localStorage.getItem(name),
+        removeItem: (name) => localStorage.removeItem(name),
+        setItem: (name, value) => {
+          let unsaved = false
+          try {
+            localStorage.setItem(name, value)
+          } catch {
+            unsaved = true // storage is full or switched off
+          }
+          queueMicrotask(() => {
+            if (useOutbox.getState().unsaved !== unsaved) useOutbox.setState({ unsaved })
+          })
+        }
+      }))
+    }
   )
 )
+
+/** Whether one more message could wait here; one that waits already always can. */
+export function hasRoom(op?: string): boolean {
+  const { items } = useOutbox.getState()
+  return items.length < MOST || items.some((i) => i.op === op)
+}
 
 export function isLate(item: Waiting, now = Date.now()): boolean {
   return now - item.at > LATE_MS

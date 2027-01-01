@@ -20,7 +20,7 @@ import { dropAttached } from '@/features/chat/attachmentStore'
 import { draftOf, putDraft } from '@/features/chat/drafts'
 import { caughtUp } from '@/features/chat/reread'
 import { useRewound } from '@/features/chat/rewound'
-import { isLate, useOutbox } from './outbox'
+import { hasRoom, isLate, useOutbox } from './outbox'
 
 export interface ChatRequestDraft {
   text: string
@@ -122,6 +122,11 @@ async function finishTurn(key: string, sessionId: string | null) {
   store.dropLive(key)
 }
 
+/** Nothing that waits is dropped for a new message, so the new one isn't taken. */
+export function noRoom() {
+  toast.error('Too many messages wait on this device', { description: 'Send or delete some of them first. Your message is still in the box.' })
+}
+
 export const useChat = create<ChatState>((set, get) => ({
   live: {},
   resolved: {},
@@ -135,6 +140,12 @@ export const useChat = create<ChatState>((set, get) => ({
       // the message box is closed meanwhile; this is push to talk, or Retry: keep the words (#188)
       if (draft.text.trim()) putDraft(sessionId, [draftOf(sessionId).trim(), draft.text].filter(Boolean).join('\n\n'))
       toast.error("Couldn't send that yet", { description: "This chat couldn't be read again. Your message is in the box." })
+      return key
+    }
+    const unkept = !!draft.incognito || !!(sessionId && get().incognito[sessionId])
+    if (!unkept && !hasRoom(draft.op)) {
+      if (draft.text.trim()) putDraft(sessionId ?? 'new', [draftOf(sessionId ?? 'new').trim(), draft.text].filter(Boolean).join('\n\n'))
+      noRoom()
       return key
     }
     const existing = sessionId ? get().live[sessionId] : undefined
@@ -252,6 +263,7 @@ export const useChat = create<ChatState>((set, get) => ({
     const l = get().live[sessionId]
     const draft = l?.request ?? lastUserDraft(sessionId)
     if (!draft) return
+    if (!hasRoom(draft.op)) return noRoom() // the failed message stays where it is
     if (l) get().dropLive(sessionId)
     await get().send(sessionId, draft)
   },
@@ -265,6 +277,11 @@ export const useChat = create<ChatState>((set, get) => ({
     try {
       await api.approvals.respond(approvalId, decision)
     } catch (err) {
+      // the computer still waits for it, so the buttons come back
+      set(patchLive(get(), sessionId, (l) => ({
+        ...l,
+        turn: { ...l.turn, approvals: l.turn.approvals.map((a) => (a.approvalId === approvalId && a.status === decision ? { ...a, status: 'pending' } : a)) }
+      })))
       toast.error("Couldn't send your answer", { description: errorMessage(err) })
     }
   },
