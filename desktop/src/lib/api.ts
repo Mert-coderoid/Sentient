@@ -112,7 +112,12 @@ import type {
   Duty,
   DutyAnswer,
   DutyClosing,
+  FindAnswer,
+  FindAsk,
+  FoundItem,
   FoundMeeting,
+  FoundSource,
+  LeftOff,
   Handset,
   HandsetMessage,
   MeetingList,
@@ -768,6 +773,15 @@ export const api = {
     answer: (key: string, said: DutyAnswer) => http.post<OkResponse>(`/api/proactivity/duties/${enc(key)}`, said),
     closings: () => http.get<DutyClosing[]>('/api/proactivity/closings'),
     judgeClosing: (id: number, right: boolean) => http.post<OkResponse>(`/api/proactivity/closings/${id}`, { right })
+  },
+
+  /** One search over everything on the user's computer: for this screen only. */
+  find: {
+    search: (ask: FindAsk & { sources: FoundSource[] }) => http.post<FindAnswer>('/api/find', ask),
+    open: (open: FoundItem['open']) => http.post<{ title: string; text: string }>('/api/find/open', { open }),
+    news: () => http.get<{ since: string; first: boolean; items: FoundItem[] }>('/api/find/news'),
+    looked: () => http.post<OkResponse>('/api/find/looked'),
+    leftOff: () => http.get<LeftOff[]>('/api/find/left-off')
   },
 
   /** What the user's phone announced: kept on this computer, for this screen only. */

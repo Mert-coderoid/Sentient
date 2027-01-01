@@ -44,6 +44,7 @@ from sentient.channels import ChannelService
 from sentient.config import SentientConfig, load_config, save_config
 from sentient.events import EventBus
 from sentient.evolution import EvolutionService
+from sentient.find import Find
 from sentient.folders import FolderService
 from sentient.handset.service import HandsetService
 from sentient.integrations import IntegrationManager
@@ -157,6 +158,7 @@ class SentientApp:
         self.handset = HandsetService(self)  # messages and missed calls of the phone, for the user's own screen only
         self.worklog = WorkLogService(self)  # commits, coding sessions and dated notes, read when asked
         self.ntfy = NtfyService(self)  # suggestions on the phone, with buttons that rate them
+        self.find = Find(self)  # one search over all of these, for the user's own screen only
         self.signals = SignalService(self)  # what local rules notice, and how well proactivity works
         self.memory_imports = MemoryImports(self)  # memory from ChatGPT, Claude and OpenClaw exports (#156)
         self.incognito = IncognitoSweeper(self)  # incognito chats are deleted when closed (#154)

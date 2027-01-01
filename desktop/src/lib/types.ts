@@ -2310,6 +2310,48 @@ export interface HandsetMessage {
   late: boolean // it was showing already when the phone came into reach
 }
 
+export type FoundSource = 'file' | 'memory' | 'duty' | 'event' | 'calendar' | 'chat' | 'meeting' | 'phone' | 'session' | 'mail'
+
+/** One result of the search over everything, or one thing that is new. `open`: how to get to the original. */
+export interface FoundItem {
+  source: FoundSource
+  kind: string
+  title: string
+  text: string
+  at: string
+  project: string
+  person: string
+  private: boolean
+  open: Record<string, unknown>
+  score?: number
+}
+
+export interface FindAsk {
+  query: string
+  project: string
+  person: string
+  since: string | null
+  until: string | null
+}
+
+/** `unavailable`: sources that couldn't be read, with the reason; they may hold more. */
+export interface FindAnswer {
+  results: FoundItem[]
+  searched: FoundSource[]
+  unavailable: Partial<Record<FoundSource, string>>
+  off: FoundSource[]
+}
+
+/** Where the user left a project. */
+export interface LeftOff {
+  project: string
+  at: string
+  private: boolean
+  session?: { at: string; text: string; answer: string; open: Record<string, unknown> }
+  commit?: { at: string; text: string }
+  duties: string[]
+}
+
 /** Something open between the user and others, private ones included: for the user's own screen. */
 export interface Duty {
   key: string
