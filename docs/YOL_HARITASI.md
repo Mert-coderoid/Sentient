@@ -20,7 +20,10 @@ Durum: 01.01.2027. Yapılanların ayrıntısı ve doğrulama basamakları [KISIS
 
 | İş | Hazır olan | Eksik olan |
 |---|---|---|
-| Kişisel klasörlerin dizinlenmesi | Klasör dizini ve görüntü okuma kurulu | Hangi klasörlerin okunacağı |
+| Ekran yongasının yerel modele açılması | Ayar hazır; olmazsa işlemciyle sürer | Kullanıcının bilgisayar parolası |
+| RTX'li bilgisayar | [Kurulum ve deneme betiği](RTX_BILGISAYARI.md) | Cihazın ağa eklenmesi; gerçek veri ayrı onay |
+| Fotoğraf arşivi (Immich) | Envanter çıkarıldı, yalnız sayı, boyut ve tarih | Kullanıcının kararı |
+| Dosya taşıma ve adlandırma | Önizleme, geri alma | Her liste için ayrı onay |
 | Yedeğin ikinci yeri | `telefona-yedek`: şifreli kopya, geri okuma ve deneme geri yüklemesi; zamanlayıcı hazır ve kapalı | Parola ve açılması (2. adım) |
 | Gmail | İkinci posta hesabı kodu, uydurma iki hesapla denendi | Hesabın bağlanması |
 | ChatGPT ve Claude.ai geçmişi | Dışa aktarılan dosyada yerel arama, uydurma arşivlerle denendi | Dosyaların kendisi; sohbete açılması ayrı izin |
@@ -35,7 +38,8 @@ Durum: 01.01.2027. Yapılanların ayrıntısı ve doğrulama basamakları [KISIS
 - **Oturum açılmadan başlama:** kasasız ve ekransız ortamda denendi, gerçek yeniden başlatma yapılmadı.
 - **Yerel modelin birikimi:** 01.01.2027'de 173 toplantı, 159 sohbet ve 10 hafıza kaydı sırada. Ek çalışmayla 1–2 gün, onsuz 5–8 gün (hesap).
 - **Görev takibi:** plan, onay ve sonuç bildirimi testte; gerçek bir görev henüz görülmedi.
-- **Telefon ve Windows envanteri:** telefonun dosyalarına KDE Connect ile ulaşılabiliyor ama taramak ayrı izin ister; Windows'a bağlantı yok. Bu bilgisayardaki arşivin envanteri duruyor.
+- **Windows envanteri:** bağlantı yok. Telefonun ve bu bilgisayarın fotoğraf ve video sayımı 01.01.2027'de yapıldı.
+- **Belgelerin okunması:** canlıda açık. Bilgisayar kullanılırken her turda az sayıda dosya okunur, boşta hızlanır.
 
 ## Gerçek kullanımda henüz doğrulanmayanlar
 
@@ -66,15 +70,15 @@ Kod ve testleri var, gerçek olayla görülmedi. Her satırın hangi basamakta o
 |---|---|---|
 | Otomatik çalışma dökümü | Aynı kayıtlar ortak aramada ve „kaldığım yer“ bölümünde görünüyor | Kullanıcı saat dökümü isterse |
 | Odoo proje zekâsı | Açık görevler zaten okunuyor; müşteri sistemine yeni erişim gerekir | Erişim kapsamı onaylanınca |
-| Belge karşılaştırma | İki sürümü olan belge bugünkü klasörlerde az | Kişisel klasörler dizinlenince |
-| Süresi dolan belgeler | Okunan klasörlerin 2.436 parçasında tarihi belli yalnız 6 süre var, gelecekte olan 1. Kişisel belgeler bu klasörlerde değil | Kişisel klasörler dizinlenince |
+| Belge karşılaştırma | Sürümler saklanıyor, yan yana gösteren ekran yok | Kullanıcı isterse |
+| Arama modelini değiştirmek (EmbeddingGemma 2) | 81 soruda MRR 0,859, bugünkü modelde 0,839; fark ölçüm hatasının içinde. Ekran yongasında dizinlemesi daha yavaş | Daha büyük bir ölçümde açık fark çıkarsa |
 | Android paylaş menüsü | Yukarıdaki HTTPS kararına bağlı | Karardan sonra |
 | Anlamla görsel arama | Ek model ve işlemci yükü; önce görüntüdeki metin yeterli mi görülmeli | Görüntü klasörleri okununca |
 | Veri şeffaflığı ekranı | Asistan hangi kaynağı gördüğünü söyleyebiliyor, günlük harcama kaydı var | Kullanıcı ayrı ekran isterse |
 | Dinamik araç yükleme, token tahmini oranı | 15.000 sınırı gerçek sohbetlerde yetiyor | Sınıra takılan sohbet görülürse |
 
-**Ayrı özellik olarak yapılmayacaklar:** ürün ve belge ilişkileri, ekonomik bağlam oluşturma, kişisel değişikliklerin takibi. Üçü de tarihli ve kaynaklı aynı kayıtlardan çıkıyor; ayrı sistem aynı bilgiyi iki yerde tutardı.
+**Ayrı özellik olarak yapılmayacaklar:** ekonomik bağlam oluşturma, kişisel değişikliklerin takibi. İkisi de tarihli ve kaynaklı aynı kayıtlardan çıkıyor; ayrı sistem aynı bilgiyi iki yerde tutardı.
 
-## Sonraki aşama
+## Mahmut aşaması
 
-Mahmut vizyonu (dosya ve fotoğraf hafızası, belgeden sorumluluk, kaynaklar arası varlıklar, telefondan yönetim) Sentient'in üstüne kurulacak. 01.01.2027'de mimari araştırma aşamasındadır; karar verilmeden hiçbir parçası uygulanmaz.
+01.01.2027'de uygulamaya geçildi. Yapılanlar: tek sohbet, dışarı çıkan metnin süzgeci, belge yönetimi (kimlik, sürüm, tür, tarih, ilişki, koleksiyon, kopya, geri alınabilir taşıma). Sıradakiler: fotoğraf kararı, RTX'li bilgisayar, gerçek kullanımda doğrulama.

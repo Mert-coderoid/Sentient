@@ -179,9 +179,21 @@ async def documents_carry_out(ctx: ToolContext, plan: str, take_back: bool = Fal
 class DocumentsPlugin(ToolPlugin):
     id = "documents"
     display_name = "Your documents"
-    description = "Your bills, contracts, warranties, letters and other files: find, show, tie together and put in order."
+    description = "Your bills, contracts, warranties, letters and other files: find, show and tie together."
     category = "core"
     icon = "IconFolder"
-    selection_hint = ("document, file, bill, invoice, warranty, contract, letter, manual, downloads folder, tidy up, rename, duplicate, belge, dosya, fatura, garanti, "
-                      "sözleşme, klasör, indirilenler, düzenle, Rechnung, Vertrag, Garantie, Unterlagen")
-    tools = [documents_list, documents_show, documents_tie, documents_correct, documents_collection, documents_plan, documents_carry_out]
+    selection_hint = "document, file, bill, invoice, warranty, contract, letter, manual, duplicate, belge, dosya, fatura, garanti, sözleşme, Rechnung, Vertrag, Garantie, Unterlagen"
+    tools = [documents_list, documents_show, documents_tie, documents_correct, documents_collection]
+
+
+class TidyPlugin(ToolPlugin):
+    """Apart from the others: a request to tidy up needs exactly these two, and no other request does."""
+
+    id = "documents_order"
+    display_name = "Files in order"
+    description = "Put folders in order: propose where files go and what they are called, carry it out after a yes, and take it back."
+    category = "core"
+    icon = "IconFolder"
+    selection_hint = ("tidy up, organise, sort, move, rename, downloads folder, folder structure, klasör, indirilenler, düzenle, düzenlemek, taşı, yeniden adlandır, "
+                      "öneri, aufräumen, ordnen, sortieren, verschieben, umbenennen, Ordner")
+    tools = [documents_plan, documents_carry_out]

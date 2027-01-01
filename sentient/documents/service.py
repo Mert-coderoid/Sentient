@@ -42,7 +42,7 @@ CREATE INDEX IF NOT EXISTS idx_pieces_hash ON pieces(hash);
 CREATE VIRTUAL TABLE IF NOT EXISTS piece_words USING fts5(name, text, tokenize='unicode61 remove_diacritics 2');
 """
 READ_PER_LOOK, READ_S = 120, 600     # files whose words are read in one look while the user is away, and how long it may take
-BUSY_FILES, BUSY_PIECES = 12, 48     # and while they work: a new download is there soon, an old pile waits
+BUSY_FILES, BUSY_PIECES = 40, 48     # and while they work: a new download is there soon, an old pile waits
 PIECE, PIECES, EMBED = 1200, 60, 16
 TRIES, RECENT_DAYS = 2, 14
 NEAR = 0.55
@@ -73,13 +73,14 @@ class DocumentService(Service):
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> None:
-        from sentient.documents.tools import DocumentsPlugin
+        from sentient.documents.tools import DocumentsPlugin, TidyPlugin
 
         await self.app.store.db.executescript(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
         await self.app.store.db.commit()
-        if self.app.registry.plugin(DocumentsPlugin.id) is None:
-            self.app.registry.register(DocumentsPlugin())
-        self.app.registry.set_hidden(DocumentsPlugin.id, not self.cfg.enabled)
+        for plugin in (DocumentsPlugin, TidyPlugin):
+            if self.app.registry.plugin(plugin.id) is None:
+                self.app.registry.register(plugin())
+            self.app.registry.set_hidden(plugin.id, not self.cfg.enabled)
         if not self.cfg.enabled:
             return
         file = self.words.path
