@@ -71,7 +71,7 @@ class Find:
         the result holds none of the words and is only the closest in meaning, which something always is."""
         ask = Ask(content_words(query) or query.lower().split(), query.strip(), since, until, project.strip(), person.strip().lower())
         named = not ask.words and bool(ask.person)
-        if named:  # only a person: everything with them, the newest first
+        if named:  # only a person: the newest with them of each source in turn, or the one with the most entries hides the rest
             ask.words, ask.query = ask.person.split(), ask.person
         wanted = [s for s in self.sources if not sources or s in set(sources)]
         on = [s for s in wanted if self._on(s)]
@@ -95,9 +95,9 @@ class Find:
 
         scored = []
         for items in await asyncio.gather(*(one(s) for s in on)) if ask.query else []:
-            for rank, item in enumerate(items):
+            for rank, item in enumerate(sorted(items, key=lambda i: i.at, reverse=True) if named else items):
                 scored.append((self._score(item, ask, rank), item.at, item))
-        scored.sort(key=lambda s: (s[1], s[0]) if named else s[:2], reverse=True)
+        scored.sort(key=lambda s: s[:2], reverse=True)
         out["results"] = [asdict(i) | {"score": round(score, 5), "near": i.source in BY_MEANING and not self._held(i, ask)} for score, _, i in scored[:MOST]]
         return out
 

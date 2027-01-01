@@ -75,6 +75,15 @@ async def test_days_projects_and_people_narrow_it(app):
     assert {i["source"] for i in (await app.find.search(WORD, person="eva"))["results"]} == {"phone"}
 
 
+async def test_a_person_alone_brings_the_newest_of_every_source(app):
+    for n in range(30):
+        await app.store.execute("INSERT INTO signals (key, kind, source, project, person, text, private, value, mark, first_seen, last_seen, since)"
+                                " VALUES (?,'asked_of_you','journal','','Éva',?,0,0.5,'m',?,?,?)", (f"e{n}", f"matter {n}", *[f"2027-01-04T08:{n:02}:00+00:00"] * 3))
+    found = (await app.find.search("", person="Eva"))["results"]
+    assert {i["source"] for i in found[:2]} == {"duty", "phone"}
+    assert [i["text"] for i in found if i["source"] == "duty"][:2] == ["matter 29", "matter 28"]
+
+
 async def test_a_source_that_cannot_be_read_is_named_and_the_others_answer(app, monkeypatch):
     async def gone(*a, **k):
         raise Unavailable("The sessions aren't there.")
