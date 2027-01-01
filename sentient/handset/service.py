@@ -17,10 +17,11 @@ from datetime import UTC, datetime, timedelta
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 from sentient import paths
 from sentient.handset import sift
-from sentient.handset.events import Call, Gone, NoPhone, Reach, Showing
+from sentient.handset.events import Call, Gone, NoPhone, Reach, Shared, Showing
 from sentient.services import Service
 from sentient.store.db import Store
 from sentient.worklog import readers
@@ -164,12 +165,15 @@ class HandsetService(Service):
             await asyncio.sleep(RETRY_S)
 
     # ------------------------------------------------------------------ what comes in
-    async def take(self, event: Showing | Gone | Call | Reach, now: datetime | None = None) -> None:
+    async def take(self, event: Showing | Gone | Call | Reach | Shared, now: datetime | None = None) -> None:
         now = now or datetime.now(UTC)
         if now - self._beat >= timedelta(seconds=BEAT_S):
             await self.beat(now)
         if isinstance(event, Reach):
             await self._reach(event.here, now)
+        elif isinstance(event, Shared):
+            if (url := urlsplit(event.url)).scheme == "file":
+                self._sent = asyncio.create_task(self.app.documents.sent_from_phone(unquote(url.path)), name="handset:sent")  # reading takes longer than the next ring
         elif isinstance(event, Gone):
             self._cleared[event.key] = now
             await self.store.execute("UPDATE phone_calls SET seen_at = ? WHERE note = ? AND seen_at IS NULL", (_iso(now), event.key))

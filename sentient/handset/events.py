@@ -37,5 +37,12 @@ class Reach:
     here: bool
 
 
+@dataclass(frozen=True)
+class Shared:
+    """A file the user sent from the phone, where KDE Connect put it."""
+
+    url: str
+
+
 class NoPhone(Exception):
     """KDE Connect or the phone isn't there. The message is a plain sentence."""

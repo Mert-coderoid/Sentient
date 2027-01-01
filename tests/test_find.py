@@ -62,7 +62,7 @@ def by(found: dict, source: str) -> list[dict]:
 async def test_every_source_is_asked_and_what_stays_here_is_marked(app):
     found = await app.find.search(WORD)
     assert {i["source"] for i in found["results"]} == {"file", "duty", "phone", "session", "chat"} and found["unavailable"] == {}
-    assert found["off"] == ["meeting", "mail"]  # told, not passed over
+    assert found["off"] == ["meeting", "mail", "document"]  # told, not passed over
     private = {(i["source"], i["project"]): i["private"] for i in found["results"]}
     assert private[("file", "garden")] is False and private[("file", "secret")] is True and private[("phone", "")] is True
 

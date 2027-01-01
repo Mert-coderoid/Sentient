@@ -18,11 +18,13 @@ from sentient.handset.bus import (
     NOTE,
     NOTES,
     ROOT,
+    SHARE,
     Call,
     Gone,
     NoPhone,
     Phone,
     Reach,
+    Shared,
     Showing,
     package,
 )
@@ -142,3 +144,12 @@ async def test_calls_and_the_phone_going_away(bus):
     got, _, ended = await heard(bus, {}, act)
     assert got == [Reach(True), Call("ringing", "+4900000", "Eva"), Call("missed", "+4900000", "Eva"), Reach(False)]
     assert isinstance(ended, NoPhone)
+
+
+async def test_a_file_sent_from_the_phone_is_heard(bus):
+    async def act(phone):
+        await phone.tell("/share", SHARE, "shareReceived", "s", ("file:///home/mia/Downloads/scan%201.pdf",))
+        await phone.conn.close()
+
+    got, *_ = await heard(bus, {}, act)
+    assert got[-1] == Shared("file:///home/mia/Downloads/scan%201.pdf")

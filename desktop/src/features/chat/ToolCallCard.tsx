@@ -1,7 +1,7 @@
-import { IconAlertTriangle, IconChevronRight, IconClockHour4, IconHandFinger } from '@tabler/icons-react'
+import { IconAlertTriangle, IconChevronRight, IconClockHour4, IconFileText, IconHandFinger } from '@tabler/icons-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { useState } from 'react'
-import { JsonView } from '@/components/ui'
+import { Button, JsonView } from '@/components/ui'
 import type { ApprovalView, ToolCallView } from '@/lib/chatFold'
 import type { ApprovalDecision } from '@/lib/types'
 import { cn, formatDuration } from '@/lib/utils'
@@ -13,6 +13,7 @@ import { isSubagentTool, SubagentCard } from './cards/SubagentCard'
 import { TerminalCard } from './cards/TerminalCard'
 import { asHandOff, HandOffCard } from './HandOffCard'
 import { UndoCard } from './UndoCard'
+import { openDocument } from '../documents/open'
 import { FileChip } from '../files/FileChip'
 import { IMAGE_FILE_RE, openOutputFile, outputPath } from './files'
 import { argsPreview, toolMeta, toolStatusLabel } from './toolMeta'
@@ -169,6 +170,7 @@ export function ToolCallCard({ tool, approval, onApprove, problem }: { tool: Too
       <GenericToolCard tool={tool} approval={approval} onApprove={onApprove} problem={problem} />
       <DeviceMedia tool={tool} />
       <MadeFile tool={tool} />
+      <ShownDocument tool={tool} />
     </div>
   )
 }
@@ -178,6 +180,18 @@ function MadeFile({ tool }: { tool: ToolCallView }) {
   if ((tool.name !== 'document_create' && tool.name !== 'file_write') || tool.status !== 'done') return null
   const res = asRecord<{ saved?: string }>(tool.result)
   return res?.saved ? <FileChip name={res.saved} path={res.saved.replace(/\\/g, '/')} /> : null
+}
+
+/** The file behind `documents_show`, for the user to open. */
+function ShownDocument({ tool }: { tool: ToolCallView }) {
+  if (tool.name !== 'documents_show' || tool.status !== 'done') return null
+  const shown = asRecord<{ document?: { id: string; name: string } | null }>(tool.result)?.document
+  return shown ? (
+    <Button size="sm" variant="secondary" className="max-w-full" onClick={() => void openDocument(shown.id, shown.name)}>
+      <IconFileText size={15} className="shrink-0" />
+      <span className="truncate" translate="no">{shown.name}</span>
+    </Button>
+  ) : null
 }
 
 /** `device_take_photo` / `device_capture_screen` results: show the picture and what Sentient saw. */

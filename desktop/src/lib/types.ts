@@ -2382,6 +2382,43 @@ export interface FoundMeetingText extends MeetingText {
   passages: { text: string; heading: string | null }[]
 }
 
+export interface KnownDocument {
+  id: string
+  name: string
+  state: string
+  path: string
+  places: number
+  type?: string
+  sender?: string
+  recipient?: string
+  product?: string
+  day?: string
+  amount?: string
+  deadline?: string
+  warranty_until?: string
+}
+
+/** Moves and new names: `planned` changed nothing yet. */
+export interface FilePlan {
+  plan: string
+  title: string
+  state: 'planned' | 'done' | 'undone'
+  at: string
+  files: number
+  failed: number
+  moves: { from: string; to: string; state: string; error?: string }[]
+}
+
+export interface DocumentOverview {
+  enabled: boolean
+  folders: string[]
+  states: Record<string, number>
+  types: Record<string, number>
+  copies: { n: number; bytes: number }
+  plans: FilePlan[]
+  suggestions: { link: number; a_name: string; b_name: string; relation: string; why: string }[]
+}
+
 export interface MeetingTextList {
   enabled: boolean
   meetings: MeetingText[]
@@ -2399,7 +2436,7 @@ export interface HandsetMessage {
   late: boolean // it was showing already when the phone came into reach
 }
 
-export type FoundSource = 'file' | 'memory' | 'duty' | 'event' | 'calendar' | 'chat' | 'meeting' | 'phone' | 'session' | 'mail'
+export type FoundSource = 'file' | 'memory' | 'duty' | 'event' | 'calendar' | 'chat' | 'meeting' | 'phone' | 'session' | 'mail' | 'document'
 
 /** One result of the search over everything, or one thing that is new. `open`: how to get to the original. */
 export interface FoundItem {

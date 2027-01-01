@@ -16,6 +16,7 @@ import { ChatPage } from '@/features/chat/ChatPage'
 import { DutiesPage } from '@/features/duties/DutiesPage'
 import { FindPage } from '@/features/find/FindPage'
 import { HandsetPage } from '@/features/handset/HandsetPage'
+import { DocumentsPage } from '@/features/documents/DocumentsPage'
 import { MeetingTextsPage } from '@/features/meeting-texts/MeetingTextsPage'
 import { holdScreenShare } from '@/features/chat/screenShare'
 import { DevicesPage } from '@/features/devices/DevicesPage'
@@ -78,6 +79,7 @@ export function App() {
                     <Route path="/chat" element={<ChatPage />} />
                     <Route path="/chat/:sessionId" element={<ChatPage />} />
                     <Route path="/private/:noticeId" element={<NoticeChat />} />
+                    <Route path="/documents" element={<DocumentsPage />} />
                     <Route path="/meeting-texts" element={<MeetingTextsPage />} />
                     <Route path="/find" element={<FindPage />} />
                     <Route path="/duties" element={<DutiesPage />} />

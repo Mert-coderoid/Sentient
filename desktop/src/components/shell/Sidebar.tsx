@@ -8,6 +8,7 @@ import {
   IconDevices,
   IconDots,
   IconEdit,
+  IconFolder,
   IconListCheck,
   IconListSearch,
   IconMessageCircle,
@@ -47,6 +48,7 @@ import {
 import { ChannelBadge } from '@/features/channels/meta'
 import { useDuties } from '@/features/duties/DutiesPage'
 import { useHandset } from '@/features/handset/HandsetPage'
+import { useDocuments } from '@/features/documents/DocumentsPage'
 import { useMeetingTexts } from '@/features/meeting-texts/MeetingTextsPage'
 import { TasksNavBadge } from '@/features/tasks/TasksNavBadge'
 import { SkillsNavBadge } from '@/features/skills/SkillsNavBadge'
@@ -64,6 +66,7 @@ export const NAV: Array<{ to: string; label: string; icon: Icon; match: string }
   { to: '/chat', label: 'Chat', icon: IconMessageCircle, match: '/chat' },
   { to: '/find', label: 'Find', icon: IconListSearch, match: '/find' },
   { to: '/duties', label: 'Open matters', icon: IconChecklist, match: '/duties' },
+  { to: '/documents', label: 'Documents', icon: IconFolder, match: '/documents' },
   { to: '/meeting-texts', label: 'Meeting texts', icon: IconCalendarEvent, match: '/meeting-texts' },
   { to: '/handset', label: 'Phone', icon: IconDeviceMobile, match: '/handset' },
   { to: '/tasks', label: 'Tasks', icon: IconListCheck, match: '/tasks' },
@@ -83,7 +86,7 @@ export function Sidebar({ drawer = false }: { drawer?: boolean }) {
   const collapsed = useUI((s) => s.sidebarCollapsed) && !drawer
   const navigate = useNavigate()
   const location = useLocation()
-  const optional: Record<string, boolean | undefined> = { '/duties': !!useDuties().data?.length, '/meeting-texts': useMeetingTexts().data?.enabled, '/handset': useHandset().data?.enabled }
+  const optional: Record<string, boolean | undefined> = { '/duties': !!useDuties().data?.length, '/documents': useDocuments().data?.enabled, '/meeting-texts': useMeetingTexts().data?.enabled, '/handset': useHandset().data?.enabled }
 
   return (
     <motion.aside

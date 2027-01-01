@@ -18,7 +18,7 @@ const FIRST = 15
 const NEWS = 6
 const SOURCES: Record<FoundSource, string> = {
   file: 'Journals and notes', memory: 'Memory', duty: 'Open matters', event: 'What happened', calendar: 'Calendar', chat: 'Chat', meeting: 'Meeting',
-  phone: 'Phone', session: 'Coding session', mail: 'Mail'
+  phone: 'Phone', session: 'Coding session', mail: 'Mail', document: 'Document'
 }
 const KINDS: Record<string, string> = { open: 'Still open', closed: 'Closed' }
 

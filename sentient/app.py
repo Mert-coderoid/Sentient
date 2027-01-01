@@ -42,6 +42,7 @@ from sentient.backup import BackupService
 from sentient.browser import BrowserService
 from sentient.channels import ChannelService
 from sentient.config import SentientConfig, load_config, save_config
+from sentient.documents.service import DocumentService
 from sentient.events import EventBus
 from sentient.evolution import EvolutionService
 from sentient.find import Find
@@ -155,11 +156,12 @@ class SentientApp:
         self.dreaming = DreamingService(self)
         self.backups = BackupService(self)
         self.folders = FolderService(self)  # folders and Obsidian vaults as searchable notes (#176)
-        self.meeting_texts = MeetingTextService(self)  # texts of meetings, for the user's own screen only
-        self.handset = HandsetService(self)  # messages and missed calls of the phone, for the user's own screen only
+        self.documents = DocumentService(self)  # the user's own files, known by what they hold
+        self.meeting_texts = MeetingTextService(self)  # texts of meetings, searched on this computer; a chat gets what the user asks for
+        self.handset = HandsetService(self)  # messages and missed calls of the phone, read on this computer; a chat gets what the user asks for
         self.worklog = WorkLogService(self)  # commits, coding sessions and dated notes, read when asked
         self.ntfy = NtfyService(self)  # suggestions on the phone, with buttons that rate them
-        self.find = Find(self)  # one search over all of these, for the user's own screen only
+        self.find = Find(self)  # one search over all of these, for the user's own screen and their own questions
         self.signals = SignalService(self)  # what local rules notice, and how well proactivity works
         self.meetings = MeetingService(self)  # meeting notes, recorded on this computer (#160)
         self.memory_imports = MemoryImports(self)  # memory from ChatGPT, Claude and OpenClaw exports (#156)
@@ -179,7 +181,7 @@ class SentientApp:
         return [
             self.notifications, self.integrations, self.snapshots, self.subagents, self.sandbox, self.terminal, self.browser, self.nodes,
             self.tasks, self.reminders, self.proactivity, self.evolution, self.user_model, self.dreaming, self.voice, self.channels,
-            self.backups, self.folders, self.meetings, self.meeting_texts, self.handset, self.worklog, self.ntfy, self.signals,
+            self.backups, self.folders, self.meetings, self.meeting_texts, self.documents, self.handset, self.worklog, self.ntfy, self.signals,
             self.incognito,
         ]
 

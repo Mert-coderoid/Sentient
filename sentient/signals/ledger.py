@@ -357,6 +357,9 @@ class Ledger:
     async def points(self, lines: list[points.NoteLine]) -> list[points.Point]:
         return await self._ask(points.pick, self.model, lines, [self.me, *self.my_names])
 
+    async def document(self, system: str, user: str, schema: dict) -> dict:
+        return await self._ask(self.model.ask, system, user, schema, 420)
+
     async def weigh_projects(self) -> None:
         """Which projects matter now: one with a meeting soon, then one with something due or open for the user, then one
         that was worked on lately. From what is known already, without a question."""

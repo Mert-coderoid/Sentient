@@ -48,7 +48,7 @@ log = logging.getLogger(__name__)
 USER_SAID = "The user said so"
 MODEL_CLOSED = "'reply', 'link'"  # closings a local model decided on
 COUNTS = "COALESCE(related, linked) = 1"  # evidence: the user's word over what was decided here
-ON_REQUEST = ("mail", "phone", "meeting")  # private, but the user's own question in a chat may bring them up; other private signals never
+ON_REQUEST = ("mail", "phone", "meeting", "document")  # private, but the user's own question in a chat may bring them up; other private signals never
 PRIVATE_SOURCE = "local"    # suggestions of private signals: never listed to a model
 SHARED_SOURCE = "signals"
 LEARNED = 0.04              # for each answer the user gave to this kind, up or down
@@ -66,7 +66,7 @@ SORT_ALONE = 6              # lines that wait: half of what one check-in is show
 JUDGED_PER_LOOK = 4         # 5 to 90 s each without a graphics card; what was begun is finished
 AWAY_EVERY_S, AWAY_QUESTION_MS = 60, 90_000  # booked before each question, so that a restart in the middle forgets no time
 QUEUE_DAYS = 14             # the pace of so many days says how long the rest will take
-SHARES = {"mail": 2, "phone": 2, "meetings": 1, "claude_code": 1, "links": 1, "memory": 1, "notes": 1, "talks": 1}  # of the day's questions, while all have work
+SHARES = {"mail": 2, "phone": 2, "meetings": 1, "claude_code": 1, "links": 1, "memory": 1, "notes": 1, "talks": 1, "documents": 1}  # of the day's questions, while all have work
 EVENT_DAYS = 30
 IN_TIME = "due_at >= substr(first_seen, 1, 10)"  # what was learned after its day could not be told in time
 FILE_DAYS = 180             # a conversation this old isn't read any more
@@ -237,6 +237,10 @@ class SignalService(Service):
             self._watching.cancel()
         self._idle = Idle(minutes)
         self._watching = asyncio.create_task(self._idle.listen(), name="signals:idle")
+
+    @property
+    def user_away(self) -> bool:
+        return bool(self._idle and self._idle.away)
 
     async def _away(self, now: datetime) -> bool:
         """Whether one more question may be asked: nobody is here, no chat is being answered, there is power and time left."""
@@ -500,6 +504,8 @@ class SignalService(Service):
                 "links": book.link, "memory": book.compare, "notes": book.pick_lines, "talks": book.read_talk}
             if self.app.config.meeting_texts.enabled and self.app.config.meeting_texts.points_days:
                 lanes["meetings"] = lambda: self._agreed(book, now)
+            if self.app.config.documents.enabled:
+                lanes["documents"] = lambda: self.app.documents.read_next(book)
             used = {name: await self._used(f"asked:{name}", now) for name in lanes}
             while left > 0 and lanes:
                 lane = min(lanes, key=lambda name: used[name] / (SHARES[name] * (SOON_SHARE if name == "meetings" and book.meets_soon else 1)))
@@ -959,13 +965,13 @@ class SignalService(Service):
             return []
         now = datetime.now(UTC)
         rows = await self.app.store.fetchall(
-            "SELECT * FROM signals WHERE closed_at IS NULL AND (private = 0 AND source NOT IN ('mail', 'browser') OR ? AND source IN ('mail', 'phone', 'meeting'))"
+            "SELECT * FROM signals WHERE closed_at IS NULL AND (private = 0 AND source NOT IN ('mail', 'browser') OR ? AND source IN ('mail', 'phone', 'meeting', 'document'))"
             " AND (done_when != 'source' OR last_seen >= ?)", (int(asked), _iso(now - timedelta(days=2))))
         today = self._now_local(now).date()
         out = []
         for r in sorted(rows, key=lambda r: (self._worth(r, today), r["since"] or r["first_seen"]), reverse=True)[:limit]:
             steps = await self.app.store.fetchall(
-                f"SELECT stage, source, at FROM signal_evidence WHERE key = ? AND (private = 0 OR ? AND source IN ('mail', 'phone', 'meeting')) AND {COUNTS} ORDER BY at", (r["key"], int(asked)))
+                f"SELECT stage, source, at FROM signal_evidence WHERE key = ? AND (private = 0 OR ? AND source IN ('mail', 'phone', 'meeting', 'document')) AND {COUNTS} ORDER BY at", (r["key"], int(asked)))
             out.append({k: v for k, v in {
                 "key": r["key"], "kind": r["kind"], "source": r["source"], "project": r["project"], "person": r["person"] if asked else None, "text": r["text"],
                 "who_acts": "the user" if r["owner"] == "me" else "somebody else", "since": (r["since"] or r["first_seen"])[:10],

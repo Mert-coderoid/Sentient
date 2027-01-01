@@ -13,7 +13,7 @@ const FIRST = 6 // shown of each part at first
 const ALL = '__all'
 const SOURCES: Record<string, string> = {
   mail: 'Mail', phone: 'Messages', meeting: 'Meeting', journal: 'Journal', odoo: 'Task list', git: 'Code', github: 'GitHub', claude_code: 'Coding session',
-  codex: 'Coding session', joplin: 'Notes', memory: 'Memory'
+  codex: 'Coding session', joplin: 'Notes', memory: 'Memory', document: 'Document'
 }
 
 export function useDuties() {

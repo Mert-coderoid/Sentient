@@ -18,11 +18,11 @@ from collections.abc import AsyncIterator
 from jeepney import DBusAddress, MatchRule, message_bus, new_method_call
 from jeepney.io.asyncio import DBusRouter, Proxy
 
-from sentient.handset.events import Call, Gone, NoPhone, Reach, Showing
+from sentient.handset.events import Call, Gone, NoPhone, Reach, Shared, Showing
 
 BUS = "org.kde.kdeconnect"
 ROOT = "/modules/kdeconnect/devices/"
-DEVICE, NOTES, CALLS = f"{BUS}.device", f"{BUS}.device.notifications", f"{BUS}.device.telephony"
+DEVICE, NOTES, CALLS, SHARE = f"{BUS}.device", f"{BUS}.device.notifications", f"{BUS}.device.telephony", f"{BUS}.device.share"
 NOTE = f"{NOTES}.notification"
 LOOK_EVERY_S = 60
 
@@ -66,12 +66,12 @@ class Phone:
         chat, group = [await self._get(path, NOTE, name) is True for name in ("isConversation", "isGroupConversation")]
         return Showing(key, app, title, text, app_name, chat, group)
 
-    async def listen(self) -> AsyncIterator[Showing | Gone | Call | Reach]:
+    async def listen(self) -> AsyncIterator[Showing | Gone | Call | Reach | Shared]:
         """What shows now, then everything that happens. Ends with an error when the bus or KDE Connect goes away."""
         queue: asyncio.Queue = asyncio.Queue(2000)
         owner = MatchRule(type="signal", interface="org.freedesktop.DBus", member="NameOwnerChanged")
         owner.add_arg_condition(0, BUS)
-        rules = [owner, *(MatchRule(type="signal", interface=i, path_namespace=self.path) for i in (DEVICE, NOTES, NOTE, CALLS))]
+        rules = [owner, *(MatchRule(type="signal", interface=i, path_namespace=self.path) for i in (DEVICE, NOTES, NOTE, CALLS, SHARE))]
         filters = [self.router.filter(rule, queue=queue) for rule in rules]
         for rule, box in zip(rules, filters, strict=True):
             await Proxy(message_bus, self.router).AddMatch(rule)
@@ -104,6 +104,8 @@ class Phone:
                         yield Gone(key)
                 elif member == "callReceived" and body[0] in ("callReceived", "missedCall"):
                     yield Call("missed" if body[0] == "missedCall" else "ringing", body[1], body[2])
+                elif member == "shareReceived" and body:
+                    yield Shared(str(body[0]))
         finally:
             for box in filters:
                 box.__exit__(None, None, None)

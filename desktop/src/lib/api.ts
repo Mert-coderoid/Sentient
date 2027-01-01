@@ -127,6 +127,9 @@ import type {
   LeftOff,
   Handset,
   HandsetMessage,
+  DocumentOverview,
+  FilePlan,
+  KnownDocument,
   MeetingTextList,
   MeetingTextPoint,
   OkResponse,
@@ -797,6 +800,14 @@ export const api = {
     overview: () => http.get<Handset>('/api/handset'),
     chat: (id: string) => http.get<{ messages: HandsetMessage[] }>(`/api/handset/chats/${id}`),
     settle: (call: number, answer: 'returned' | 'no_need' | null) => http.post<{ ok: boolean }>(`/api/handset/calls/${call}`, { answer })
+  },
+
+  documents: {
+    overview: () => http.get<DocumentOverview>('/api/documents'),
+    list: (wanted: { words?: string; type?: string; copies?: boolean }) => http.post<{ of: number; documents: KnownDocument[] }>('/api/documents/list', wanted),
+    file: (id: string) => http.blob('GET', `/api/documents/${enc(id)}/file`),
+    plan: (plan: string, what: 'carry-out' | 'take-back' | 'drop') => http.post<Partial<FilePlan>>(`/api/documents/plans/${enc(plan)}/${what}`),
+    link: (link: number, what: 'agree' | 'untie') => http.post<{ ok: boolean }>(`/api/documents/links/${link}/${what}`)
   },
 
   /** Texts of the user's meetings: read on this computer, for this screen only. */

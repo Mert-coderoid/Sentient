@@ -78,6 +78,7 @@ Ayrı özel sohbet yoktur. `find_everywhere` mail, mail eki, telefon mesajı, to
 | Tarayıcı geçmişi | Yerel dosyadan | Hayır |
 | Google Takvim | Gizli iCal adresi, salt okunur | Yalnız saat ve başlık; özel etkinlik „dolu“ |
 | Birebir telefon yazışmaları | Telefonun bildirimlerinden, yerel modelle (`handset.duties`) | Sorunca |
+| Belgeler | Kuralla; mektup ve faturada yerel modelle (`documents.folders`) | Sorunca |
 | Toplantı notları | Yerel modelle, en yeni toplantıdan başlayarak (`meeting_texts.points_days`) | Sorunca |
 
 ## Model kullanımı
@@ -153,6 +154,20 @@ Notlardan görev, söz, karar, değişen istek ve açık soru çıkarılır (`me
 Aramada notlar ve konuşma metinleri ayrı sıralanır. Aynı listede yarıştıklarında kısa notlar öne geçiyor, konuşma metni ilk 12'ye giremiyordu.
 
 Sınır: `execute_code` aracı bu bilgisayarda kullanıcının yetkisiyle çalışır ve her çalıştırma ayrıca onay ister. Onaylanan bir betik her dosyayı okuyabilir. Toplantıdan bir parçayı sohbete elle yapıştırmak da onu Claude'a gönderir. Dizin yedeğe girmez; gerekirse dosyalardan yeniden kurulur.
+
+### Belgeler
+
+Ayarda adı verilen klasörlerdeki (`documents.folders`) faturalar, sözleşmeler, garantiler, mektuplar ve diğer dosyalar içeriğiyle tanınır. Dosyalar yerinde kalır.
+
+1. **Kimlik:** dosya taşınır, yeniden adlandırılır ya da değişirse aynı belge olarak kalır; eski yerleri ve sürümleri görünür. Aynı içerik iki yerdeyse tek belge, iki yerdir. Değişmeyen dosya yeniden açılmaz. Okunamayan klasör hiçbir belgeyi „silinmiş“ yapmaz.
+2. **Okuma:** tür, tarih, fatura ve sipariş numarası, garanti süresi kuralla bulunur. Mektup, fatura ve sözleşmede gönderen, tutar, yapılacak iş ve son gün bu bilgisayardaki modele sorulur; cevabın dayandığı sözler belgede yoksa bilgi atılır. Yasal garanti gibi belgede yazmayan süre uydurulmaz. Sorular günlük 60 soru sınırının içindedir.
+3. **Saklanmayan:** adından ya da içeriğinden parola dosyası, kimlik, pasaport, ehliyet olduğu anlaşılan dosyanın metni hiç tutulmaz. Kullanıcı dosyayı açabilir, modele yalnız adı görünür.
+4. **Bağlar:** aynı numarayı taşıyan belgeler kendiliğinden bağlanır. Yalnız adı benzeyen kişi ya da kurum öneri olarak durur. Kaldırılan bağ geçmişte kalır ve kendiliğinden geri gelmez.
+5. **İş defteri:** son günü gelecekte olan iş „Açık işler“e düşer. Eski belge bildirim üretmez.
+6. **Taşıma:** önce liste çıkar, hiçbir dosya değişmez. Onaydan sonra taşınır; üzerine yazılmaz, silinmez. Arada değişen dosya yerinde kalır. Liste tek istekle geri alınır.
+7. **Telefondan:** paylaş menüsünden KDE Connect ile gönderilen dosya İndirilenler'e düşer, öncelikle okunur ve ne olduğu bildirilir.
+
+Kod projeleri (içinde `.git`, `package.json` gibi bir dosya olan klasörler) ve toplantı metinleri bu bölüme girmez.
 
 ### Telefon bildirimleri ve cevapsız aramalar
 

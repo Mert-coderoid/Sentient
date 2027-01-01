@@ -1628,6 +1628,19 @@ class MeetingTextsConfig(BaseModel):
     )
 
 
+class DocumentsConfig(BaseModel):
+    """Your own files (owner: documents): bills, contracts, warranties, letters. Read on this computer; a chat sees one only when you ask."""
+
+    enabled: bool = Field(
+        False, description="Keep track of the files in the folders below: what each one is, where it lies, and what it is about. Files are only looked at. "
+        "Moving or renaming one always needs your yes. Takes effect when Sentient starts.",
+    )
+    folders: list[str] = Field(default_factory=list, description="Folders with your documents, each with everything in it. Code projects in them are passed over.")
+    leave_out: list[str] = Field(default_factory=list, description="Folders and files with these names are never looked at.")
+    max_file_mb: float = Field(60, gt=0, le=500, description="Larger files are passed over.")
+    look_minutes: int = Field(15, ge=5, le=1440, description="How often to look for new and moved files. Unchanged files aren't opened again.")
+
+
 class HandsetConfig(BaseModel):
     """What your phone announces, through KDE Connect (owner: handset), kept on this computer for you alone."""
 
@@ -1766,6 +1779,7 @@ class SentientConfig(BaseModel):
     ntfy: NtfyConfig = Field(default_factory=NtfyConfig)
     signals: SignalsConfig = Field(default_factory=SignalsConfig)
     meeting_texts: MeetingTextsConfig = Field(default_factory=MeetingTextsConfig)
+    documents: DocumentsConfig = Field(default_factory=DocumentsConfig)
     handset: HandsetConfig = Field(default_factory=HandsetConfig)
     meetings: MeetingsConfig = Field(default_factory=MeetingsConfig)
     ui: UIConfig = Field(default_factory=UIConfig)

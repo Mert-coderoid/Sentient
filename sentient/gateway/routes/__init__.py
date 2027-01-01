@@ -2,6 +2,7 @@
 
 core, models, notifications, phone : core (composition root owner)
 notices                     : signals package
+documents                   : documents package
 mcp                         : core (the MCP server's status and token endpoints, #443)
 tasks                       : tasks package
 integrations                : integrations package
@@ -30,6 +31,7 @@ from sentient.gateway.routes import (
     browser,
     channels,
     core,
+    documents,
     find,
     folders,
     handset,
@@ -66,6 +68,7 @@ ROUTERS = [
     notifications.router,
     phone.router,
     notices.router,
+    documents.router,
     tasks.router,
     integrations.router,
     memory.router,

@@ -29,7 +29,7 @@ LOOKED = "find.looked_at"
 EACH, MOST, WAIT_S, TEXT_CHARS, RRF = 20, 60, 45.0, 400, 10
 NEWS_DAYS, NEWS_EACH, LEFT_DAYS, LEFT_PROJECTS = 14, 30, 30, 8
 OPENED_CHARS = 200_000
-BY_MEANING = {"file", "memory", "meeting"}  # these searches answer with the nearest, also when nothing fits
+BY_MEANING = {"file", "memory", "meeting", "document"}  # these searches answer with the nearest, also when nothing fits
 
 
 @dataclass
@@ -63,6 +63,7 @@ class Find:
         self.sources: dict[str, Callable[[Ask], Awaitable[list[Item]]]] = {
             "file": self._files, "memory": self._memories, "duty": self._duties, "event": self._events, "calendar": self._calendar,
             "chat": self._chats, "meeting": self._meetings, "phone": self._phone, "session": self._sessions, "mail": self._mails,
+            "document": self._documents,
         }
 
     # ------------------------------------------------------------------ searching
@@ -103,7 +104,7 @@ class Find:
 
     def _on(self, source: str) -> bool:
         cfg = self.app.config
-        return {"meeting": cfg.meeting_texts.enabled, "phone": cfg.handset.enabled, "session": cfg.worklog.enabled,
+        return {"meeting": cfg.meeting_texts.enabled, "document": cfg.documents.enabled, "phone": cfg.handset.enabled, "session": cfg.worklog.enabled,
                 "mail": cfg.signals.enabled and bool(cfg.signals.mail_account or cfg.signals.more_mail_accounts)}.get(source, True)
 
     def _fits(self, item: Item, ask: Ask) -> bool:
@@ -217,6 +218,20 @@ class Find:
             out.append(Item("meeting", "", best.get("heading") or m["name"], self._cut(best["text"], ask), m["day"] or m["saved"], project, private=True, open={"meeting": m["file"]}))
         return out
 
+    async def _documents(self, ask: Ask) -> list[Item]:
+        found = {f["doc"]: f["text"] for f in await self.app.documents.search(ask.query, ask.words, EACH)}
+        if ask.person:  # a paper is somebody's by what it is tied to, also when its words don't say so
+            tied = (await self.app.documents.listed(about=ask.person, limit=EACH))["documents"]
+            found |= {d["id"]: "" for d in tied if d["id"] not in found}
+        fields = await self.app.documents.fields(found)
+        out = []
+        for doc, text in found.items():
+            r = await self.app.store.fetchone("SELECT name, first_seen FROM documents WHERE id = ?", (doc,))
+            f = {k: v["value"] for k, v in fields[doc].items()}
+            out.append(Item("document", f.get("type", ""), r["name"], self._cut(text, ask), f.get("day") or r["first_seen"],
+                            person=" · ".join(f[k] for k in ("sender", "recipient", "product") if k in f), private=True, open={"document": doc}))
+        return out
+
     async def _phone(self, ask: Ask) -> list[Item]:
         store = self.app.handset.store
         rows = await store.fetchall("SELECT m.who, m.text, m.at, c.name, c.app FROM phone_messages m JOIN phone_chats c ON c.id = m.chat ORDER BY m.id DESC LIMIT 5000")
@@ -263,6 +278,9 @@ class Find:
         if file := where.get("meeting"):
             text = await self.app.meeting_texts.text(str(file))
             return None if text is None else {"title": Path(file).name, "text": text}
+        if doc := where.get("document"):
+            one = await self.app.documents.one(str(doc))
+            return None if one is None else {"title": one["name"], "text": await self.app.documents.text(str(doc))}
         if session := where.get("session"):
             cfg = self.app.config.worklog
             folder = {"claude_code": cfg.claude_code_dir, "codex": cfg.codex_dir, **self.app.worklog.exported()}.get(str(where.get("place")))
