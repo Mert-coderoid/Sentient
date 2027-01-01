@@ -35,7 +35,8 @@ from sentient.signals.judge import (
     passages,
     plain,
 )
-from sentient.signals.readers import NEW_DAYS, Conversation, Event, Note, _hash
+from sentient.signals.prepare import project_of
+from sentient.signals.readers import NEW_DAYS, Conversation, Event, Everything, Note, _hash
 from sentient.signals.texts import say
 from sentient.tools.builtin.time_tool import resolve_tz
 from sentient.worklog.readers import clean
@@ -48,6 +49,7 @@ NOTE_KINDS = {"promise": "promised", "waiting": "waiting_on_them", "todo": "todo
 QUIET_DAYS = {"promised": 3, "todo": 14, "agent_waiting": 0}   # without a day: when a word is worth it
 CANDIDATE, SHOWN_AT_MOST = "candidate", 3
 CANDIDATES_SHOWN, SHOWN_CHARS = 12, 3600  # of one check-in: together about 1200 tokens
+SOON_DAYS, LATER = 3, 3     # a meeting, a date or work this near makes a project's words worth reading first
 UNSURE = "unsure"           # picked, but it may say what is known already: that is settled before anyone sorts it
 UNSURE_HOURS = 6            # then it is shown anyway
 WAITS_FOR_CHECK_IN = f"key LIKE 'line:%' AND json_extract(said, '$.state') IN ('{CANDIDATE}', '{UNSURE}')"
@@ -91,6 +93,8 @@ class Ledger:
         self.app, self.model, self.allow, self.now = app, model, allow, now
         self.failures = {} if failures is None else failures
         self.asked = 0
+        self._urgency: dict[str, int] = {}
+        self.meets_soon = False
         self._meanings: dict[str, list[float]] = {}  # of the lines that wait, for this look
         self.by_meaning = runs_here(app.config, app.llm.model_for("embedding"))
         self.store = app.store
@@ -192,6 +196,8 @@ class Ledger:
         """Read one waiting conversation of ``source``: the newest, which may be urgent, and the longest waiting by turns."""
         picked = await self.store.fetchone("SELECT COALESCE(SUM(n), 0) AS n FROM signal_counts WHERE name = ?", (f"read:{source}",))
         rows = await self._next(f"source = '{source}' AND item IS NULL", 500, newest=picked["n"] % 2 == 0)
+        if picked["n"] % 2 == 0:  # the sort keeps the newest first where projects matter the same
+            rows = sorted(rows, key=lambda r: self.urgency(conversations[r["key"]].project) if r["key"] in conversations else LATER)
         c = next((conversations[r["key"]] for r in rows if r["key"] in conversations and not conversations[r["key"]].busy), None)
         if c is None:
             return False
@@ -350,8 +356,54 @@ class Ledger:
     async def points(self, lines: list[points.NoteLine]) -> list[points.Point]:
         return await self._ask(points.pick, self.model, lines, [self.me, *self.my_names])
 
-    async def from_meeting(self, key: str, p: points.Point, project: str, day: date) -> None:
+    async def weigh_projects(self) -> None:
+        """Which projects matter now: one with a meeting soon, then one with something due or open for the user, then one
+        that was worked on lately. From what is known already, without a question."""
+        now, soon = self.now.isoformat(), (self.now + timedelta(days=SOON_DAYS)).isoformat()
+        app, store = self.app, self.store
+        known = {r["project"] for r in await store.fetchall("SELECT DISTINCT project FROM signals WHERE project != '' AND closed_at IS NULL")}
+        worked = [r["project"] for r in await store.fetchall(
+            "SELECT DISTINCT project FROM signal_events WHERE project != '' AND at >= ? AND source IN ('git', 'journal', 'claude_code', 'github')",
+            ((self.now - timedelta(days=SOON_DAYS)).isoformat(),))]
+        waiting = [r["project"] for r in await store.fetchall(
+            "SELECT DISTINCT project FROM signals WHERE project != '' AND closed_at IS NULL AND (due_at <= ? OR kind = 'waiting_on_you')", (soon[:10],))]
+        projects = Everything(app.config.worklog.roots, [], [], app.config.worklog.same_project)
+        meets = [project_of(app, projects, r["title"], json.loads(r["people"]), known) for r in await store.fetchall(
+            "SELECT title, people FROM signal_meetings WHERE end > ? AND start <= ? AND all_day = 0", (now, soon))]
+        self.meets_soon = bool(set(meets) - {""})
+        self._urgency = dict.fromkeys(worked, 2) | dict.fromkeys(waiting, 1) | dict.fromkeys(meets, 0)
+        self._urgency.pop("", None)
+
+    def urgency(self, project: str) -> int:
+        return self._urgency.get(project, LATER)
+
+    async def no_longer_in_notes(self, project: str, day: date, lines: set[str]) -> None:
+        """Duties out of a meeting whose line was taken out or ticked. What the user closed stays as it is."""
+        said = {clean(line, 300) for line in lines}
+        for r in await self._of_meeting(project, day):
+            if not r["closed_at"] and r["text"] not in said:
+                await close(self.app, r["key"], "gone", "no longer in the meeting notes", self.now, by="source")
+
+    async def _of_meeting(self, project: str, day: date) -> list[Any]:
+        return await self.store.fetchall("SELECT key, text, owner, vector, closed_at FROM signals WHERE source = 'meeting' AND project = ? AND since = ?",
+                                         (project, self._at(day)))
+
+    async def _known_duty(self, p: points.Point, project: str, day: date, lines: set[str]) -> str:
+        """The duty this line already is: the same words in a stretch that was cut anew, or an earlier wording of them."""
+        rows, text = await self._of_meeting(project, day), clean(p.text, 300)
+        if same := next((r["key"] for r in rows if r["text"] == text), ""):
+            return same
+        said = {clean(line, 300) for line in lines}
+        reworded = [r for r in rows if r["text"] not in said and r["vector"] and (r["owner"] == "me") is (p.owner == "me")]
+        vector = await self._vector(text) if reworded else None
+        score, key = max(((cosine(vector, unpack(r["vector"])), r["key"]) for r in reworded), default=(0.0, "")) if vector else (0.0, "")
+        return key if score >= SAME_DUTY else ""
+
+    async def from_meeting(self, key: str, p: points.Point, project: str, day: date, lines: set[str] = frozenset()) -> None:
         mine = p.owner == "me"
+        key = await self._known_duty(p, project, day, lines) or key
+        await self.store.execute(  # the line is back: that it was missing closed the duty, not the user
+            "UPDATE signals SET closed_at = NULL, closed_as = NULL, proof = NULL, mark = '' WHERE key = ? AND closed_as = 'gone'", (key,))
         await self.open(key=key, kind={"promise": "promised"}.get(p.kind, "todo") if mine else "waiting_on_them", source="meeting", project=project,
                         private=True, text=clean(p.text, 300), quote=clean(p.text, 300), since=self._at(day), due=next(iter(named_days(p.text, day)), ""),
                         person="" if mine else p.who, done_when="report", fields=await self._like(key, p.text, mine))
@@ -453,7 +505,11 @@ class Ledger:
         for row in await self._next(FROM_TALKS, 1000):
             item = json.loads(row["item"])
             stretches.setdefault(item["session"], []).append((row, item))
-        for stretch in stretches.values():
+        turn = await self.app.signals._used_ever("talks_read")
+        in_order = list(stretches.values())  # the longest waiting first
+        if turn % 2:
+            in_order.sort(key=lambda s: self.urgency(s[0][1]["project"]))
+        for stretch in in_order:
             chosen, size = [], 0
             for row, item in stretch:
                 length = len(item["text"]) + len(self._answers(item))

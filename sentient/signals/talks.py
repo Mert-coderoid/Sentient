@@ -354,6 +354,15 @@ def search(projects: Projects, folders: dict[str, str], words: str, *, since: da
     return out
 
 
+def whole(source: str, folder: str, session: str, most: int) -> str | None:
+    """A session in plain text, its end when it is longer than ``most``: who said what, and when. Without secrets."""
+    path = next((p for key, p in _transcripts(source, Path(folder).expanduser()).items() if key.split("/")[-1].split(":")[-1] == session), None)
+    if path is None:
+        return None
+    said = [f"{at[:16].replace('T', ' ')} {who}\n{text}" for who, at, _, text in _turns(source, path)]
+    return hide("\n\n".join(said)[-most:])
+
+
 def _turns(source: str, path: Path) -> Iterator[tuple[str, str, str, str]]:
     """``(who, when, folder, text)`` of a whole transcript, without what the assistant said while it was still at work."""
     entries: Callable[[bytes], Iterator[dict]] = _claude if source == "claude_code" else _codex

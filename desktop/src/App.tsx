@@ -12,6 +12,7 @@ import { FilePreviewHost } from '@/features/files/FilePreview'
 import { ChannelsPage } from '@/features/channels/ChannelsPage'
 import { ChatPage } from '@/features/chat/ChatPage'
 import { DutiesPage } from '@/features/duties/DutiesPage'
+import { FindPage } from '@/features/find/FindPage'
 import { HandsetPage } from '@/features/handset/HandsetPage'
 import { MeetingTextsPage } from '@/features/meeting-texts/MeetingTextsPage'
 import { PrivateChatPage } from '@/features/chat/PrivateChatPage'
@@ -77,6 +78,7 @@ export function App() {
                     <Route path="/chat/:sessionId" element={<ChatPage />} />
                     <Route path="/private/:noticeId" element={<PrivateChatPage />} />
                     <Route path="/meeting-texts" element={<MeetingTextsPage />} />
+                    <Route path="/find" element={<FindPage />} />
                     <Route path="/duties" element={<DutiesPage />} />
                     <Route path="/handset" element={<HandsetPage />} />
                     <Route path="/tasks" element={<TasksPage />} />

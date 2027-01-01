@@ -16,6 +16,7 @@ from sentient import paths, secrets
 from sentient.app import SentientApp
 from sentient.backup import BackupError, apply_pending_restore, archive
 from sentient.gateway.app import create_app
+from sentient.llm import limits
 from sentient.migrate import hermes
 from sentient.store.db import SCHEMA_VERSION
 from tests.conftest import REAL_GUARDED, FakeProvider
@@ -552,3 +553,57 @@ async def test_a_damaged_staged_restore_changes_nothing(config, isolated_home):
         assert await app.store.get_session(sid) is not None
     finally:
         await app.stop()
+
+
+async def test_private_databases_the_ledger_and_chosen_files_come_along(config, isolated_home, tmp_path):
+    ledger, notes = tmp_path / "money/l.db", tmp_path / "decisions"
+    notes.mkdir()
+    isolated_home.mkdir(exist_ok=True)
+    (notes / "a.toml").write_text("why = 'so'")
+    config.models.limits.enabled, config.models.limits.ledger, config.backups.more_files = True, str(ledger), [str(notes), str(tmp_path / "gone")]
+    (isolated_home / "config.yaml").write_text(json.dumps({"models": {"limits": {"ledger": str(ledger)}}}))
+    limits.create_ledger(ledger)
+    app = await _app(config)
+    private = isolated_home / "private"
+    private.mkdir()
+    db = sqlite3.connect(private / "phone.db")
+    db.execute("PRAGMA journal_mode = WAL")
+    db.execute("CREATE TABLE t(x)")
+    db.execute("INSERT INTO t VALUES('only in the write-ahead log')")
+    db.commit()
+    made = await app.backups.backup_now()
+    db.execute("DELETE FROM t")
+    db.commit()
+    db.close()
+    with zipfile.ZipFile(made["path"]) as zf:
+        names = set(zf.namelist())
+    assert {"private/phone.db", "ledger.db", "more/0/decisions/a.toml"} <= names and not any(n.endswith("-wal") for n in names)
+    assert sys.platform == "win32" or Path(made["path"]).stat().st_mode & 0o077 == 0
+    with sqlite3.connect(ledger) as spent:
+        spent.execute("PRAGMA user_version = 7")
+    await app.stop()
+
+    for ledger_is_there in (True, False):
+        if not ledger_is_there:
+            ledger.unlink()
+        archive.stage_restore(Path(made["path"]))
+        assert apply_pending_restore()["error"] is None
+        with sqlite3.connect(private / "phone.db") as again:
+            assert again.execute("SELECT x FROM t").fetchone() == ("only in the write-ahead log",)
+        with sqlite3.connect(ledger) as kept:  # an older ledger never replaces one that knows more
+            assert kept.execute("PRAGMA user_version").fetchone()[0] == (7 if ledger_is_there else 1)
+        assert (isolated_home / "restored/more/0/decisions/a.toml").read_text() == "why = 'so'"
+
+
+async def test_a_damaged_private_database_stops_the_restore(config, isolated_home):
+    app = await _app(config)
+    (isolated_home / "private").mkdir()
+    made = await app.backups.backup_now()
+    bad = Path(made["path"]).with_name("sentient-backup-bad.zip")
+    with zipfile.ZipFile(made["path"]) as src, zipfile.ZipFile(bad, "w") as dst:
+        for n in src.namelist():
+            dst.writestr(n, src.read(n))
+        dst.writestr("private/phone.db", b"not a database at all" * 99)
+    with pytest.raises(BackupError, match=r"can't be opened|damaged"):
+        archive.stage_restore(bad)
+    await app.stop()

@@ -212,11 +212,14 @@ def claude_code_tools(tools_file: str):
 def backup(
     to: Path | None = typer.Option(None, "--to", help="Folder for the backup (default: Documents/Sentient Backups; a data folder other than ~/.sentient uses its own backups folder)."),
 ):
-    """Back up the data folder (database, config, workspace, skills, files) to one zip file."""
+    """Back up the data folder (databases, config, workspace, skills, files), the spending ledger and backups.more_files to one zip file."""
     from sentient.backup import archive
+    from sentient.llm.limits import ledger_path
 
-    folder = to or Path(load_config().backups.folder or archive.default_folder()).expanduser()
-    made = archive.create_archive(archive.new_backup_path(folder), kind="manual")
+    cfg = load_config()
+    folder = to or Path(cfg.backups.folder or archive.default_folder()).expanduser()
+    made = archive.create_archive(archive.new_backup_path(folder), kind="manual", ledger=ledger_path(cfg.models.limits) if cfg.models.limits.enabled else None,
+                                  more=[Path(f).expanduser() for f in cfg.backups.more_files])
     console.print(f"[green]backed up[/green] {made['path']} ({made['size']:,} bytes)")
     console.print("API keys and sign-ins stay in this computer's keychain and are not in the backup.")
 

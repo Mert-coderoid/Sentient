@@ -394,6 +394,7 @@ export function installDomainEvents(qc: QueryClient): () => void {
   let prev: SocketState = live.state
   offs.push(
     live.onState((s) => {
+      if (s === 'open') void useChat.getState().reconnected()
       if (s === 'open' && prev === 'reconnecting') {
         for (const key of [qk.sessions, qk.notifications, qk.tasks.all, qk.integrations.all, qk.bootstrap, qk.stop, qk.sensors, qk.modelBusy, qk.folders, qk.meetings, qk.speechPack, qk.voiceStatus, deviceKeys.all, channelKeys.all, browserKeys.status, browserKeys.profiles]) {
           void qc.invalidateQueries({ queryKey: key })

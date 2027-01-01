@@ -17,6 +17,7 @@ from typing import Any
 from sentient import paths, secrets
 from sentient.backup import archive
 from sentient.backup.archive import BackupError
+from sentient.llm.limits import ledger_path
 from sentient.services import Service
 
 log = logging.getLogger(__name__)
@@ -50,6 +51,10 @@ class BackupService(Service):
     def folder(self) -> Path:
         raw = (self.app.config.backups.folder or "").strip()
         return Path(raw).expanduser() if raw else archive.default_folder()
+
+    def _ledger(self) -> Path | None:
+        limits = self.app.config.models.limits
+        return ledger_path(limits) if limits.enabled else None
 
     def _publish(self, what: str, **extra: Any) -> None:
         self.app.bus.publish("backup.updated", {"what": what, **extra})
@@ -145,7 +150,8 @@ class BackupService(Service):
             try:
                 made = await asyncio.to_thread(
                     archive.create_archive, archive.new_backup_path(target, kind), kind=kind,
-                    db_path=self.app.store.path, sign_ins=sign_ins,
+                    db_path=self.app.store.path, sign_ins=sign_ins, ledger=self._ledger(),
+                    more=[Path(f).expanduser() for f in self.app.config.backups.more_files],
                 )
             except PermissionError as exc:
                 raise BackupError("Sentient can't write to that folder. Pick another one.") from exc
@@ -162,7 +168,7 @@ class BackupService(Service):
             async with self._lock:
                 made = await asyncio.to_thread(
                     archive.create_snapshot, reason, keep=self.app.config.backups.snapshots_keep,
-                    db_path=db_path or self.app.store.path,
+                    db_path=db_path or self.app.store.path, ledger=self._ledger(),
                 )
         except Exception:
             log.exception("could not take a snapshot (%s)", reason)

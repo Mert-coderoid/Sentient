@@ -18,7 +18,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from sentient import __version__, paths
 from sentient.agent import rewind as rewinding
@@ -29,6 +29,7 @@ from sentient.files import names as file_names
 from sentient.files import preview as files_preview
 from sentient.gateway.auth import require_token
 from sentient.gateway.deps import MCP_OK, get_core
+from sentient.gateway.sends import sends_of
 from sentient.llm import availability
 from sentient.llm.events import Done, Error
 from sentient.llm.provider import PlainProviderError, ProviderError, Stopped
@@ -518,6 +519,9 @@ class ChatBody(BaseModel):
     model: str | None = None
     incognito: bool = False  # a new chat (no session_id) that learns nothing and is deleted when closed (#154)
     app: str | None = None  # an MCP client's name, display only: whose words these are (#443)
+    op: str = Field("", max_length=80)  # the message's own id, the same each time it is sent (gateway/sends.py)
+    waited_s: float = 0
+    confirmed: bool = False
 
 
 @router.post("/api/chat", dependencies=MCP_OK)
@@ -544,13 +548,31 @@ async def chat(request: Request, body: ChatBody):
             session = await s.store.get_session(body.session_id)
             if session is None or session.get("channel") != "mcp":
                 body.session_id = None
+        body.op = ""
+    sends = sends_of(request.app)
+    if known := await sends.refused(body.op, waited_s=body.waited_s, confirmed=body.confirmed):
+        return StreamingResponse(iter([json.dumps(known) + "\n"]), media_type="application/x-ndjson")
     if body.session_id and not body.attachments and not is_mcp and s.agent.steer(body.session_id, body.text):
+        await sends.note(body.op, body.session_id, "steered")
         # a reply is already running for this chat: the text steers it (docs/API.md section 10)
         ack = {"type": "steer_ack", "session_id": body.session_id, "queued": True}
         return StreamingResponse(iter([json.dumps(ack) + "\n"]), media_type="application/x-ndjson")
     session_id = body.session_id or await s.store.create_session(channel=body.channel, incognito=body.incognito)
+    await sends.note(body.op, session_id)
 
     async def gen():
+        state = "stopped"  # the connection ended before the reply did
+        try:
+            async for line in lines():
+                if line is None:
+                    state = "failed"
+                    continue
+                yield line
+            state = "done" if state != "failed" else state
+        finally:
+            await sends.note(body.op, session_id, state)
+
+    async def lines():
         yield json.dumps({"type": "session", "session_id": session_id}) + "\n"
         # "Make this a rule?" cards for this chat ride along in the /ws envelope (#311): a client without /ws can
         # show and answer them, before the approval requests they cause
@@ -574,8 +596,11 @@ async def chat(request: Request, body: ChatBody):
                         yield line
                     yield event.model_dump_json() + "\n"
                     ended = isinstance(event, Done)
+                    if isinstance(event, Error) and not event.recoverable:
+                        yield None
             except Exception as exc:
                 log.exception("chat turn failed")
+                yield None
                 if not ended:  # a turn that broke still ends with error, then done (docs/API.md section 1, #334)
                     for line in proposals():  # rule cards made before it broke still come first
                         yield line

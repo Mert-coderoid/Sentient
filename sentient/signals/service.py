@@ -55,6 +55,9 @@ KEEP_DAYS = 90
 PREPARED_PER_DAY, PREPARED_LINES = 4, 3
 WORK_AGAIN_DAYS = 3         # the same project's open matters are told together at most this often
 EXPECTED = ("waiting_on_you", "promised", "due_task", "review", "assigned")  # somebody counts on it
+OLDEST_EVERY = 4            # one in so many turns goes to what waits longest, so nothing waits for ever
+SOON_SHARE = 4              # meeting notes get so much more of the day's questions while a meeting with that client is near
+SETTLED_AT_ONCE = 50        # read notes looked over in one go; no question is asked for that
 MEETING_DAYS = 14           # what an older meeting left open is no news
 SORT_ALONE = 6              # lines that wait: half of what one check-in is shown
 JUDGED_PER_LOOK = 4         # 5 to 90 s each without a graphics card; what was begun is finished
@@ -409,6 +412,7 @@ class SignalService(Service):
                 Event(f"line:{line.key(n.project)}", n.source, n.project, n.private, _iso(min(now, book.end_of(line.said))), line.text)
                 for n in found.notes for line in n.lines if (book.today - line.said).days <= n.days])
             await book.link(asking=False)
+            await book.weigh_projects()
             here = {c.key: c for c in found.conversations}
             lanes: dict[str, Callable] = {
                 "mail": lambda: book.read_next("mail", here), "phone": lambda: book.read_next("phone", here), "claude_code": lambda: book.read_next("claude_code", here),
@@ -417,7 +421,7 @@ class SignalService(Service):
                 lanes["meetings"] = lambda: self._agreed(book, now)
             used = {name: await self._used(f"asked:{name}", now) for name in lanes}
             while left > 0 and lanes:
-                lane = min(lanes, key=lambda name: used[name] / SHARES[name])
+                lane = min(lanes, key=lambda name: used[name] / (SHARES[name] * (SOON_SHARE if name == "meetings" and book.meets_soon else 1)))
                 try:
                     if not await lanes[lane]():
                         del lanes[lane]
@@ -442,7 +446,15 @@ class SignalService(Service):
         """Read one stretch of meeting notes. Tasks of a recent meeting that name somebody become private duties; the rest
         is only shown with its meeting."""
         texts, today = self.app.meeting_texts, self._now_local(now).date()
-        if (new := await texts.unread(today)) is None:
+        for _ in range(SETTLED_AT_ONCE):
+            if (over := await texts.read_to_end(today)) is None:
+                break
+            await book.no_longer_in_notes(over[0].project, date.fromisoformat(over[0].day), over[1])
+            if not await texts.settle(over[0]):
+                break
+        in_turn = await self._used_ever("read:meetings") % OLDEST_EVERY == OLDEST_EVERY - 1
+        rank = (lambda m: m.day) if in_turn else (lambda m: (book.urgency(m.project), -date.fromisoformat(m.day).toordinal()))
+        if (new := await texts.unread(today, rank)) is None:
             return False
         meeting, part, lines = new
         try:
@@ -456,10 +468,14 @@ class SignalService(Service):
         await self.count("read:meetings", 1, now)
         day = date.fromisoformat(meeting.day)
         if (today - day).days <= MEETING_DAYS:
+            here = await texts.lines_of(meeting)
             for n, p in enumerate(found):
                 if p.owner in ("me", "them"):
-                    await book.from_meeting(f"meeting:{part}:{n}", p, meeting.project, day)
+                    await book.from_meeting(f"meeting:{part}:{n}", p, meeting.project, day, here)
         return True
+
+    async def _used_ever(self, name: str) -> int:
+        return (await self.app.store.fetchone("SELECT COALESCE(SUM(n), 0) AS n FROM signal_counts WHERE name = ?", (name,)))["n"]
 
     async def _used(self, name: str, now: datetime) -> int:
         row = await self.app.store.fetchone("SELECT n FROM signal_counts WHERE day = ? AND name = ?", (self._now_local(now).date().isoformat(), name))

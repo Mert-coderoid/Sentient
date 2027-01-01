@@ -12,6 +12,8 @@ import asyncio
 import hashlib
 import logging
 import os
+import time
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -41,8 +43,14 @@ CREATE TABLE IF NOT EXISTS meeting_points (
     who TEXT NOT NULL, owner TEXT NOT NULL, project TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY (file, part, n)
 );
 """
-DUE = """CREATE TABLE IF NOT EXISTS meeting_due (file TEXT PRIMARY KEY);  -- found in time, not read to the end yet"""
+# found in time, and the version that was read to the end: empty while it waits for the first time
+DUE = "CREATE TABLE IF NOT EXISTS meeting_due (file TEXT PRIMARY KEY, done TEXT NOT NULL DEFAULT '');"
+SETTLES = 600  # seconds an emptied file is given: programs that save may empty it first
 READ_AGAIN = 3  # unusable answers about one part, then it is left out
+
+
+def _version(m: Meeting) -> str:
+    return f"{m.size}:{m.mtime_ns}"
 
 
 class NotLocal(RuntimeError):
@@ -111,6 +119,7 @@ class MeetingTextService(FolderService):
         file.touch(mode=0o600)
         await self.app.store.open()
         await self.app.store.db.executescript(POINTS + DUE)
+        await self.app.store.ensure_column("meeting_due", "done", "TEXT NOT NULL DEFAULT ''")
         self._open = True
         self._loops.append(asyncio.create_task(self._work(), name="meeting_texts:worker"))
         if self.core.enable_background:
@@ -241,38 +250,113 @@ class MeetingTextService(FolderService):
         return list(out.values())[:RESULTS]
 
     # ------------------------------------------------------------------ what was agreed
-    async def _note_due(self, today: date) -> set[str]:
-        """The notes still to be read. ``points_days`` says which meetings are new enough to begin with; one that was
-        found in time stays on the list until it is read, however long the day's questions make it wait."""
-        store, notes = self.app.store, {str(m.path): m.day for m in self._meetings() if m.path == m.group and not m.spoken and m.day}
+    async def read_so_far(self) -> tuple[int, int]:
+        """How many notes are to be read, and how many of them were read to the end."""
+        if not self._open:
+            return 0, 0
+        r = await self.app.store.fetchone("SELECT COUNT(*) AS n, COALESCE(SUM(done != ''), 0) AS done FROM meeting_due")
+        return r["n"], r["done"]
+
+    async def read_since(self, first: date) -> list[tuple[str, str]]:
+        """``(project, day)`` of the meetings since ``first`` whose notes were all read to the end, newest first."""
+        if not self._open:
+            return []
+        return [(r["project"], r["day"]) for r in await self.app.store.fetchall(
+            "SELECT p.project, p.day FROM meeting_points p JOIN meeting_due d ON d.file = p.file WHERE p.day >= ? GROUP BY p.project, p.day"
+            " HAVING MIN(d.done != '') = 1 ORDER BY p.day DESC", (first.isoformat(),))]
+
+    async def _note_due(self, today: date) -> dict[str, str]:
+        """The notes to read, each with the version that was read to the end. ``points_days`` says which meetings are new
+        enough to begin with; one that was found in time stays on the list, also when it is changed long after."""
+        store, notes = self.app.store, {str(m.path): m.day for m in self._notes()}
         if not self.cfg.points_days:
-            return set()
+            return {}
         first = (today - timedelta(days=self.cfg.points_days)).isoformat()
         new = [(f,) for f, day in notes.items() if first <= day <= today.isoformat()]
         await store.db.executemany("INSERT OR IGNORE INTO meeting_due(file) VALUES(?)", new)
+        await store.db.execute("INSERT OR IGNORE INTO meeting_due(file) SELECT DISTINCT file FROM meeting_read")
         await store.db.commit()
-        return {r["file"] for r in await store.fetchall("SELECT file FROM meeting_due")} & notes.keys()
+        return {r["file"]: r["done"] for r in await store.fetchall("SELECT file, done FROM meeting_due") if r["file"] in notes}
 
-    async def unread(self, today: date) -> tuple[Meeting, str, list[points.NoteLine]] | None:
-        """The next stretch of meeting notes the local model hasn't read: the newest meeting first."""
+    def _notes(self) -> list[Meeting]:
+        return [m for m in self._meetings() if m.path == m.group and not m.spoken and m.day]
+
+    async def unread(self, today: date, rank: Callable[[Meeting], Any] | None = None) -> tuple[Meeting, str, list[points.NoteLine]] | None:
+        """The next stretch of meeting notes the local model hasn't read: lowest ``rank`` first, or the newest meeting."""
         if not self._open or not self.cfg.points_days or self._survey is None:
             return None
-        due = await self._note_due(today)
-        first = (today - timedelta(days=self.cfg.points_days)).isoformat()
-        done = {(r["file"], r["part"]) for r in await self.app.store.fetchall("SELECT file, part FROM meeting_read WHERE tries = 0 OR tries >= ?", (READ_AGAIN,))}
-        for m in self._meetings():  # newest first
-            if str(m.path) not in due:
+        store, due = self.app.store, await self._note_due(today)
+        for m in sorted(self._notes(), key=rank) if rank else self._notes():  # newest first
+            file = str(m.path)
+            if due.get(file, _version(m)) == _version(m) or (lines := await self._lines(m)) is None:
                 continue
-            here = {self._part(p): p for p in points.parts(points.lines(await self.text(str(m.path)) or ""))}
-            known = [r["part"] for r in await self.app.store.fetchall("SELECT part FROM meeting_read WHERE file = ?", (str(m.path),))]
-            for gone in set(known) - here.keys():  # the notes were changed: what stood there no longer counts
-                for table in ("meeting_read", "meeting_points"):
-                    await self.app.store.execute(f"DELETE FROM {table} WHERE file = ? AND part = ?", (str(m.path), gone))
-            if new := next((k for k in here if (str(m.path), k) not in done), None):
+            here = {self._part(p): p for p in points.parts(lines)}
+            done = {r["part"] for r in await store.fetchall("SELECT part FROM meeting_read WHERE file = ? AND (tries = 0 OR tries >= ?)", (file, READ_AGAIN))}
+            for part in here.keys() - done:
+                if await self._read_elsewhere(m, part):
+                    done.add(part)
+            if new := next((k for k in here if k not in done), None):
                 return m, new, here[new]
-            if m.day < first:
-                await self.app.store.execute("DELETE FROM meeting_due WHERE file = ?", (str(m.path),))
         return None
+
+    async def read_to_end(self, today: date) -> tuple[Meeting, set[str]] | None:
+        """Notes of which every stretch is read, with the lines they hold now, until ``settle`` says it was noted."""
+        if not self._open or self._survey is None:
+            return None
+        due = await self._note_due(today)
+        for m in self._notes():
+            if due.get(str(m.path), _version(m)) == _version(m) or (lines := await self._lines(m)) is None:
+                continue
+            done = {r["part"] for r in await self.app.store.fetchall(
+                "SELECT part FROM meeting_read WHERE file = ? AND (tries = 0 OR tries >= ?)", (str(m.path), READ_AGAIN))}
+            if {self._part(p) for p in points.parts(lines)} <= done:
+                return m, {n.text for n in lines}
+        return None
+
+    async def settle(self, m: Meeting) -> bool:
+        """This version is read to the end: what only an earlier one said no longer counts."""
+        if (lines := await self._lines(m)) is None:
+            return False
+        store, file, here = self.app.store, str(m.path), {self._part(p) for p in points.parts(lines)}
+        for r in await store.fetchall("SELECT part FROM meeting_read WHERE file = ?", (file,)):
+            if r["part"] not in here:
+                for table in ("meeting_read", "meeting_points"):
+                    await store.execute(f"DELETE FROM {table} WHERE file = ? AND part = ?", (file, r["part"]))
+        await store.execute("UPDATE meeting_due SET done = ? WHERE file = ?", (_version(m), file))
+        return True
+
+    async def lines_of(self, m: Meeting) -> set[str]:
+        return {n.text for n in await self._lines(m) or []}
+
+    async def _lines(self, m: Meeting) -> list[points.NoteLine] | None:
+        """None while the file can't be read or isn't the version that was found: that says nothing about its content."""
+        text = await self.text(str(m.path))
+        try:
+            now = m.path.stat()
+        except OSError:
+            return None
+        if text is None or (now.st_size, now.st_mtime_ns) != (m.size, m.mtime_ns):
+            return None
+        if not text.strip() and time.time() - now.st_mtime < SETTLES:
+            return None
+        return points.lines(text)
+
+    async def _read_elsewhere(self, m: Meeting, part: str) -> bool:
+        """The same words were read in another file: a copy, or these notes before they were moved."""
+        store, file = self.app.store, str(m.path)
+        other = await store.fetchone("SELECT file FROM meeting_read WHERE part = ? AND file != ? AND tries = 0", (part, file))
+        if other is None:
+            return False
+        await store.execute("INSERT OR REPLACE INTO meeting_points(file, part, n, kind, text, heading, who, owner, project, day)"
+                            " SELECT ?, part, n, kind, text, heading, who, owner, ?, ? FROM meeting_points WHERE file = ? AND part = ?",
+                            (file, m.project, m.day, other["file"], part))
+        await store.execute("INSERT OR REPLACE INTO meeting_read(file, part, at, tries) SELECT ?, part, at, 0 FROM meeting_read WHERE file = ? AND part = ?",
+                            (file, other["file"], part))
+        if not Path(other["file"]).exists() and Path(other["file"]).parent.is_dir():
+            for table in ("meeting_read", "meeting_points", "meeting_due"):
+                await store.execute(f"DELETE FROM {table} WHERE file = ?" + ("" if table == "meeting_due" else " AND part = ?"),
+                                    (other["file"],) if table == "meeting_due" else (other["file"], part))
+        return True
 
     @staticmethod
     def _part(lines: list[points.NoteLine]) -> str:

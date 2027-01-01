@@ -658,6 +658,9 @@ export interface ChatRequest {
   channel?: string
   /** Start a new incognito chat (#154); ignored with `session_id`. */
   incognito?: boolean
+  op?: string
+  waited_s?: number
+  confirmed?: boolean
 }
 
 /** How wide a yes is (#139): once, this chat, this task (task runs only), a while, or an Allow rule. */
@@ -1039,6 +1042,16 @@ export interface SessionEvent {
   type: 'session'
   session_id: string
   client_id?: string | null
+  op?: string | null
+}
+/** The engine knows this message: it isn't carried out again. `late`: it waited too long and needs a second word;
+ *  `cut`: the engine ended while it replied; `unknown`: it never arrived. */
+export interface SendKnownEvent {
+  type: 'send_known'
+  op: string
+  state: 'running' | 'done' | 'failed' | 'stopped' | 'cut' | 'steered' | 'late' | 'unknown'
+  session_id: string | null
+  client_id?: string | null
 }
 export interface ThinkingDeltaEvent extends TurnScoped {
   type: 'thinking_delta'
@@ -1201,6 +1214,7 @@ export interface SteerAckEvent {
   type: 'steer_ack'
   session_id: string
   queued: boolean
+  op?: string | null
 }
 /** §10 The model received a steer message mid-reply. */
 export interface UserInterjectionEvent extends TurnScoped {
@@ -1239,6 +1253,7 @@ export type ChatEvent =
   | UndoAckEvent
   | PongEvent
   | SteerAckEvent
+  | SendKnownEvent
   | UserInterjectionEvent
 
 export type ChatEventType = ChatEvent['type']
@@ -1356,9 +1371,16 @@ export type ClientMessage =
       channel?: string
       /** Start a new incognito chat (#154); ignored with `session_id`. */
       incognito?: boolean
+      /** The message's own id, the same each time it is sent: the engine carries it out once. */
+      op?: string
+      /** Seconds since the user wrote it, and whether they said again that it should go. */
+      waited_s?: number
+      confirmed?: boolean
     }
+  /** What became of messages this window sent before it lost the connection. */
+  | { type: 'send.status'; ops: string[] }
   | { type: 'chat.cancel'; session_id: string }
-  | { type: 'chat.steer'; session_id: string; text: string }
+  | { type: 'chat.steer'; session_id: string; text: string; op?: string }
   | { type: 'approval.respond'; approval_id: string; decision: ApprovalDecision }
   /** §10 Undo, or send now, a send waiting in its undo window (#142). */
   | { type: 'undo.respond'; undo_id: string; action: UndoAction }
@@ -2375,6 +2397,48 @@ export interface HandsetMessage {
   text: string
   at: ISODate
   late: boolean // it was showing already when the phone came into reach
+}
+
+export type FoundSource = 'file' | 'memory' | 'duty' | 'event' | 'calendar' | 'chat' | 'meeting' | 'phone' | 'session' | 'mail'
+
+/** One result of the search over everything, or one thing that is new. `open`: how to get to the original. */
+export interface FoundItem {
+  source: FoundSource
+  kind: string
+  title: string
+  text: string
+  at: string
+  project: string
+  person: string
+  private: boolean
+  open: Record<string, unknown>
+  score?: number
+}
+
+export interface FindAsk {
+  query: string
+  project: string
+  person: string
+  since: string | null
+  until: string | null
+}
+
+/** `unavailable`: sources that couldn't be read, with the reason; they may hold more. */
+export interface FindAnswer {
+  results: FoundItem[]
+  searched: FoundSource[]
+  unavailable: Partial<Record<FoundSource, string>>
+  off: FoundSource[]
+}
+
+/** Where the user left a project. */
+export interface LeftOff {
+  project: string
+  at: string
+  private: boolean
+  session?: { at: string; text: string; answer: string; open: Record<string, unknown> }
+  commit?: { at: string; text: string }
+  duties: string[]
 }
 
 /** Something open between the user and others, private ones included: for the user's own screen. */

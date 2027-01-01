@@ -1443,6 +1443,10 @@ class BackupsConfig(BaseModel):
         description="How many automatic backups to keep. Older automatic ones are deleted; backups you make yourself "
         "are never deleted.",
     )
+    more_files: list[str] = Field(
+        default_factory=list, description="Files and folders outside Sentient's data folder that every backup includes. A restore leaves "
+        "them in the folder restored, for you to put back.",
+    )
     snapshots_keep: int = Field(
         5, ge=1, le=50,
         description="How many snapshots to keep. Sentient takes one before it updates its database, before an import "

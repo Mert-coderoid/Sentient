@@ -23,6 +23,7 @@ import { liveItems, useChat } from '@/stores/chat'
 import { AssistantTurn } from './AssistantTurn'
 import { scopeLabel } from '@/features/memory/bits'
 import { ChatScopeMenu } from './ChatScopeMenu'
+import { WaitingMessages } from './WaitingMessages'
 import { Composer, type Inject } from './Composer'
 import { useMemorySaveToasts } from './memoryToasts'
 import { RuleProposalCard } from './RuleProposalCard'
@@ -351,6 +352,7 @@ function ChatView({
                 <ChatScopeMenu value={newChatScope} onChange={onChatScopeChange} />
               </div>
               {about && <AboutNoticeCard notice={about} onRemove={() => navigate('/chat', { replace: true })} />}
+              <WaitingMessages />
               <Composer
                 draftKey={about ? `about:${about.id}` : 'new'}
                 assistantName={assistantName}
@@ -444,6 +446,7 @@ function ChatView({
                   </div>
                 </section>
               )}
+              <WaitingMessages />
               <Composer
                 draftKey={sessionId ?? 'pending'}
                 assistantName={assistantName}

@@ -6,6 +6,11 @@ A backup is one zip file:
   that live in the keychain (so the window can say which ones to redo).
 - ``sentient.db``: a consistent copy made with SQLite's online backup API, never a raw copy of a live WAL file.
 - ``config.yaml``, ``workspace/``, ``skills/``, ``files/`` and ``tls/`` (the devices certificate).
+- ``private/``: what never leaves this computer (the phone's messages, meeting texts). Its databases are copied like
+  the main one.
+- ``ledger.db``: what paid models were used for (``models.limits.ledger``), and ``more/``: ``backups.more_files``. Both live
+  outside the data folder. A restore puts the ledger back only where there is none, because an older one would forget
+  money that was spent since, and leaves the other files in ``restored/`` for the user to put back.
 
 Never inside: keychain secrets (API keys, tokens, sign-ins), ``gateway.token``, logs, the browser profile,
 WhatsApp's link, downloaded voice models, scratch folders, the backups folder itself, and open incognito chats.
@@ -46,8 +51,10 @@ FORMAT = 1
 MANIFEST = "manifest.json"
 DB_NAME = "sentient.db"
 CONFIG_NAME = "config.yaml"
-DIRS = ("workspace", "skills", "files", "tls")
-ITEMS = frozenset({DB_NAME, CONFIG_NAME, *DIRS})
+PRIVATE = "private"
+DIRS = ("workspace", "skills", "files", "tls", PRIVATE)
+LEDGER, MORE, RESTORED = "ledger.db", "more", "restored"  # from outside the data folder
+ITEMS = frozenset({DB_NAME, CONFIG_NAME, *DIRS, LEDGER, MORE})
 DB_SIDECARS = ("-wal", "-shm", "-journal")
 BACKUP_PREFIX = "sentient-backup-"
 SNAPSHOT_PREFIX = "sentient-snapshot-"
@@ -238,6 +245,8 @@ def create_archive(
     db_path: Path | None = None,
     include_files: bool = True,
     sign_ins: list[dict] | None = None,
+    ledger: Path | None = None,
+    more: list[Path] | None = None,
 ) -> dict:
     """Write one backup zip to ``dest`` and return its entry (see :func:`entry`)."""
     home = home or paths.home()
@@ -263,6 +272,12 @@ def create_archive(
             if config.is_file():
                 contents.append(CONFIG_NAME)
             contents += dirs
+            if ledger is not None and ledger.is_file():
+                copy_database(ledger, Path(work) / LEDGER)
+                contents.append(LEDGER)
+            more = [p for p in more or [] if p.exists()]
+            if more:
+                contents.append(MORE)
             manifest = {
                 "format": FORMAT,
                 "kind": kind,
@@ -274,11 +289,18 @@ def create_archive(
                 "counts": counts,
                 "sign_ins": sign_ins or [],
             }
+            part.touch(mode=0o600)
+            part.chmod(0o600)
             with zipfile.ZipFile(part, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
                 if DB_NAME in contents:
                     zf.write(db_copy, DB_NAME)
                 if CONFIG_NAME in contents:
                     zf.write(config, CONFIG_NAME)
+                if LEDGER in contents:
+                    zf.write(Path(work) / LEDGER, LEDGER)
+                for n, root in enumerate(more):
+                    for p in [root] if root.is_file() else sorted(q for q in root.rglob("*") if q.is_file() and not q.is_symlink()):
+                        zf.write(p, f"{MORE}/{n}/{root.name}" + ("" if p == root else f"/{p.relative_to(root).as_posix()}"))
                 for d in dirs:
                     root = home / d
                     if not root.is_dir():
@@ -287,9 +309,15 @@ def create_archive(
                         if p.is_symlink() or not p.is_file() or any(is_inside(p, s) for s in skip_roots):
                             continue
                         rel = p.relative_to(home).as_posix()
+                        if d == PRIVATE and p.name.endswith(DB_SIDECARS):
+                            continue
                         try:
-                            zf.write(p, rel)
-                        except OSError as exc:  # a file another program holds open
+                            if d == PRIVATE and p.suffix == ".db":  # in use: a raw copy may be torn
+                                copy_database(p, Path(work) / "private.db")
+                                zf.write(Path(work) / "private.db", rel)
+                            else:
+                                zf.write(p, rel)
+                        except (OSError, sqlite3.Error) as exc:  # a file another program holds open
                             log.warning("backup could not read %s: %s", rel, exc)
                             skipped.append(rel)
                 if skipped:
@@ -311,12 +339,12 @@ def _unreadable(names: list[str]) -> str:
     )
 
 
-def create_snapshot(reason: str, *, keep: int, home: Path | None = None, db_path: Path | None = None) -> dict:
+def create_snapshot(reason: str, *, keep: int, home: Path | None = None, db_path: Path | None = None, ledger: Path | None = None) -> dict:
     """A backup without files/ in ``<home>/backups/snapshots``; only the newest ``keep`` are kept."""
     folder = snapshots_dir(home)
     made = create_archive(
         _unique(folder, SNAPSHOT_PREFIX), kind="snapshot", reason=reason, home=home, db_path=db_path,
-        include_files=False,
+        include_files=False, ledger=ledger,
     )
     prune(folder, keep, kind="snapshot")
     return made
@@ -408,7 +436,9 @@ def stage_restore(archive: Path, home: Path | None = None) -> dict:
     work.mkdir(parents=True)
     try:
         _unpack(archive, work, contents)
-        check_database(work / DB_NAME)
+        for db in (work / DB_NAME, work / LEDGER, *(work / PRIVATE).glob("*.db")):
+            if db.is_file():
+                check_database(db)
         staged = {**manifest, "contents": contents, "source": str(archive), "staged_at": datetime.now(UTC).isoformat()}
         (work / MANIFEST).write_text(json.dumps(staged, indent=2, ensure_ascii=False), encoding="utf-8")
         shutil.rmtree(pending, ignore_errors=True)
@@ -514,7 +544,8 @@ def apply_pending_restore(home: Path | None = None, *, snapshot_keep: int = 5) -
         if pending.exists():  # half-written: never apply it
             shutil.rmtree(pending, ignore_errors=True)
         return None
-    contents = [c for c in staged.get("contents", []) if c in ITEMS]
+    outside = [c for c in staged.get("contents", []) if c in (LEDGER, MORE)]
+    contents = [c for c in staged.get("contents", []) if c in ITEMS and c not in outside]
     result: dict[str, Any] = {
         "restored_at": datetime.now(UTC).isoformat(),
         "source": staged.get("source"),
@@ -587,6 +618,7 @@ def apply_pending_restore(home: Path | None = None, *, snapshot_keep: int = 5) -
                 "folder and try again."
             ) from exc
         shutil.rmtree(old, ignore_errors=True)
+        _put_back_outside(pending, home, outside)
         log.warning("restored a backup made %s from %s", staged.get("created_at"), staged.get("source"))
     except BackupError as exc:
         result["error"] = str(exc)
@@ -597,6 +629,28 @@ def apply_pending_restore(home: Path | None = None, *, snapshot_keep: int = 5) -
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
     return result
+
+
+def _put_back_outside(pending: Path, home: Path, items: list[str]) -> None:
+    """What came from outside the data folder is laid into ``restored/``; only a missing ledger goes to its place."""
+    for item in items:
+        if not (pending / item).exists():
+            continue
+        (home / RESTORED).mkdir(mode=0o700, exist_ok=True)
+        _remove(home / RESTORED / item)
+        _move(pending / item, home / RESTORED / item)
+    if (home / RESTORED / LEDGER).is_file() and LEDGER in items:
+        try:
+            from sentient.config.loader import load_config
+            from sentient.llm.limits import ledger_path
+
+            place = ledger_path(load_config(home / CONFIG_NAME).models.limits)
+            if not place.exists():
+                place.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(home / RESTORED / LEDGER, place)
+                place.chmod(0o600)
+        except Exception:  # without a ledger paid models stay off, so nothing is spent unseen
+            log.exception("the spending ledger was not put back; its copy is in %s", home / RESTORED)
 
 
 def last_restore(home: Path | None = None) -> dict | None:

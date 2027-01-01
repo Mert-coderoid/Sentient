@@ -107,14 +107,17 @@ class Survey:
                 found.setdefault((path, size, mtime), folder)
         if found.keys() == self._read.keys():
             return False
-        read = {}
+        read, known, unread = {}, {path: said for (path, _, _), said in self._read.items()}, []
         for key, base in found.items():
             if (old := self._read.get(key)) is None:
                 try:
                     text = extract_text(key[0], MAX_CHARS)
-                except (OSError, ValueError):
+                except ValueError:
                     text = ""
-                old = (_day(key[0], base, text), _runs(text))
+                except OSError:  # a drive that sleeps, a lock: what was known of it holds, and the next look tries again
+                    unread.append(key)
+                    text = ""
+                old = known.get(key[0]) if key in unread and key[0] in known else (_day(key[0], base, text), _runs(text))
             read[key] = old
         self._read = read
         self.meetings = self._group([
@@ -122,6 +125,8 @@ class Survey:
                     size, mtime, path)
             for (path, size, mtime), base in found.items()
         ])
+        for key in unread:
+            del self._read[key]
         return True
 
     def _walk(self, root: Path):

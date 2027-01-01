@@ -182,6 +182,16 @@ class CallLimits:
                 raise LimitsUnavailable(f"The spending ledger can't be written ({exc}), so paid models are paused.") from exc
         return Ticket(int(number), model, limit, reserved, time.monotonic())
 
+    def planned_call_refused(self, model: str) -> str:
+        """Why an automatic call would not be sent today, before anything is gathered for it. "" when one is left."""
+        limit, day = self.limit_for(model), datetime.now().astimezone().strftime("%Y-%m-%d")
+        try:
+            with closing(_open(ledger_path(self.cfg))) as db:
+                n = db.execute("SELECT COUNT(*) FROM calls WHERE day = ? AND model = ? AND automatic = 1", (day, model)).fetchone()[0]
+        except sqlite3.Error as exc:
+            raise LimitsUnavailable(f"The spending ledger can't be read ({exc}), so paid models are paused.") from exc
+        return f"{model} has made its {n} automatic calls for today." if n >= limit.daily_automatic_calls else ""
+
     def _check_test_share(self, db: sqlite3.Connection, limit: ModelLimit, model: str, month: str, day: str, reserved: float, automatic: bool) -> None:
         """Tests count toward the same totals as live use, but only up to a share of their own, so they never take a
         planned live call away."""

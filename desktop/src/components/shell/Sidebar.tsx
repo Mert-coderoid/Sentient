@@ -9,6 +9,7 @@ import {
   IconDots,
   IconEdit,
   IconListCheck,
+  IconListSearch,
   IconMessageCircle,
   IconMicrophone,
   IconPencil,
@@ -61,6 +62,7 @@ import { useUI } from '@/stores/ui'
 
 export const NAV: Array<{ to: string; label: string; icon: Icon; match: string }> = [
   { to: '/chat', label: 'Chat', icon: IconMessageCircle, match: '/chat' },
+  { to: '/find', label: 'Find', icon: IconListSearch, match: '/find' },
   { to: '/duties', label: 'Open matters', icon: IconChecklist, match: '/duties' },
   { to: '/meeting-texts', label: 'Meeting texts', icon: IconCalendarEvent, match: '/meeting-texts' },
   { to: '/handset', label: 'Phone', icon: IconDeviceMobile, match: '/handset' },

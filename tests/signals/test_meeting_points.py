@@ -149,7 +149,137 @@ async def test_notes_found_in_time_are_read_however_long_they_wait(app, local, n
     assert found[0].path == file  # the window is long over, and nobody had a question to spare
     await app.meeting_texts.keep_points(found[0], found[1], [])
     assert await app.meeting_texts.unread(late) is None
-    assert await app.meeting_texts.app.store.fetchall("SELECT file FROM meeting_due") == [] and old.exists()
+    assert (await app.meeting_texts.read_to_end(late))[0].path == file and await app.meeting_texts.settle(found[0])
+    assert await app.meeting_texts.read_to_end(late) is None
+    assert [r["file"] for r in await app.meeting_texts.app.store.fetchall("SELECT file FROM meeting_due")] == [str(file)] and old.exists()
+
+
+async def read_all(app, days: int = 0) -> None:
+    for _ in range(4):
+        await look(app, NOW + timedelta(days=days))
+
+
+async def test_notes_changed_long_after_they_were_read_are_read_again_and_others_are_not(app, local, notes):
+    app.config.meetings.points_days = 7
+    file, other = notes(2), notes(3, "# Other\n- [ ] Tom paints the whole fence green\n", "other.md")
+    await ready(app)
+    local.kinds = [said(1, "decision")]
+    await read_all(app)
+    asked = local.asked.count("lines")
+    file.write_text(NOTES.replace("blue", "green"))
+    await app.meeting_texts.look()
+    await read_all(app, 40)
+    assert [p["text"] for p in await app.meeting_texts.agreed(file=str(file))] == ["We keep the green label for all boxes"]
+    assert local.asked.count("lines") == asked + 1  # the other file has not changed
+    await app.meeting_texts.stop()
+    await ready(app)
+    await read_all(app, 41)
+    assert local.asked.count("lines") == asked + 1 and other.exists()
+
+
+async def test_notes_that_cant_be_read_for_a_while_lose_nothing(app, local, notes, monkeypatch):
+    from sentient.files import extract
+
+    file = notes(2)
+    await ready(app)
+    local.kinds = [said(1, "decision"), said(2, "task", "Mia")]
+    await read_all(app)
+    before, duties, asked = await app.meeting_texts.agreed(file=str(file)), await rows(app), local.asked.count("lines")
+    assert len(before) == 2 and len(duties) == 1
+
+    def locked(*a, **k):
+        raise OSError("the drive sleeps")
+
+    with monkeypatch.context() as m:
+        m.setattr(extract, "extract_text", locked)
+        m.setattr("sentient.meetings.files.extract_text", locked)
+        file.write_text(NOTES.replace("blue", "green"))
+        await app.meeting_texts.look()
+        assert [x.day for x in app.meeting_texts._meetings()] == [str((NOW - timedelta(days=2)).date())]
+        await read_all(app)
+        assert await app.meeting_texts.agreed(file=str(file)) == before and local.asked.count("lines") == asked
+    file.write_text("")  # a program that saves empties the file first
+    await app.meeting_texts.look()
+    await read_all(app)
+    assert await app.meeting_texts.agreed(file=str(file)) == before
+    file.write_text(NOTES.replace("blue", "green"))
+    await app.meeting_texts.look()
+    await read_all(app)
+    assert "green" in (await app.meeting_texts.agreed(file=str(file)))[0]["text"]
+    assert [(r["key"], r["closed_at"]) for r in await rows(app)] == [(r["key"], r["closed_at"]) for r in duties]
+
+
+@pytest.mark.parametrize(("new", "closed", "texts"), [
+    (NOTES.replace("blue", "green"), [None], 1),                                             # another line changed
+    (NOTES.replace("- [ ] Mia sends", "- [x] Mia sends"), ["gone"], 1),                      # ticked
+    (NOTES.replace("- [ ] Mia sends the price list by 2026-09-21\n", ""), ["gone"], 1)])    # taken out
+async def test_a_duty_follows_its_line(app, local, notes, new, closed, texts):
+    file = notes(2)
+    await ready(app)
+    local.kinds = [said(2, "task", "Mia")]
+    await read_all(app)
+    assert [r["closed_at"] for r in await rows(app)] == [None]
+    file.write_text(new)
+    await app.meeting_texts.look()
+    if closed != [None]:
+        local.kinds = []
+    await read_all(app)
+    assert [r["closed_as"] for r in await rows(app)] == closed and len(await rows(app)) == texts
+
+
+async def test_what_the_user_closed_stays_closed_when_the_notes_change(app, local, notes):
+    from sentient.signals.ledger import close
+
+    file = notes(2)
+    await ready(app)
+    local.kinds = [said(2, "task", "Mia")]
+    await read_all(app)
+    [duty] = await rows(app)
+    await close(app, duty["key"], "done", "The user said so", NOW, by="user")
+    file.write_text(NOTES.replace("blue", "green"))
+    await app.meeting_texts.look()
+    await read_all(app)
+    assert [r["closed_as"] for r in await rows(app)] == ["done"]
+
+
+async def test_moved_notes_are_not_read_by_the_model_again(app, local, notes):
+    file = notes(2)
+    await ready(app)
+    local.kinds = [said(1, "decision")]
+    await read_all(app)
+    asked = local.asked.count("lines")
+    new = file.with_name(f"{file.name[:10]}-renamed.md")
+    file.rename(new)
+    await app.meeting_texts.look()
+    await read_all(app)
+    assert local.asked.count("lines") == asked
+    assert [p["file"] for p in await app.meeting_texts.agreed(project="garden-shop")] == [str(new)]
+
+
+async def test_the_client_met_next_comes_first_and_the_oldest_gets_its_turn(app, local, notes, tmp_path):
+    from sentient.signals.ledger import Ledger
+
+    for project, days in (("corner-cafe", 20), ("book-barn", 1)):
+        folder = tmp_path / "work" / project / "meetings"
+        folder.mkdir(parents=True)
+        (folder / f"{(NOW - timedelta(days=days)).date()}-n.md").write_text(f"# {project}\n- We paint the front of {project} in white\n")
+    oldest = notes(40)
+    await ready(app)
+    await app.store.execute("INSERT INTO signal_meetings(id, start, end, all_day, title, private, people, mark, first_seen) VALUES('m', ?, ?, 0, 'Corner cafe', 0, '[]', '', '')",
+                            ((NOW + timedelta(days=1)).isoformat(), (NOW + timedelta(days=1, hours=1)).isoformat()))
+    book, read = Ledger(app, None, None, NOW), []
+    await book.weigh_projects()
+    assert book.meets_soon
+
+    async def nothing(lines):
+        return []
+
+    book.points = nothing
+    for _ in range(4):
+        before = {r["file"] for r in await app.meeting_texts.app.store.fetchall("SELECT file FROM meeting_read")}
+        await app.signals._agreed(book, NOW)
+        read += {r["file"] for r in await app.meeting_texts.app.store.fetchall("SELECT file FROM meeting_read")} - before
+    assert ["corner-cafe" in read[0], "book-barn" in read[1], read[2]] == [True, True, str(oldest)]
 
 
 async def test_waiting_notes_that_are_gone_or_unusable_hold_nothing_up(app, local, notes):
