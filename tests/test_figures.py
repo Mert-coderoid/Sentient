@@ -61,13 +61,13 @@ async def test_bills_are_summed_by_currency_and_what_is_not_counted_is_told(app,
         "a": bill("A-1001", "Rechnungsbetrag 100,10 EUR"), "a copy": bill("A-1001", "Rechnungsbetrag 100,10 EUR") + "\n", "b": bill("B-2002", "Rechnungsbetrag 50,20 EUR", goods="Lampe"),
         "c": bill("C-3003", "Grand total 20.00 USD"), "d": bill("D-4004", "siehe Anlage"), "e": bill("E-5005", "Rechnungsbetrag 900,00 EUR", to="Orion GmbH"),
         "f": bill("F-6006", "Rechnungsbetrag 30,00 EUR", head="Gutschrift zur Rechnung"), "g": bill("G-7007", "Rechnungsbetrag 7,00 EUR", day="01.02.2026"),
-        "h": "Angebot\nCan Örnek\nGesamtbetrag 5.000,00 EUR\n",
+        "own": "Can Örnek Beratung\n" + bill("Z-9009", "Rechnungsbetrag 400,00 EUR", to="Orion GmbH"), "h": "Angebot\nCan Örnek\nGesamtbetrag 5.000,00 EUR\n",
     }.items():
         (papers / f"{name}.txt").write_text(text)
     await app.documents.look()
     got = await ask(app, "spending", since="2026-07-01", until="2026-12-31")
     assert got["sums"] == {"EUR": "150.30", "USD": "20.00"} and got["bills_counted"] == 3
-    assert got["left_out"] == {"second_copies": 1, "amount_unknown": 1, "not_addressed_to_the_user": 1, "credit_notes": 1}
+    assert got["left_out"] == {"second_copies": 1, "amount_unknown": 1, "not_addressed_to_the_user": 1, "perhaps_written_by_the_user": 1, "credit_notes": 1}
     assert (await ask(app, "spending", about="lampe"))["sums"] == {"EUR": "50.20"}
     chosen = [b["id"] for b in got["bills"] if b["name"] in ("b.txt", "c.txt")]
     assert (await ask(app, "spending", ids=chosen))["sums"] == {"EUR": "50.20", "USD": "20.00"}
@@ -143,7 +143,9 @@ async def test_a_changed_mind_keeps_what_held_before(app):
     assert then["action"] == "UPDATE" and then["id"] == first["id"]
     assert [(f["text"], f["now"]) for f in (await ask(app, "as_of", until="2026-12-10"))["held_then"]] == [("Mira starts school in June", "Mira starts school in July")]
     assert [f["text"] for f in (await ask(app, "as_of", until="2026-12-20"))["held_then"]] == ["Mira starts school in July"]
-    assert (await said(app, "Mira starts school in May", "2026-12-10"))["history_of"] == first["id"]  # later than the first word, earlier than the last
+    assert (await said(app, "Mira starts school in May", "2026-11-10"))["history_of"] == first["id"]  # older than both
+    for day, month in (("2026-11-20", "May"), ("2026-12-10", "June"), ("2026-12-25", "July")):
+        assert [f["text"] for f in (await ask(app, "as_of", until=day))["held_then"]] == [f"Mira starts school in {month}"], day
 
 
 async def test_memories_of_a_project_kept_back_are_not_told(app):

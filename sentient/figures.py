@@ -91,6 +91,11 @@ class Figures:
                 continue
             amount = _amount(known.get("amount", ""))
             same = ("number", fold(known.get("sender", "")), fold(known["invoice_number"])) if known.get("invoice_number") else ("text", r["read_hash"])
+            top = set(next((ln for ln in text.splitlines() if ln.strip()), "").split())
+            sender = set(fold(known["sender"]).split()) if known.get("sender") else top
+            if not only and any(n <= sender for n in names):  # letterhead of the user's own bill, or the address of one to them
+                left["perhaps_written_by_the_user"] += 1
+                continue
             line = {"id": r["id"], "name": r["name"], "day": day, "from": known.get("sender", ""), "product": known.get("product", ""), "amount": known.get("amount", "")}
             if same in seen:
                 left["second_copies"] += 1
@@ -195,7 +200,8 @@ class Figures:
             if f["scope"] not in (*memory_scopes.BUILT_IN,) and not projects.is_shared(f["scope"]):
                 continue
             began, next_one = valid_from(f), facts.get(f["superseded_by"] or 0)
-            over = valid_from(next_one) if next_one else _local(f["updated_at"]).isoformat() if f["state"] == "superseded" else (f["expires_at"] or "")[:10]
+            first = ((next_one or {}).get("ref") or {}).get("day") or ""  # what replaced it may have been worded anew since
+            over = (first if first > began else valid_from(next_one)) if next_one else _local(f["updated_at"]).isoformat() if f["state"] == "superseded" else (f["expires_at"] or "")[:10]
             content, changed = f["content"], (f.get("ref") or {}).get("changed_on", "")
             if changed > day and f["previous_content"]:  # it was worded anew since: what it said before held on that day
                 content, over, began = f["previous_content"], changed, min(began, (f.get("ref") or {}).get("day") or _local(f["created_at"]).isoformat())

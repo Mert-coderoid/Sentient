@@ -25,6 +25,8 @@ def is_it(case: dict, item: dict) -> bool:
     """Whether a result is the item the question was written for. One without a place of its own is known by its words."""
     if item["source"] != case["source"]:
         return False
+    if "heading" in case:
+        return case["heading"] in item["title"]
     if key := PLACES.get(case["source"]):
         place = item["open"].get(key)
         if key == "commit":

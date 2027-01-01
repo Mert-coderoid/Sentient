@@ -648,6 +648,42 @@ def bench_injection(
     console.print(table)
 
 
+@bench_app.command("assistant")
+def bench_assistant(
+    model: str | None = typer.Option(None, help="Also ask a real chat model every question. A cloud model costs money: about 30 calls per trial."),
+    trials: int = typer.Option(1, min=1, help="How often each question is asked; an answer has to be right every time."),
+    live: bool = typer.Option(False, help="Count what really happened with your own assistant instead. Nothing is asked and no text is shown."),
+    days: int = typer.Option(30, min=1, help="With --live: how far back."),
+    out: Path | None = typer.Option(None, help="Where the result is saved (default: .test-homes/ in the checkout)."),
+):
+    """What the assistant can do for a day's questions: a made-up life, its own tools, graded by code."""
+    try:
+        from bench.assistant import harness
+        from bench.assistant.live import counted
+    except ModuleNotFoundError as exc:
+        console.print("The benchmark is only in a source checkout of Sentient (the bench/ folder).")
+        raise typer.Exit(1) from exc
+    if live:
+        console.print_json(data=counted(paths.home(), days))
+        return
+    out = out or Path(harness.__file__).parents[2] / ".test-homes" / "bench-assistant.json"
+    result = asyncio.run(harness.run(model=model or "", trials=trials, log=console.print))
+    table = Table(title="finding things again, made-up data")
+    for head in ("", "questions", "first", "in 5", "shown", "mrr", "s"):
+        table.add_column(head)
+    for name, n in result["search"].items():
+        table.add_row(name, *(str(n[k]) for k in ("questions", "first", "in_5", "shown", "mrr", "s")))
+    console.print(table)
+    good = sum(r["ok"] for r in result["scenarios"])
+    console.print(f"{good} of {len(result['scenarios'])} scenarios; {result['used']}")
+    if model:
+        console.print(f"answers right every time: {sum(r['right_every_time'] for r in result['scenarios'])}")
+    for name, now in harness.save(result, out).items():
+        console.print(f"{name}: {now}")
+    if good < len(result["scenarios"]):
+        raise typer.Exit(1)
+
+
 @config_app.command("path")
 def config_path():
     console.print(str(paths.config_file()))
