@@ -91,7 +91,7 @@ Yerel modelin günde 60 sorusunun 10'u bildirim denetimine, kalan 50'nin en az y
 
 Bilgisayar 10 dakika kullanılmazsa yerel model bu 60 sorunun dışında günde en çok 120 dakika daha çalışır (`signals/idle.py`). Masaüstü yalnız „boşta“ ve „geri geldi“ der, tuşlar görülmez. Kullanıcı dönünce başlamış soru biter, yenisi başlamaz. Günlük süre yeniden başlatmayla sıfırlanmaz.
 
-Sırada bekleyen mesaj sessizce silinmez: kuyruk dolarsa raporda dolu olduğu yazılır, en eski kayıt da sıra alır.
+Sırada bekleyen mesaj sessizce silinmez; kaynağından silinen mesaj sıradan çıkar. Rapor her iş türünde kaç kaydın beklediğini, en eskisinin tarihini ve kaç günde biteceğini yazar. Mesajlarda sıra dönüşümlüdür: bir en yeni, bir en uzun bekleyen okunur.
 
 ### Bir istekte ne kadar yer var
 
