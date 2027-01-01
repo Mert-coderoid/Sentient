@@ -18,10 +18,12 @@ import time
 import tomllib
 from collections import Counter
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from email.utils import getaddresses, parseaddr, parsedate_to_datetime
+from itertools import chain
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -174,6 +176,7 @@ _HEADERS = ("FROM TO CC SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES LIST-UNSU
 READ_MESSAGES = 6    # newest messages of a conversation that are read
 _IMAP_DAY = "%d-%b-%Y"
 FIND_DAYS = 90
+FIND_BOXES, FIND_PIECE = 4, 100  # connections, and mails one of them looks through at a time; six were no faster
 READ_BYTES = 10_000_000  # the biggest mail opened for the user
 ONE_DAYS = 60         # how far back the conversation behind a notice is looked for
 FRESH_DAYS = 14      # a conversation that was silent for longer is not opened anew
@@ -267,41 +270,61 @@ class Mailbox:
     def find(self, words: list[str], since: str = "", until: str = "", most: int = 20) -> list[dict]:
         """The newest mails that hold every word, as the mail server finds them, each with its text. Dates: YYYY-MM-DD.
         A server reads through every mail for this, which takes seconds: the last months first, older ones only when
-        those don't hold enough."""
+        those don't hold enough, and a few connections read different mails at the same time."""
         plain = [p for w in words if (p := re.sub(r'["\\\r\n]', "", w))]
         asked: list[Any] = [part for w in plain for part in ("TEXT", f'"{w}"'.encode())]
         if not asked:
             return []
         first, end = date.fromisoformat(since) if since else None, (date.fromisoformat(until) if until else datetime.now(UTC).date()) + timedelta(days=1)
-        box, me = self._open()
+        mine, boxes = threading.local(), []
+
+        def box() -> imaplib.IMAP4_SSL:
+            if not hasattr(mine, "box"):
+                mine.box, mine.me = self._open()
+                boxes.append(mine.box)
+            return mine.box
+
+        def look(job: tuple[str, str, list[str]]) -> list[dict]:
+            name, numbers, span = job
+            if box().select(f'"{name}"', readonly=True)[0] != "OK":
+                return []
+            validity, out = int(mine.box.response("UIDVALIDITY")[1][0] or 0), []
+            uids = [int(u) for u in (mine.box.uid("search", "CHARSET", "UTF-8", numbers, *span, *asked)[1][0] or b"").split()][-most:]
+            for pair in mine.box.uid("fetch", ",".join(map(str, uids)), f"(UID BODY.PEEK[HEADER.FIELDS ({_HEADERS})])")[1] if uids else []:
+                if isinstance(pair, tuple) and (uid := re.search(rb"UID (\d+)", pair[0])):
+                    out.append(_headers(pair[1], mine.me) | {"place": (name, validity, int(uid[1]))})
+            return out
+
+        def pieces() -> list[tuple[str, str]]:
+            out = []
+            for name in _folders(box().list()[1]):
+                state, count = box().select(f'"{name}"', readonly=True)
+                last = int(count[0] or 0) if state == "OK" else 0
+                out += [(name, f"{max(1, high - FIND_PIECE + 1)}:{'*' if high == last else high}") for high in range(last, 0, -FIND_PIECE)]
+            return out
+
         found: dict[str, dict] = {}
         try:
-            folders = _folders(box.list()[1])
-            for back in (FIND_DAYS, 4 * FIND_DAYS, None):
-                start = end - timedelta(days=back) if back else first
-                if first and (start is None or start < first):
-                    start = first
-                span = [*(("SINCE", start.strftime(_IMAP_DAY)) if start else ()), "BEFORE", end.strftime(_IMAP_DAY)]
-                for name in folders:
-                    if box.select(f'"{name}"', readonly=True)[0] != "OK":
-                        continue
-                    validity = int(box.response("UIDVALIDITY")[1][0] or 0)
-                    uids = [int(u) for u in (box.uid("search", "CHARSET", "UTF-8", *span, *asked)[1][0] or b"").split()][-most:]
-                    for pair in box.uid("fetch", ",".join(map(str, uids)), f"(UID BODY.PEEK[HEADER.FIELDS ({_HEADERS})])")[1] if uids else []:
-                        if isinstance(pair, tuple) and (uid := re.search(rb"UID (\d+)", pair[0])):
-                            h = _headers(pair[1], me) | {"place": (name, validity, int(uid[1]))}
-                            found.setdefault(h["message_id"], h)
-                if len(found) >= most or start is None or start == first:
-                    break
-                end = start
-            newest = sorted(found.values(), key=lambda m: m["date"], reverse=True)[:most]
-            for m in newest:
-                self._text(box, m)
+            with ThreadPoolExecutor(FIND_BOXES) as pool:
+                parts = pool.submit(pieces).result()
+                for back in (FIND_DAYS, 4 * FIND_DAYS, None):
+                    start = end - timedelta(days=back) if back else first
+                    if first and (start is None or start < first):
+                        start = first
+                    span = [*(("SINCE", start.strftime(_IMAP_DAY)) if start else ()), "BEFORE", end.strftime(_IMAP_DAY)]
+                    for h in chain.from_iterable(pool.map(look, [(*part, span) for part in parts])):
+                        found.setdefault(h["message_id"], h)
+                    if len(found) >= most or start is None or start == first:
+                        break
+                    end = start
+                newest = sorted(found.values(), key=lambda m: m["date"], reverse=True)[:most]
+                list(pool.map(lambda m: self._text(box(), m), newest))
         except (OSError, imaplib.IMAP4.error, IndexError, ValueError) as exc:
             raise Unavailable(f"The mailbox stopped answering ({type(exc).__name__}).") from None
         finally:
-            with suppress(OSError, imaplib.IMAP4.error):
-                box.logout()
+            for b in boxes:
+                with suppress(OSError, imaplib.IMAP4.error):
+                    b.logout()
         return newest
 
     def read(self, place: tuple[str, int, int]) -> tuple[str, str] | None:
@@ -611,6 +634,7 @@ def odoo_tasks(projects: Projects, database: str, allowed: list[str], say: Any, 
         found.signals.append(Signal(kind, key, "odoo", t["project"], text, private, value, mark=f"{t['due']}{'*' * t['starred']}", due_at=t["due"] or None,
                                     fields={"subject": clean(t["task"], 200)}, since=t["created"]))
     here = {s.key for s in found.signals}
+    found.over = {k: v for k, v in found.over.items() if k not in here}  # another task of that name is still open
     found.over |= dict.fromkeys(known - here - set(found.over), ("gone", "Odoo"))
     return found
 

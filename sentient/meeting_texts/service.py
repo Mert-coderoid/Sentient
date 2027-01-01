@@ -257,13 +257,12 @@ class MeetingTextService(FolderService):
         r = await self.app.store.fetchone("SELECT COUNT(*) AS n, COALESCE(SUM(done != ''), 0) AS done FROM meeting_due")
         return r["n"], r["done"]
 
-    async def read_since(self, first: date) -> list[tuple[str, str]]:
-        """``(project, day)`` of the meetings since ``first`` whose notes were all read to the end, newest first."""
+    async def read_since(self, first: date) -> list[tuple[str, str, str]]:
+        """``(file, project, day)`` of the notes of meetings since ``first`` that were read to the end, newest first."""
         if not self._open:
             return []
-        return [(r["project"], r["day"]) for r in await self.app.store.fetchall(
-            "SELECT p.project, p.day FROM meeting_points p JOIN meeting_due d ON d.file = p.file WHERE p.day >= ? GROUP BY p.project, p.day"
-            " HAVING MIN(d.done != '') = 1 ORDER BY p.day DESC", (first.isoformat(),))]
+        return [(r["file"], r["project"], r["day"]) for r in await self.app.store.fetchall(
+            "SELECT DISTINCT p.file, p.project, p.day FROM meeting_points p JOIN meeting_due d ON d.file = p.file WHERE p.day >= ? AND d.done != '' ORDER BY p.day DESC, p.file", (first.isoformat(),))]
 
     async def _note_due(self, today: date) -> dict[str, str]:
         """The notes to read, each with the version that was read to the end. ``points_days`` says which meetings are new
@@ -298,6 +297,20 @@ class MeetingTextService(FolderService):
             if new := next((k for k in here if k not in done), None):
                 return m, new, here[new]
         return None
+
+    async def parts_to_read(self, today: date) -> tuple[int, str]:
+        """How many stretches of meeting notes wait for the local model, and the day of the oldest meeting among them."""
+        if not self._open or not self.cfg.points_days or self._survey is None:
+            return 0, ""
+        due, count, oldest = await self._note_due(today), 0, ""
+        for m in self._notes():
+            if due.get(str(m.path), _version(m)) == _version(m) or (lines := await self._lines(m)) is None:
+                continue
+            done = {r["part"] for r in await self.app.store.fetchall(
+                "SELECT part FROM meeting_read WHERE file = ? AND (tries = 0 OR tries >= ?)", (str(m.path), READ_AGAIN))}
+            if left := len({self._part(p) for p in points.parts(lines)} - done):
+                count, oldest = count + left, min(oldest or m.day, m.day)
+        return count, oldest
 
     async def read_to_end(self, today: date) -> tuple[Meeting, set[str]] | None:
         """Notes of which every stretch is read, with the lines they hold now, until ``settle`` says it was noted."""

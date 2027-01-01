@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
@@ -23,6 +23,10 @@ class FindBody(BaseModel):  # in the body: words in an address would end up in l
     project: str = Field("", max_length=200)
     person: str = Field("", max_length=200)
     sources: list[Source] = []
+
+
+class LookedBody(BaseModel):
+    until: datetime | None = None
 
 
 class OpenBody(BaseModel):
@@ -55,8 +59,9 @@ async def news(request: Request):
 
 
 @router.post("/looked")
-async def looked(request: Request):
-    await get_core(request).find.looked()
+async def looked(request: Request, body: LookedBody | None = None):
+    until, now = body.until if body else None, datetime.now(UTC)
+    await get_core(request).find.looked(min(until.astimezone(UTC), now) if until else now)
     return {"ok": True}
 
 

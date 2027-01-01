@@ -32,6 +32,7 @@ import httpx
 from sentient.llm.limits import CallLimits
 from sentient.services import Service
 from sentient.signals import calendar, ledger, readers, talks, unsaid
+from sentient.signals.idle import Idle, plugged_in
 from sentient.signals.judge import LocalModel, Message, ModelAway, NotJudged, copies, translate
 from sentient.signals.ledger import Ledger, OutOfTurns
 from sentient.signals.prepare import Prepared, prepare, subject
@@ -61,6 +62,8 @@ SETTLED_AT_ONCE = 50        # read notes looked over in one go; no question is a
 MEETING_DAYS = 14           # what an older meeting left open is no news
 SORT_ALONE = 6              # lines that wait: half of what one check-in is shown
 JUDGED_PER_LOOK = 4         # 5 to 90 s each without a graphics card; what was begun is finished
+AWAY_EVERY_S, AWAY_QUESTION_MS = 60, 90_000  # booked before each question, so that a restart in the middle forgets no time
+QUEUE_DAYS = 14             # the pace of so many days says how long the rest will take
 SHARES = {"mail": 2, "phone": 2, "meetings": 1, "claude_code": 1, "links": 1, "memory": 1, "notes": 1, "talks": 1}  # of the day's questions, while all have work
 EVENT_DAYS = 30
 IN_TIME = "due_at >= substr(first_seen, 1, 10)"  # what was learned after its day could not be told in time
@@ -146,6 +149,9 @@ class SignalService(Service):
         self.private = PrivateChat(app)
         self._journals: dict[Path, tuple] = {}
         self._looking = asyncio.Lock()
+        self._idle: Idle | None = None
+        self._watching: asyncio.Task | None = None
+        self._last: Found | None = None  # what the last look found: work while the user is away needs no new one
 
     @property
     def cfg(self) -> Any:
@@ -161,6 +167,7 @@ class SignalService(Service):
         if self.app.enable_background:
             self.run_every(self.cfg.interval_minutes * 60, self._look_if_on, name="look", initial_delay=45)
             self.run_every(SAMPLE_EVERY_S, self.sample, name="resources", initial_delay=20)
+            self.run_every(AWAY_EVERY_S, self.work_while_away, name="away", initial_delay=90)
 
     async def _upgrade(self) -> None:
         """Bring the tables of an earlier version up to date. What was only derived is read again."""
@@ -199,6 +206,43 @@ class SignalService(Service):
         if self.cfg.enabled:
             await self.look()
 
+    # ------------------------------------------------------------------ while nobody is there
+    async def work_while_away(self, now: datetime | None = None) -> int:
+        """A few more questions to the local model on what piled up, while nobody uses the computer: how many were asked.
+        They are the user's minutes, not one of the day's questions, and go to no other model."""
+        cfg = self.cfg
+        if not (cfg.enabled and cfg.judge_model and cfg.away_minutes_per_day):
+            return 0
+        if self._idle is None or self._idle.minutes != cfg.away_after_minutes:
+            self._watch(cfg.away_after_minutes)
+        now = now or datetime.now(UTC)
+        if self._last is None or not await self._away(now):
+            return 0
+        async with self._looking:
+            if (found := self._last) is None:  # a look went first and failed
+                return 0
+            asked = await self._understand(found, set(), now, away=True)
+            if not asked:
+                self._last = None  # nothing left to ask until the next look finds more
+            return asked
+
+    def _watch(self, minutes: int) -> None:
+        if self._watching is not None:
+            self._watching.cancel()
+        self._idle = Idle(minutes)
+        self._watching = asyncio.create_task(self._idle.listen(), name="signals:idle")
+
+    async def _away(self, now: datetime) -> bool:
+        """Whether one more question may be asked: nobody is here, no chat is being answered, there is power and time left."""
+        return bool(self._idle and self._idle.away and not any(self.app.agent._busy.values())
+                    and await self._used("ms:away", now) + AWAY_QUESTION_MS <= 60_000 * self.cfg.away_minutes_per_day
+                    and await asyncio.to_thread(plugged_in))
+
+    async def stop(self) -> None:
+        if self._watching is not None:
+            self._watching.cancel()
+        await super().stop()
+
     def _now_local(self, now: datetime) -> datetime:
         return now.astimezone(resolve_tz(self.app.config.assistant.timezone))
 
@@ -206,7 +250,7 @@ class SignalService(Service):
     async def look(self, now: datetime | None = None) -> dict:
         """Read every source once, understand what is new, and tell the user the most useful thing whose time has come."""
         async with self._looking:
-            now = now or datetime.now(UTC)
+            now, self._last = now or datetime.now(UTC), None
             try:
                 found, failed = await self._read(now)
             except Unavailable as exc:  # without the list of secrets nothing may be shown, so nothing is read
@@ -219,6 +263,7 @@ class SignalService(Service):
             for key, (how, proof) in found.over.items():
                 await ledger.close(self.app, key, how, proof, now, by="source")
             await self._understand(found, set(failed), now)
+            self._last = found
             await self._cover(found, now)
             await self._upkeep(now)
             told = (await self.prepare_next(now) or await self._work_begins(found, now) or await self.tell_next(now)) if self.app.config.proactivity.enabled else None
@@ -403,15 +448,31 @@ class SignalService(Service):
         await self.count("judged", 1, now)
         return True
 
-    async def _understand(self, found: Found, failed: set[str], now: datetime) -> None:
-        """Let the local model work on what waits. What it doesn't get to waits for the next look, whatever its age."""
+    async def _understand(self, found: Found, failed: set[str], now: datetime, away: bool = False) -> int:
+        """Let the local model work on what waits: how many questions it was asked. What it doesn't get to waits for the
+        next look, whatever its age. ``away``: on the user's extra minutes, with what an earlier look found."""
         if not self.cfg.judge_model:
-            return
+            return 0
         left, start, lane = JUDGED_PER_LOOK, time.monotonic(), ""
+        began: float | None = None
+
+        async def book_time() -> None:
+            """Put the time the last question really took in place of what was booked for it."""
+            nonlocal began
+            if began is not None:
+                took, began = round(1000 * (time.monotonic() - began)), None
+                await self.count("ms:away", took - AWAY_QUESTION_MS, now)
 
         async def allow() -> bool:
-            nonlocal left
-            if not await self._allowed(now, reading=True):
+            nonlocal left, began
+            if away:
+                await book_time()
+                if not await self._away(now):
+                    return False
+                await self.count("ms:away", AWAY_QUESTION_MS, now)
+                await self.count("judged_away", 1, now)
+                began = time.monotonic()
+            elif not await self._allowed(now, reading=True):
                 return False
             left -= 1
             used[lane] += 1
@@ -423,15 +484,9 @@ class SignalService(Service):
                 book = Ledger(self.app, LocalModel(client, self._ollama(), self.cfg.judge_model), allow, now, self._failures)
             except Unavailable as exc:
                 log.warning("nothing was read by the local model: %s", exc)
-                return
-            await book.settle_conflicts()
-            await book.queue(found.conversations, found.notes, failed)
-            for talk in found.talks:
-                await book.take(talk)
-            await book.remember(found.events + [
-                Event(f"line:{line.key(n.project)}", n.source, n.project, n.private, _iso(min(now, book.end_of(line.said))), line.text)
-                for n in found.notes for line in n.lines if (book.today - line.said).days <= n.days])
-            await book.link(asking=False)
+                return 0
+            if not away:
+                await self._take_in(book, found, failed, now)
             await book.weigh_projects()
             here = {c.key: c for c in found.conversations}
             lanes: dict[str, Callable] = {
@@ -451,7 +506,7 @@ class SignalService(Service):
                     del lanes[lane]
                 except ModelAway as exc:
                     log.warning("the local model can't be reached: %s", exc)
-                    await self.count("judged", -1, now)
+                    await self.count("judged_away" if away else "judged", -1, now)
                     await self.count(f"asked:{lane}", -1, now)
                     await self.count("model_away", 1, now)
                     break
@@ -459,8 +514,21 @@ class SignalService(Service):
                     log.warning("the local model gave no usable answer: %s", exc)
                     await self.count("not_judged", 1, now)
                     del lanes[lane]  # the same question at once gets the same answer
-        if left < JUDGED_PER_LOOK:
+        await book_time()
+        if left < JUDGED_PER_LOOK and not away:
             await self.count("ms:local_model", round(1000 * (time.monotonic() - start)), now)
+        return JUDGED_PER_LOOK - left
+
+    async def _take_in(self, book: Ledger, found: Found, failed: set[str], now: datetime) -> None:
+        """Write down what a look found, before anything is asked about it."""
+        await book.settle_conflicts()
+        await book.queue(found.conversations, found.notes, failed)
+        for talk in found.talks:
+            await book.take(talk)
+        await book.remember(found.events + [
+            Event(f"line:{line.key(n.project)}", n.source, n.project, n.private, _iso(min(now, book.end_of(line.said))), line.text)
+            for n in found.notes for line in n.lines if (book.today - line.said).days <= n.days])
+        await book.link(asking=False)
 
     async def _agreed(self, book: Ledger, now: datetime) -> bool:
         """Read one stretch of meeting notes. Tasks of a recent meeting that name somebody become private duties; the rest
@@ -469,7 +537,7 @@ class SignalService(Service):
         for _ in range(SETTLED_AT_ONCE):
             if (over := await texts.read_to_end(today)) is None:
                 break
-            await book.no_longer_in_notes(over[0].project, date.fromisoformat(over[0].day), over[1])
+            await book.no_longer_in_notes(*over)
             if not await texts.settle(over[0]):
                 break
         in_turn = await self._used_ever("read:meetings") % OLDEST_EVERY == OLDEST_EVERY - 1
@@ -491,7 +559,7 @@ class SignalService(Service):
             here = await texts.lines_of(meeting)
             for n, p in enumerate(found):
                 if p.owner in ("me", "them"):
-                    await book.from_meeting(f"meeting:{part}:{n}", p, meeting.project, day, here)
+                    await book.from_meeting(f"meeting:{part}:{n}", p, meeting, here)
         return True
 
     async def _used_ever(self, name: str) -> int:
@@ -1072,7 +1140,7 @@ class SignalService(Service):
             "judged_locally": {k: counts.get(k, 0) for k in (
                 "judged", "needs_user", "waits_for_others", "needs_nobody", "notes_read", "note_lines_kept", "note_lines_dropped", "note_lines_not_sorted", "not_judged", "model_away", "not_worded")},
             "asked_for": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("asked:")},
-            "waiting": await self._waiting(now), "delays": await self._delays(since),
+            "waiting": await self._waiting(now), "queues": await self.queues(now), "delays": await self._delays(since),
             "withdrawn": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("withdrawn:")},
             "quality": await unsaid.quality(self, since), "coverage": await self.coverage(), "names_to_check": await self._names_to_check(),
             "typed_to_assistants": await self._talk_numbers(since), "decisions": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("decision:")},
@@ -1086,8 +1154,10 @@ class SignalService(Service):
             "learned": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("learned:")},
             "relations": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("relation:")},
             "ms_per_look": {k[3:]: round(n / max(1, counts.get(f"runs:{k[3:]}", 0))) for k, n in counts.items()
-                            if k.startswith("ms:") and k != "ms:local_model"},
+                            if k.startswith("ms:") and k not in ("ms:local_model", "ms:away")},
             "local_model_seconds": round(counts.get("ms:local_model", 0) / 1000),
+            "while_away": {"minutes": round(counts.get("ms:away", 0) / 60_000, 1), "questions": counts.get("judged_away", 0), "minutes_today": round(await self._used("ms:away", now) / 60_000, 1),
+                           "minutes_per_day": self.cfg.away_minutes_per_day, "desktop_answers": bool(self._idle and self._idle.known), "away_now": bool(self._idle and self._idle.away)},
             "check_ins": {k.split(":", 1)[1]: n for k, n in counts.items() if k.startswith("check:")},
             "open_signals": (await store.fetchone("SELECT COUNT(*) AS n FROM signals WHERE closed_at IS NULL"))["n"],
             # only an answer says whether one was any good
@@ -1152,6 +1222,31 @@ class SignalService(Service):
                 if r["n"]:
                     out[name + r["source"]] = {"count": r["n"], "oldest_hours": _hours(now - datetime.fromisoformat(r["oldest"])), "failing": r["stuck"]}
         return out
+
+    async def queues(self, now: datetime) -> dict[str, dict]:
+        """What waits for the local model, by kind of work: how much, the oldest, how long one takes, and in how many days it is
+        done at the pace of the last days, with and without the extra minutes. What comes in meanwhile isn't in it."""
+        store, first = self.app.store, self._now_local(now).date() - timedelta(days=QUEUE_DAYS - 1)
+        since = _iso(now - timedelta(days=QUEUE_DAYS))
+        counts = {r["name"]: r["n"] for r in await store.fetchall("SELECT name, SUM(n) AS n FROM signal_counts WHERE day >= ? GROUP BY name", (first.isoformat(),))}
+        waits = {r["lane"]: (r["n"], r["oldest"]) for r in await store.fetchall(
+            f"SELECT CASE WHEN item IS NULL THEN source WHEN {ledger.FROM_TALKS} THEN 'talks' ELSE 'notes' END AS lane, COUNT(*) AS n, MIN(written) AS oldest"
+            " FROM signal_waiting GROUP BY 1 UNION ALL SELECT 'links', COUNT(*), MIN(first_seen) FROM signal_events WHERE checked_at IS NULL"
+            f" UNION ALL SELECT 'memory', COUNT(*), MIN(at) FROM signal_verdicts WHERE {ledger.WAITS_TO_COMPARE}") if r["n"]}
+        if (notes := await self.app.meeting_texts.parts_to_read(self._now_local(now).date()))[0]:
+            waits["meetings"] = notes
+        done = {name[5:]: n for name, n in counts.items() if name.startswith("read:")} | {r["lane"]: r["n"] for r in await store.fetchall(
+            "SELECT 'notes' AS lane, COUNT(*) AS n FROM signal_verdicts WHERE key LIKE 'line:%' AND waited_s IS NOT NULL AND at >= ?"
+            " UNION ALL SELECT 'talks', COUNT(*) FROM talk_messages WHERE judged_at >= ?"
+            " UNION ALL SELECT 'links', COUNT(*) FROM signal_events WHERE checked_at >= ?"
+            " UNION ALL SELECT 'memory', COUNT(*) FROM signal_verdicts WHERE key LIKE 'compare:%' AND said != 'null' AND at >= ?", (since,) * 4)}
+        asked = {lane: counts.get(f"asked:{lane}", 0) for lane in SHARES}
+        each = (counts.get("ms:local_model", 0) + counts.get("ms:away", 0)) / 1000 / sum(asked.values()) if sum(asked.values()) else None
+        need = {lane: n * (asked[lane] / done[lane] if asked.get(lane) and done.get(lane) else 1) for lane, (n, _) in waits.items() if lane in SHARES}
+        daily = self.cfg.judgements_per_day - self.cfg.judgements_per_day // KEPT_FREE
+        slow, fast = _days_left(need, daily), _days_left(need, daily + (60 * self.cfg.away_minutes_per_day / each if each else 0))
+        return {lane: {"waiting": n, "oldest": oldest[:10], "questions": round(need.get(lane, n)), "seconds_each": round(each) if each else None,
+                       "days_left": fast.get(lane), "days_left_without_extra": slow.get(lane)} for lane, (n, oldest) in sorted(waits.items())}
 
     async def _delays(self, since: str) -> dict[str, dict]:
         """How long things waited until they were done, by kind of work."""
@@ -1242,6 +1337,20 @@ def _processes() -> tuple[tuple[float, float], tuple[float | None, float | None]
         except OSError:  # it ended while we looked
             continue
     return one(Path("/proc/self")), (cpu, memory) if seen else (None, None)
+
+
+def _days_left(need: dict[str, float], daily: float) -> dict[str, float]:
+    """When each kind of work is done, while those with work left share the day's questions as ``SHARES`` says."""
+    left, day, out = {k: n for k, n in need.items() if n > 0}, 0.0, {}
+    while left and daily > 0:
+        pace = {k: daily * SHARES[k] / sum(SHARES[o] for o in left) for k in left}
+        step = min(left[k] / pace[k] for k in left)
+        day += step
+        left = {k: n - step * pace[k] for k, n in left.items()}
+        for k in [k for k, n in left.items() if n < 1e-6]:
+            out[k] = round(day, 1)
+            del left[k]
+    return out
 
 
 def _use(samples: list[Any]) -> dict:

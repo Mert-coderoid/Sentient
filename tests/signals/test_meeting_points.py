@@ -308,3 +308,79 @@ async def test_changed_notes_are_read_again_and_a_used_up_day_waits(app, local, 
     await app.meeting_texts.look()
     await look(app)
     assert [p["text"] for p in await app.meeting_texts.agreed(file=str(file))] == ["We keep the green label for all boxes"]
+
+
+OFFER, FENCE = "# A\n## Next steps\n- [ ] Mia sends the offer to Ann\n- [ ] Mia counts the boxes\n", "# B\n## Next steps\n- [ ] Mia paints the whole fence green\n"
+
+
+async def state(app) -> dict[str, str | None]:
+    return {r["text"]: r["closed_as"] for r in await rows(app)}
+
+
+async def again(app) -> None:
+    await app.meeting_texts.look()
+    await read_all(app)
+
+
+@pytest.fixture
+async def two(app, local, notes):
+    """Two meetings with one client on one day, both read to the end."""
+    files = notes(2, OFFER, "offer.md"), notes(2, FENCE, "fence.md")
+    await ready(app)
+    local.kinds = [said(1, "task", "Mia"), said(2, "task", "Mia")]
+    await read_all(app)
+    return files
+
+
+async def test_two_meetings_of_one_day_dont_end_each_others_duties(app, local, two):
+    offer, fence = two
+    assert await state(app) == {"Mia sends the offer to Ann": None, "Mia counts the boxes": None, "Mia paints the whole fence green": None}
+    fence.write_text("# B\n## Next steps\n- [x] Mia paints the whole fence green\n")
+    await again(app)
+    assert await state(app) == {"Mia sends the offer to Ann": None, "Mia counts the boxes": None, "Mia paints the whole fence green": "gone"}
+    fence.write_text(FENCE)  # ticked by mistake
+    await again(app)
+    offer.write_text(OFFER.replace("- [ ] Mia counts", "- [x] Mia counts"))
+    await again(app)
+    assert await state(app) == {"Mia sends the offer to Ann": None, "Mia counts the boxes": "gone", "Mia paints the whole fence green": None}
+
+
+async def test_a_copy_is_no_second_duty_and_it_ends_with_the_last_file_that_says_it(app, local, two):
+    offer, _ = two
+    copy = offer.with_name(offer.name.replace("offer", "copy"))
+    copy.write_text(OFFER)
+    await again(app)
+    assert len(await rows(app)) == 3
+    done = OFFER.replace("- [ ] Mia sends", "- [x] Mia sends")
+    offer.write_text(done)
+    await again(app)
+    assert (await state(app))["Mia sends the offer to Ann"] is None  # the copy still says it
+    copy.write_text(done)
+    await again(app)
+    assert (await state(app))["Mia sends the offer to Ann"] == "gone" and len(await rows(app)) == 3
+
+
+@pytest.mark.parametrize("folder", ["garden-shop", "tool-shop"])
+async def test_moved_notes_keep_their_duties_and_lose_what_was_taken_out_on_the_way(app, local, two, tmp_path, folder):
+    offer, _ = two
+    new = tmp_path / f"work/{folder}/meetings" / offer.name.replace("offer", "moved")
+    new.parent.mkdir(parents=True, exist_ok=True)
+    offer.rename(new)
+    new.write_text(OFFER.replace("- [ ] Mia counts the boxes\n", ""))
+    await again(app)
+    assert await state(app) == {"Mia sends the offer to Ann": None, "Mia counts the boxes": "gone", "Mia paints the whole fence green": None}
+    assert {r["text"]: r["project"] for r in await rows(app)}["Mia sends the offer to Ann"] == folder and len(await rows(app)) == 3
+
+
+async def test_a_duty_from_before_files_were_kept_finds_its_notes(app, local, two):
+    await app.store.execute("UPDATE signals SET fields = '{}'")
+    offer, fence = two
+    fence.write_text(FENCE + "\n- and a word more about the weather\n")
+    await again(app)
+    assert set((await state(app)).values()) == {None}
+    offer.write_text(OFFER + "\n- and a word more about the weather\n")
+    await again(app)
+    assert set((await state(app)).values()) == {None} and len(await rows(app)) == 3
+    offer.write_text(OFFER.replace("- [ ] Mia counts", "- [x] Mia counts"))
+    await again(app)
+    assert (await state(app))["Mia counts the boxes"] == "gone"

@@ -43,22 +43,32 @@ async def meeting(app, local):
     await app.meeting_texts.start()
     private = app.meeting_texts.app.store
 
-    async def held(day, done="v1", mine=2, theirs=1, project="garden"):
-        name = f"{project}-{day.date()}.md"
+    async def held(day, done="v1", mine=2, theirs=1, project="garden", name=""):
+        name = name or f"{project}-{day.date()}.md"
         await private.execute("INSERT INTO meeting_due(file, done) VALUES(?,?)", (name, done))
         await private.execute("INSERT INTO meeting_points VALUES(?,'p',0,'task','t','h','','me',?,?)", (name, project, day.date().isoformat()))
         for n in range(mine + theirs):
             await untold(app, f"meeting:{name}:{n}", source="meeting", value=0.9, project=project, owner="me" if n < mine else "them", since=day, next_check=OLD.isoformat())
+            await app.store.execute("UPDATE signals SET fields = json_object('notes', json_array(?)) WHERE key = ?", (name, f"meeting:{name}:{n}"))
     return held
 
 
 async def test_a_meeting_leaves_one_notice_when_its_notes_are_read(app, meeting):
     await meeting(OLD)
-    assert await look(app) == f"after:garden:{OLD.date()}"
+    assert (await look(app)).startswith("after:")
     assert "sana 2, başkalarına 1" in (await told(app))[0]
     assert all(r["next_check"] > NOW.isoformat() for r in await rows(app))
     assert not (await look(app, NOW + timedelta(hours=3)) or "").startswith("after:")
     assert (await app.signals.sight(NOW))["in_part"] == {}
+
+
+async def test_two_meetings_of_one_day_are_told_apart(app, meeting):
+    await meeting(OLD)
+    await meeting(OLD, mine=3, theirs=0, project="garden", name="later.md")
+    app.signals.cfg.gap_minutes = 0
+    await look(app)
+    await look(app, NOW + timedelta(hours=1))
+    assert sorted(t.split("okundu: ")[1].split(" iş")[0] for t in await told(app)) == ["sana 2, başkalarına 1", "sana 3, başkalarına 0"]
 
 
 async def test_the_assistant_knows_how_many_notes_wait(app, meeting):

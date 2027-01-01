@@ -229,7 +229,7 @@ function News() {
   const [all, setAll] = useState(false)
   const news = useQuery({ queryKey: ['find', 'news'], queryFn: () => api.find.news(), staleTime: 30_000 })
   const looked = useMutation({
-    mutationFn: () => api.find.looked(),
+    mutationFn: () => api.find.looked(news.data!.until),
     onSuccess: () => queries.invalidateQueries({ queryKey: ['find', 'news'] }),
     onError: (e) => toast.error("Couldn't save that", { description: errorMessage(e) })
   })
@@ -258,6 +258,11 @@ function News() {
           {(all ? items : items.slice(0, NEWS)).map((i, n) => (
             <Found key={`${i.source} ${i.at} ${n}`} item={i} />
           ))}
+          {news.data!.more.length > 0 && (all || items.length <= NEWS) && (
+            <p className="text-xs text-fg-subtle">
+              <span>There is more than this list shows in:</span> <Names sources={news.data!.more} />
+            </p>
+          )}
           {!all && items.length > NEWS && (
             <Button variant="ghost" size="md" onClick={() => setAll(true)}>
               Show all {items.length}

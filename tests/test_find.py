@@ -103,6 +103,18 @@ async def test_news_start_where_the_user_last_looked(app):
     assert (await app.find.news(NOW))["items"] == []
 
 
+async def test_what_came_late_or_while_reading_the_list_stays_new(app, monkeypatch):
+    event = "INSERT INTO signal_events(ref, source, project, private, at, text, first_seen, mine, stage, address) VALUES(?, 'mail', 'garden', 0, ?, ?, ?, 0, '', '')"
+    listed = await app.find.news(NOW)
+    await app.store.execute(event, ("late", (NOW - timedelta(hours=3)).isoformat(), "written before the list, read after it", (NOW + timedelta(seconds=5)).isoformat()))
+    await app.find.looked(datetime.fromisoformat(listed["until"]))
+    later = await app.find.news(NOW + timedelta(minutes=1))
+    assert [i["text"] for i in later["items"] if i["source"] not in ("file", "duty", "phone", "calendar")] == ["written before the list, read after it"] and later["more"] == []
+    monkeypatch.setattr("sentient.find.NEWS_EACH", 1)
+    await app.store.execute(event, ("two", NOW.isoformat(), "another", (NOW + timedelta(seconds=6)).isoformat()))
+    assert (await app.find.news(NOW + timedelta(minutes=1)))["more"] == ["event"]
+
+
 async def test_each_project_says_where_it_was_left(app):
     [one] = await app.find.left_off(NOW)
     assert (one["project"], one["session"]["text"], one["duties"]) == ("garden", f"make the {WORD} page", [f"Send Tom the {WORD} list"])
@@ -133,7 +145,7 @@ class Server:
 
     def select(self, name, readonly):
         assert readonly
-        return "OK", []
+        return "OK", [str(len(self.mails)).encode()]
 
     def response(self, name):
         return name, [b"7"]
@@ -174,3 +186,33 @@ def test_mail_is_looked_for_in_the_last_months_first(monkeypatch):
         assert [m["subject"] for m in box.find([WORD], since=last_week)] == ["No 4", "No 3"]
         assert [m["subject"] for m in box.find([WORD], until=last_week)] == ["No 2", "No 1"]
         assert box.find(['"'], most=2) == []
+
+
+def test_a_big_mailbox_is_read_in_pieces_and_every_connection_is_closed(monkeypatch):
+    monkeypatch.setattr(readers, "FIND_PIECE", 2)
+    today, opened = datetime.now(UTC).date().isoformat(), []
+
+    class Part(Server):
+        out = 0
+
+        def uid(self, what, *args):
+            if what == "search":  # only the mails whose place was asked for
+                low, high = args[2].split(":")
+                places = range(int(low), len(self.mails) + 1 if high == "*" else int(high) + 1)
+                whole, self.mails = self.mails, {n: m for i, (n, m) in enumerate(self.mails.items(), 1) if i in places}
+                try:
+                    return super().uid(what, *args)
+                finally:
+                    self.mails = whole
+            return super().uid(what, *args)
+
+        def logout(self):
+            self.out += 1
+
+    def one(self):
+        opened.append(Part({n: (today, WORD) for n in range(1, 8)}))
+        return opened[-1], "me@x.example"
+
+    monkeypatch.setattr(readers.Mailbox, "_open", one)
+    assert sorted(m["subject"] for m in readers.Mailbox("", "me").find([WORD])) == [f"No {n}" for n in range(1, 8)]
+    assert 1 <= len(opened) <= readers.FIND_BOXES and [s.out for s in opened] == [1] * len(opened)

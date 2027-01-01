@@ -805,8 +805,8 @@ export const api = {
   find: {
     search: (ask: FindAsk & { sources: FoundSource[] }) => http.post<FindAnswer>('/api/find', ask),
     open: (open: FoundItem['open']) => http.post<{ title: string; text: string }>('/api/find/open', { open }),
-    news: () => http.get<{ since: string; first: boolean; items: FoundItem[] }>('/api/find/news'),
-    looked: () => http.post<OkResponse>('/api/find/looked'),
+    news: () => http.get<{ since: string; until: string; first: boolean; more: FoundSource[]; items: FoundItem[] }>('/api/find/news'),
+    looked: (until: string) => http.post<OkResponse>('/api/find/looked', { until }),
     leftOff: () => http.get<LeftOff[]>('/api/find/left-off')
   },
 

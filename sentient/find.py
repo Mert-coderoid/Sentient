@@ -241,7 +241,7 @@ class Find:
             return None if text is None else {"title": Path(file).name, "text": text}
         if session := where.get("session"):
             cfg = self.app.config.worklog
-            folder = {"claude_code": cfg.claude_code_dir, "codex": cfg.codex_dir}.get(str(where.get("place")))
+            folder = {"claude_code": cfg.claude_code_dir, "codex": cfg.codex_dir, **self.app.worklog.exported()}.get(str(where.get("place")))
             text = await asyncio.to_thread(talks.whole, str(where["place"]), folder, str(session), OPENED_CHARS) if folder else None
             return None if text is None else {"title": str(session), "text": text}
         if (mail := where.get("mail")) and len(mail) == 4:
@@ -252,32 +252,41 @@ class Find:
 
     # ------------------------------------------------------------------ since the last look, and where things were left
     async def news(self, now: datetime | None = None) -> dict:
-        """What came in since the user last said they have seen everything; at most two weeks of it."""
+        """What came in since the user last said they have seen everything; at most two weeks of it. ``until`` is what this
+        answer covers; ``more`` names the sources that hold more than is listed."""
         now = now or datetime.now(UTC)
         oldest = (now - timedelta(days=NEWS_DAYS)).isoformat(timespec="seconds")
         since = max(await self.app.store.get_meta(LOOKED) or oldest, oldest)
-        store, projects, items = self.app.store, self.app.worklog.projects(), []
-        for r in await store.fetchall("SELECT text, project, person, private, since, first_seen, closed_at FROM signals WHERE first_seen > ? OR closed_at > ? ORDER BY first_seen DESC LIMIT ?",
-                                      (since, since, NEWS_EACH)):
+        store, projects, items, more = self.app.store, self.app.worklog.projects(), [], []
+
+        def listed(source: str, rows: list) -> list:
+            if len(rows) > NEWS_EACH:
+                more.append(source)
+            return rows[:NEWS_EACH]
+
+        for r in listed("duty", await store.fetchall("SELECT text, project, person, private, since, first_seen, closed_at FROM signals WHERE first_seen > ? OR closed_at > ? ORDER BY first_seen DESC LIMIT ?",
+                                      (since, since, NEWS_EACH + 1))):
             duty = self._duty(r)
             items.append(replace(duty, at=r["closed_at"] or duty.at))
-        for r in await store.fetchall("SELECT source, project, private, at, text FROM signal_events WHERE at > ? AND mine = 0 ORDER BY at DESC LIMIT ?", (since, NEWS_EACH)):
+        for r in listed("event", await store.fetchall(  # by when it was read: a mail may have been written before the last look
+                "SELECT source, project, private, at, text FROM signal_events WHERE first_seen > ? AND at > ? AND mine = 0 ORDER BY at DESC LIMIT ?", (since, oldest, NEWS_EACH + 1))):
             items.append(self._event(r))
-        for r in await store.fetchall("SELECT start, title, private FROM signal_meetings WHERE first_seen > ? ORDER BY start LIMIT ?", (since, NEWS_EACH)):
+        for r in listed("calendar", await store.fetchall("SELECT start, title, private FROM signal_meetings WHERE first_seen > ? ORDER BY start LIMIT ?", (since, NEWS_EACH + 1))):
             items.append(Item("calendar", "", r["title"], "", r["start"], private=bool(r["private"])))
         changed = int(datetime.fromisoformat(since).timestamp() * 1e9)
-        for r in await store.fetchall("SELECT f.rel, f.title, f.mtime_ns, d.path FROM folder_files f JOIN folders d ON d.id = f.folder_id WHERE f.mtime_ns > ? ORDER BY f.mtime_ns DESC LIMIT ?",
-                                      (changed, NEWS_EACH)):
+        for r in listed("file", await store.fetchall("SELECT f.rel, f.title, f.mtime_ns, d.path FROM folder_files f JOIN folders d ON d.id = f.folder_id WHERE f.mtime_ns > ? ORDER BY f.mtime_ns DESC LIMIT ?",
+                                      (changed, NEWS_EACH + 1))):
             path = Path(r["path"]) / r["rel"]
             project = projects.of(path)
             items.append(Item("file", "", r["title"] or path.stem, "", self._changed(r["mtime_ns"]), project, private=bool(project) and not projects.is_shared(project), open={"file": str(path)}))
         if self._on("phone") and self.app.handset.store is not None:
-            for r in await self.app.handset.store.fetchall(
-                    "SELECT c.name, c.app, COUNT(*) AS n, MAX(m.at) AS at FROM phone_messages m JOIN phone_chats c ON c.id = m.chat WHERE m.at > ? GROUP BY c.id ORDER BY at DESC LIMIT ?", (since, NEWS_EACH)):
+            for r in listed("phone", await self.app.handset.store.fetchall(
+                    "SELECT c.name, c.app, COUNT(*) AS n, MAX(m.at) AS at FROM phone_messages m JOIN phone_chats c ON c.id = m.chat WHERE m.at > ? GROUP BY c.id ORDER BY at DESC LIMIT ?", (since, NEWS_EACH + 1))):
                 items.append(Item("phone", r["app"], "", str(r["n"]), r["at"], person=r["name"], private=True, open={"path": "/handset"}))
-        return {"since": since, "first": not await store.get_meta(LOOKED), "items": [asdict(i) for i in sorted(items, key=lambda i: i.at, reverse=True)]}
+        return {"since": since, "until": now.isoformat(timespec="seconds"), "more": more, "first": not await store.get_meta(LOOKED), "items": [asdict(i) for i in sorted(items, key=lambda i: i.at, reverse=True)]}
 
     async def looked(self, now: datetime | None = None) -> None:
+        """Everything up to then was seen: what came in after the list was made is still new."""
         await self.app.store.set_meta(LOOKED, (now or datetime.now(UTC)).isoformat(timespec="seconds"))
 
     async def left_off(self, now: datetime | None = None) -> list[dict]:

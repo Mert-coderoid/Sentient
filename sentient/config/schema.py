@@ -1556,6 +1556,11 @@ class WorkLogConfig(BaseModel):
         False, description="Let a chat find passages of the ChatGPT export too, with the same filters as your sessions. Off, only "
         "`sentient sessions --private` shows them, and a chat learns no more than how many there are.",
     )
+    claude_export: str = Field(
+        "", description="The zip Claude made of your chats on claude.ai (Settings, Privacy, Export data), or its folder. Searched like "
+        "the ChatGPT export. Empty: don't look at it.",
+    )
+    claude_shared: bool = Field(False, description="Let a chat find passages of the Claude export too, as `chatgpt_shared` does for the other one.")
     herdr: bool = Field(True, description="Ask Herdr which coding agents are open and whether one waits for you.")
     joplin_db: str = Field(
         "", description="Joplin's database file, usually ~/.config/joplin-desktop/database.sqlite. Empty: don't look at it.",
@@ -1670,6 +1675,11 @@ class SignalsConfig(BaseModel):
         "still open, for whom, and what is worth remembering, for example qwen3:4b-instruct. Empty: they are not read.",
     )
     judgements_per_day: int = Field(60, ge=0, le=500, description="At most this many questions to it per day, checks of its own wording included.")
+    away_minutes_per_day: int = Field(
+        0, ge=0, le=720, description="On top of those questions, let it work so many minutes a day on what piled up while nobody uses this "
+        "computer. Only when the desktop says so (Wayland) and never on battery. 0: never.",
+    )
+    away_after_minutes: int = Field(10, ge=1, le=240, description="Nobody uses the computer when there was no input for so long.")
     translator_url: str = Field(
         "", description="A translation model on this computer behind an OpenAI-style address, for example "
         "http://127.0.0.1:8791. Small models judge well but write many languages badly. Empty: only what already is in "

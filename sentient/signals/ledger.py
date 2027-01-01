@@ -16,6 +16,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
 from typing import Any
 
 from sentient.llm.locality import runs_here
@@ -377,36 +378,66 @@ class Ledger:
     def urgency(self, project: str) -> int:
         return self._urgency.get(project, LATER)
 
-    async def no_longer_in_notes(self, project: str, day: date, lines: set[str]) -> None:
-        """Duties out of a meeting whose line was taken out or ticked. What the user closed stays as it is."""
-        said = {clean(line, 300) for line in lines}
-        for r in await self._of_meeting(project, day):
-            if not r["closed_at"] and r["text"] not in said:
-                await close(self.app, r["key"], "gone", "no longer in the meeting notes", self.now, by="source")
+    async def no_longer_in_notes(self, meeting: Any, lines: set[str]) -> None:
+        """Bring the duties out of one file of notes in line with what it says now, once it is read to the end. A duty
+        belongs to the files that say it, and is over when none of them does any more: two meetings of one day don't
+        speak for each other. What the user closed stays as it is."""
+        file, said = str(meeting.path), {clean(line, 300) for line in lines}
+        rows = [(r, self._files_of(r)) for r in await self._of_day(date.fromisoformat(meeting.day))]
+        moved_from = {f for r, files in rows if r["text"] in said for f in files if f != file and not Path(f).exists()}
+        for r, files in rows:
+            if r["text"] in said and (r["project"] == meeting.project or files & moved_from):  # also a copy, and notes that were moved
+                await self._say_files(r["key"], (files - moved_from) | {file}, meeting.project if files & moved_from else r["project"])
+                if r["closed_as"] == "gone":
+                    await self._reopen(r["key"])
+            elif file in files or files & moved_from:
+                left = files - moved_from - {file}
+                await self._say_files(r["key"], left, r["project"])
+                if not left and not r["closed_at"]:
+                    await close(self.app, r["key"], "gone", "no longer in the meeting notes", self.now, by="source")
 
-    async def _of_meeting(self, project: str, day: date) -> list[Any]:
-        return await self.store.fetchall("SELECT key, text, owner, vector, closed_at FROM signals WHERE source = 'meeting' AND project = ? AND since = ?",
-                                         (project, self._at(day)))
+    async def _of_day(self, day: date) -> list[Any]:
+        return await self.store.fetchall("SELECT key, text, project, owner, vector, closed_at, closed_as, fields FROM signals WHERE source = 'meeting' AND since = ?",
+                                         (self._at(day),))
 
-    async def _known_duty(self, p: points.Point, project: str, day: date, lines: set[str]) -> str:
-        """The duty this line already is: the same words in a stretch that was cut anew, or an earlier wording of them."""
-        rows, text = await self._of_meeting(project, day), clean(p.text, 300)
-        if same := next((r["key"] for r in rows if r["text"] == text), ""):
+    @staticmethod
+    def _files_of(row: Any) -> set[str]:
+        return set(json.loads(row["fields"] or "{}").get("notes") or [])
+
+    async def _say_files(self, key: str, files: set[str], project: str) -> None:
+        await self.store.execute("UPDATE signals SET fields = json_set(COALESCE(NULLIF(fields, ''), '{}'), '$.notes', json(?)), project = ? WHERE key = ?",
+                                 (json.dumps(sorted(files)), project, key))
+
+    async def _reopen(self, key: str) -> None:
+        """The line is back: that it was missing closed the duty, not the user."""
+        await self.store.execute("UPDATE signals SET closed_at = NULL, closed_as = NULL, proof = NULL, mark = '' WHERE key = ? AND closed_as = 'gone'", (key,))
+
+    async def _known_duty(self, p: points.Point, meeting: Any, lines: set[str]) -> Any:
+        """The duty this line already is: the same words in another stretch or file of that day, or an earlier wording of
+        them in these notes, also before they were moved."""
+        file, text = str(meeting.path), clean(p.text, 300)
+        rows = [(r, self._files_of(r)) for r in await self._of_day(date.fromisoformat(meeting.day))]
+        own = [(r, files) for r, files in rows if r["project"] == meeting.project or file in files or (files and not any(Path(f).exists() for f in files))]
+        if same := next((r for r, _ in own if r["text"] == text), None):
             return same
         said = {clean(line, 300) for line in lines}
-        reworded = [r for r in rows if r["text"] not in said and r["vector"] and (r["owner"] == "me") is (p.owner == "me")]
+        reworded = [r for r, files in own if r["text"] not in said and r["vector"] and (r["owner"] == "me") is (p.owner == "me")
+                    and (file in files or not any(Path(f).exists() for f in files))]
         vector = await self._vector(text) if reworded else None
-        score, key = max(((cosine(vector, unpack(r["vector"])), r["key"]) for r in reworded), default=(0.0, "")) if vector else (0.0, "")
-        return key if score >= SAME_DUTY else ""
+        score, i = max(((cosine(vector, unpack(r["vector"])), i) for i, r in enumerate(reworded)), default=(0.0, 0)) if vector else (0.0, 0)
+        return reworded[i] if score >= SAME_DUTY else None
 
-    async def from_meeting(self, key: str, p: points.Point, project: str, day: date, lines: set[str] = frozenset()) -> None:
-        mine = p.owner == "me"
-        key = await self._known_duty(p, project, day, lines) or key
-        await self.store.execute(  # the line is back: that it was missing closed the duty, not the user
-            "UPDATE signals SET closed_at = NULL, closed_as = NULL, proof = NULL, mark = '' WHERE key = ? AND closed_as = 'gone'", (key,))
-        await self.open(key=key, kind={"promise": "promised"}.get(p.kind, "todo") if mine else "waiting_on_them", source="meeting", project=project,
+    async def from_meeting(self, key: str, p: points.Point, meeting: Any, lines: set[str] = frozenset()) -> None:
+        mine, day, old = p.owner == "me", date.fromisoformat(meeting.day), await self._known_duty(p, meeting, lines)
+        key = old["key"] if old else key
+        await self._reopen(key)
+        fields = await self._like(key, p.text, mine)
+        await self.open(key=key, kind={"promise": "promised"}.get(p.kind, "todo") if mine else "waiting_on_them", source="meeting", project=meeting.project,
                         private=True, text=clean(p.text, 300), quote=clean(p.text, 300), since=self._at(day), due=next(iter(named_days(p.text, day)), ""),
-                        person="" if mine else p.who, done_when="report", fields=await self._like(key, p.text, mine))
+                        person="" if mine else p.who, done_when="report", fields=fields)
+        # another file may still have the earlier wording, but one that is gone shows where these notes were before
+        kept = {f for f in self._files_of(old) if old["text"] == clean(p.text, 300) or not Path(f).exists()} if old else set()
+        await self._say_files(key, kept | {str(meeting.path)}, meeting.project)
 
     async def _like(self, key: str, words: str, mine: bool) -> dict:
         """An open duty from elsewhere that may be the same matter. It is only named beside the new one: two sources that

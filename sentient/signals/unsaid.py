@@ -85,10 +85,10 @@ async def after_meeting(svc: SignalService, now: datetime) -> str | None:
     store, pro, language = svc.app.store, svc.app.proactivity, svc.app.config.assistant.language
     if pro._quiet(now):
         return None
-    for project, day in await svc.app.meeting_texts.read_since(svc._now_local(now).date() - timedelta(days=AFTER_DAYS)):
-        key = f"after:{project}:{day}"
-        left = await store.fetchall("SELECT key, owner FROM signals WHERE source = 'meeting' AND project = ? AND since LIKE ? AND closed_at IS NULL"
-                                    " AND told_at IS NULL", (project, f"{day}%"))
+    for file, project, day in await svc.app.meeting_texts.read_since(svc._now_local(now).date() - timedelta(days=AFTER_DAYS)):
+        key = f"after:{hashlib.sha256(file.encode()).hexdigest()[:16]}"
+        left = await store.fetchall("SELECT key, owner FROM signals WHERE source = 'meeting' AND closed_at IS NULL AND told_at IS NULL"
+                                    " AND EXISTS (SELECT 1 FROM json_each(signals.fields, '$.notes') WHERE value = ?)", (file,))
         mine = sum(r["owner"] == "me" for r in left)
         if not mine or len(left) < 2 or await store.fetchone("SELECT 1 FROM proactive_suggestions WHERE item_id = ?", (key,)):
             continue  # a single task is told as itself
