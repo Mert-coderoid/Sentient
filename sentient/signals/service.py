@@ -55,6 +55,7 @@ LEARNED = 0.04              # for each answer the user gave to this kind, up or 
 CERTAIN = 0.85              # told at once; below this a shared one waits for the check-in
 SAMPLE_EVERY_S = 600
 KEEP_DAYS = 90
+CLOSED_DAYS = 365  # what is over still answers "how did it stand in May?"
 PREPARED_PER_DAY, PREPARED_LINES = 4, 3
 WORK_AGAIN_DAYS = 3         # the same project's open matters are told together at most this often
 EXPECTED = ("waiting_on_you", "promised", "due_task", "review", "assigned")  # somebody counts on it
@@ -791,7 +792,7 @@ class SignalService(Service):
         # what a chat with one side only left open is a guess: it ends by itself
         await store.execute("UPDATE signals SET closed_at = ?, closed_as = 'faded', proof = 'Nothing more was heard of it' WHERE closed_at IS NULL"
                             " AND json_extract(fields, '$.partly') AND due_at IS NULL AND postponed_to IS NULL AND since < ?", (_iso(now), _iso(now - timedelta(days=readers.PHONE_DAYS))))
-        await store.execute("DELETE FROM signals WHERE closed_at < ? OR (done_when = 'source' AND last_seen < ?)", (old_day, old_day))
+        await store.execute("DELETE FROM signals WHERE closed_at < ? OR (done_when = 'source' AND closed_at IS NULL AND last_seen < ?)", (_iso(now - timedelta(days=CLOSED_DAYS)), old_day))
         for table in ("signal_evidence", "signal_closings"):
             await store.execute(f"DELETE FROM {table} WHERE key NOT IN (SELECT key FROM signals)")
         await store.execute(f"DELETE FROM signal_verdicts WHERE at < ? AND NOT ({ledger.WAITS_FOR_CHECK_IN}) AND NOT ({ledger.WAITS_TO_COMPARE})", (old_day,))

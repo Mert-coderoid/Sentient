@@ -110,7 +110,7 @@ def read(projects: Projects, source: str, folder: str, places: dict[str, Place],
     if not base.is_dir():
         raise Unavailable(f"{source} has no sessions on this computer.")
     out = Talk()
-    for session, path in sorted(_transcripts(source, base).items()):
+    for session, path in sorted(transcripts(source, base).items()):
         try:
             info = path.stat()
             place = places.get(session)
@@ -125,7 +125,7 @@ def read(projects: Projects, source: str, folder: str, places: dict[str, Place],
     return out
 
 
-def _transcripts(source: str, base: Path) -> dict[str, Path]:
+def transcripts(source: str, base: Path) -> dict[str, Path]:
     if source == "claude_code":  # sub-agents write to folders further down
         return {f"{source}:{p.parent.name}/{p.stem}": p for p in base.glob("*/*.jsonl")}
     # Codex packs older ones; while both exist the plain one is current
@@ -329,12 +329,12 @@ def search(projects: Projects, folders: dict[str, str], words: str, *, since: da
 
     for source, folder in folders.items() if terms else ():
         base = Path(folder).expanduser()
-        for session, path in _transcripts(source, base).items() if folder and base.is_dir() else ():
+        for session, path in transcripts(source, base).items() if folder and base.is_dir() else ():
             try:
                 if since and path.stat().st_mtime < since.timestamp():
                     continue
                 out["sessions"] += 1
-                look(source, session.split("/")[-1].split(":")[-1], _turns(source, path))
+                look(source, session.split("/")[-1].split(":")[-1], turns(source, path))
             except (OSError, Unavailable):
                 out["unreadable"] += 1
     for source, path in (exported or {}).items() if terms else ():
@@ -363,14 +363,14 @@ def whole(source: str, folder: str, session: str, most: int) -> str | None:
     if source in exports.EXPORTED:
         said = next((chat for key, chat in exports.EXPORTED[source](Path(folder).expanduser()) if key == session), None)
         return None if said is None else mask("\n\n".join(f"{datetime.fromtimestamp(at, UTC):%Y-%m-%d %H:%M} {who}\n{text}" for who, at, text in said)[-most:])
-    path = next((p for key, p in _transcripts(source, Path(folder).expanduser()).items() if key.split("/")[-1].split(":")[-1] == session), None)
+    path = next((p for key, p in transcripts(source, Path(folder).expanduser()).items() if key.split("/")[-1].split(":")[-1] == session), None)
     if path is None:
         return None
-    said = [f"{at[:16].replace('T', ' ')} {who}\n{text}" for who, at, _, text in _turns(source, path)]
+    said = [f"{at[:16].replace('T', ' ')} {who}\n{text}" for who, at, _, text in turns(source, path)]
     return mask("\n\n".join(said)[-most:])
 
 
-def _turns(source: str, path: Path) -> Iterator[tuple[str, str, str, str]]:
+def turns(source: str, path: Path) -> Iterator[tuple[str, str, str, str]]:
     """``(who, when, folder, text)`` of a whole transcript, without what the assistant said while it was still at work."""
     entries: Callable[[bytes], Iterator[dict]] = _claude if source == "claude_code" else _codex
     cwd, spoken = "", None

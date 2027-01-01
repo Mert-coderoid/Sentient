@@ -111,6 +111,7 @@ from sentient.tools.base import (
     SIGN_IN_KEY,
     SIGN_IN_TOOLS,
     UNPROMPTED_ORIGINS,
+    UNSURE_KEY,
     Risk,
     Tool,
     ToolContext,
@@ -240,6 +241,9 @@ PolicyFn = Callable[[Tool, Risk, dict], "str | Awaitable[str | None] | None"]
 
 
 # ---------------------------------------------------------------------- transcript helpers
+UNSURE_WARNING = "This was under way when the task was cut off, and it isn't known whether it went through."
+
+
 def _call_key(name: str, arguments: Any) -> tuple[str, str]:
     """A call's tool and arguments, comparable across rounds."""
     return name, json.dumps(arguments, sort_keys=True, ensure_ascii=False, default=str)
@@ -1728,7 +1732,11 @@ class Agent:
             log.info("%s asks first: %s", tc.name, numbers.warning)
             plan.warning = f"{numbers.warning} {plan.warning}".strip()
         reason = ""
-        if ctx.untrusted and outgoing:
+        unsure = not use_approvals and tc.name in (ctx.extra.get(UNSURE_KEY) or ()) and outgoing
+        if unsure:  # it was under way when the run was cut off: made again only with the user's yes
+            reason = UNSURE_WARNING
+            plan.warning = f"{UNSURE_WARNING} {plan.warning}".strip()
+        elif ctx.untrusted and outgoing:
             reason = untrusted_reason(ctx.untrusted)
         elif ctx.untrusted and plan.host and plan.host not in ctx.visited and address_carries_data(address):
             reason = untrusted_address_reason(ctx.untrusted, plan.host)  # the address itself could carry data out
@@ -1752,7 +1760,7 @@ class Agent:
                 plan.untrusted = reason
             else:  # nobody to ask in this loop: hold the call; a task run then pauses and asks (LoopResult.needs_ok)
                 label = self.approvals.label(tool, self.registry)
-                plan.preset = ({"error": untrusted_hold_message(label, ctx.untrusted)}, True, 0)
+                plan.preset = ({"error": f"{label}: {UNSURE_WARNING} The user is asked first." if unsure else untrusted_hold_message(label, ctx.untrusted)}, True, 0)
                 plan.wants_ok = True
             return plan
         if use_approvals:

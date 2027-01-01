@@ -43,7 +43,7 @@ from sentient.llm.events import TextDelta, ThinkingDelta, ToolCallEvent, ToolRes
 from sentient.llm.provider import ToolCall
 from sentient.memory import scopes as memory_scopes
 from sentient.memory.sources import MemorySources
-from sentient.tasks import ask, checklist, continuity, email_inbox, limits, mcp_tasks, stuck
+from sentient.tasks import ask, checklist, continuity, email_inbox, limits, mcp_tasks, stuck, unsure
 from sentient.tasks.jsonio import complete_json_object
 from sentient.tasks.prompts import (
     CORE_HELPER_PLUGINS,
@@ -218,11 +218,11 @@ class ProgressMapper:
             narration, self.text = self.text.strip(), ""
             if narration:  # text the model wrote before calling tools is its reasoning
                 await self._emit({"type": "thought", "content": narration})
-            await self._emit({"type": "tool_call", "tool_name": event.name, "parameters": event.arguments})
+            await self._emit({"type": "tool_call", "tool_name": event.name, "parameters": event.arguments, "call_id": event.call_id})
         elif isinstance(event, ToolResultEvent):
             # a call handed to the user (#140) keeps its whole preview: the run log shows it to finish from
             shown = event.result if rule_levels.is_handed_off(event.result) else truncate(event.result)
-            await self._emit({"type": "tool_result", "tool_name": event.name, "result": shown, "is_error": event.is_error,
+            await self._emit({"type": "tool_result", "tool_name": event.name, "result": shown, "is_error": event.is_error, "call_id": event.call_id,
                               **({"check": event.check} if event.check else {})})
             if event.check:  # what really happened (#165), saved at once so a restart keeps it
                 self.checks.append(event.check)
@@ -347,13 +347,13 @@ async def _run_approved_call(
     await svc.repo.update_run(run_id, {"messages": messages})
     if call is None:
         return messages, None
-    await svc.progress(task_id, run_id, {"type": "tool_call", "tool_name": call["name"], "parameters": call["arguments"]})
+    await svc.progress(task_id, run_id, {"type": "tool_call", "tool_name": call["name"], "parameters": call["arguments"], "call_id": call["id"]})
     res, is_error, content = await svc.app.agent.run_tool(ToolCall(**call), ctx, role="executor", model=model)
     handed = rule_levels.is_handed_off(res)  # set to "Hand it to me" while the run waited (#140): handed over
     tool = svc.app.registry.get(call["name"])
     check = await svc.app.agent.check_outcome(tool, call["arguments"], res, is_error, ctx) if tool is not None else None
     await svc.progress(task_id, run_id, {
-        "type": "tool_result", "tool_name": call["name"], "result": res if handed else truncate(res), "is_error": is_error,
+        "type": "tool_result", "tool_name": call["name"], "result": res if handed else truncate(res), "is_error": is_error, "call_id": call["id"],
         **({"check": check} if check else {}),
     })
     if check:
@@ -487,6 +487,7 @@ async def execute_single(
                 checkpoint, _ = await _run_approved_call(
                     svc, task_id, run_id, ctx, checkpoint, model=task.get("model") or None
                 )
+                cut_off = await unsure.carry_on(svc, task_id, run, ctx)  # after the approved call, which may have settled it
                 # The resumed checkpoint holds this segment's whole action history: the approved call ran before
                 # it (its result is already recorded in the checkpoint), and so did every earlier action call.
                 # Rebuild it all, so a true summary of any of them is never "corrected" (#492 review).
@@ -495,6 +496,8 @@ async def execute_single(
                 messages = app.agent.mark_outside_messages(history_to_openai(checkpoint))
                 if not answered and not is_first_retry_attempt(run):  # a retry's checkpoint already has its note
                     messages.append({"role": "user", "content": RESUME_NOTE})
+                if cut_off:
+                    messages.append({"role": "user", "content": cut_off})
             else:
                 system, facts, kickoff = await _executor_system_prompt(svc, task, run, plan, tool_map)
                 sources.add_facts(facts)
@@ -583,7 +586,7 @@ async def execute_single(
         else:
             log.warning("task run %s passed its hard time limit; the call in flight was cancelled", run_id)
         # The transcript keeps every finished step; a tool call left without its result is dropped when the run
-        # resumes (history_to_openai), so the model simply makes it again.
+        # resumes (history_to_openai), and the model is told that it may have happened (unsure.py).
     except asyncio.CancelledError:
         # shutdown or Cancel: keep what this segment used so a resumed run still counts it. The write is shielded
         # and awaited, so it lands before the run's task ends even if it is cancelled again.

@@ -1063,6 +1063,12 @@ def _row_to_memory(r: Any, similarity: float | None = None) -> dict:
     return d
 
 
+def valid_from(fact: dict) -> str:
+    """The day a memory holds from: when it was said, or when it last changed. Not the day it was learned, which may be much later."""
+    ref = fact.get("ref") or {}
+    return str(ref.get("changed_on") or ref.get("day") or fact["updated_at"][:10])
+
+
 def _load_ref(raw: Any) -> dict | None:
     try:
         ref = json.loads(raw) if raw else None
@@ -2001,7 +2007,7 @@ class FactMemory:
         if review is not None:
             result = await self._hold(fact, source=source, use_llm=use_llm, review=review, scope=scope)
         else:
-            result = await self._remember(fact, source=source, use_llm=use_llm, scope=scope)
+            result = await self._remember(fact, source=source, use_llm=use_llm, scope=scope, day=str((ref or {}).get("day") or ""))
         if result.get("id") is not None and result["action"] in {"ADD", "UPDATE", "SKIP"}:
             fid = int(result["id"])
             sure = origins.confidence(source, held=outside)
@@ -2017,6 +2023,12 @@ class FactMemory:
                     " WHERE id = ? AND state != 'superseded'",
                     (sure, fid),
                 )
+            if result["action"] == "UPDATE":
+                row = await self.store.fetchone("SELECT source_ref FROM facts WHERE id = ?", (fid,))
+                was = _load_ref(row["source_ref"]) if row else None
+                if was and was.get("day"):  # the quote stays with its day, and what it says now has its own
+                    was["changed_on"] = str((ref or {}).get("day") or datetime.now().astimezone().date().isoformat())
+                    await self.store.execute("UPDATE facts SET source_ref = ? WHERE id = ?", (json.dumps(was), fid))
             # learned here too: forgetting one of its sources keeps it while another still backs it (#153)
             await self.link_sources(fid, [source, *others], refs=refs)
         if result["action"] == "ADD":
@@ -2070,8 +2082,9 @@ class FactMemory:
         return {**held, "reason": review["reason"]} if review.get("reason") else held
 
     async def _remember(
-        self, fact: str, *, source: str, use_llm: bool, scope: str = memory_scopes.PERSONAL
+        self, fact: str, *, source: str, use_llm: bool, scope: str = memory_scopes.PERSONAL, day: str = ""
     ) -> dict[str, Any]:
+        """``day``: when it was said. What was said before the memory it would change is history, not news."""
         fact = fact.strip()
         if not fact:
             return {"action": "SKIP", "id": None, "content": fact}
@@ -2125,6 +2138,8 @@ class FactMemory:
             # the user changed a date, place, number or name of something already saved (#364): small models
             # answer SKIP or ADD here, so this is decided without them
             target, corrected = fixed
+            if await self._newer(int(target["id"]), day):
+                return await self._as_history(fact, vec, int(target["id"]), source=source, scope=scope)
             log.info("CUD for %r: corrects fact %s, updated without asking the model", fact, target["id"])
             analysis = None if use_llm else ([DEFAULT_TOPIC], "long-term", None)
             return await self._store_update(int(target["id"]), corrected, analysis, vec if corrected == fact else None)
@@ -2214,6 +2229,8 @@ class FactMemory:
             if peer is not None:  # one current home: "moved to X" replaces "lives in Y"
                 log.info("CUD ADD turned into UPDATE of residence fact %s for %r", peer["id"], fact)
                 action, fid = "UPDATE", peer["id"]
+        if action in ("UPDATE", "DELETE") and await self._newer(int(fid), day):  # type: ignore[arg-type]
+            return await self._as_history(fact, vec, int(fid), source=source, scope=scope)  # type: ignore[arg-type]
         if action == "DELETE":
             await self.erase(int(fid))  # type: ignore[arg-type]
             return {"action": "DELETE", "id": int(fid), "content": content}  # type: ignore[arg-type]
@@ -2228,6 +2245,18 @@ class FactMemory:
             content, vec, source=source, topics=topics, memory_type=memory_type, duration=duration, scope=scope
         )
         return {"action": "ADD", "id": new_id, "content": content}
+
+    async def _newer(self, fid: int, day: str) -> bool:
+        """Whether memory ``fid`` holds from a later day than ``day``."""
+        kept = await self.get_fact(fid) if day else None
+        return kept is not None and valid_from(kept) > day
+
+    async def _as_history(self, fact: str, vec: list[float], newer: int, *, source: str, scope: str) -> dict[str, Any]:
+        """Keep what came late under what replaced it, out of recall and every prompt."""
+        fid = await self._insert(fact, vec, source=source, topics=[DEFAULT_TOPIC], memory_type="long-term", duration=None, scope=scope)
+        await self.store.execute("UPDATE facts SET state = 'superseded', superseded_by = ? WHERE id = ?", (newer, fid))
+        await self.vec.delete(fid)
+        return {"action": "ADD", "id": fid, "content": fact, "history_of": newer}
 
     async def _store_update(
         self,
@@ -2720,6 +2749,11 @@ class FactMemory:
         return len(rows)
 
     # ------------------------------------------------------------------ consolidation (dreaming)
+    async def every_state(self) -> list[dict]:
+        """Memories in use and those replaced since, for questions about the past. Held ones are left out."""
+        await self.ensure_schema()
+        return [_row_to_memory(r) for r in await self.store.fetchall(f"SELECT {MEMORY_COLUMNS} FROM facts WHERE {ACTIVE}")]
+
     async def active_facts(self, limit: int = 500) -> list[dict]:
         """Unexpired facts, most recently updated first, with ``recall_count`` and ``vector`` (or None)."""
         await self.ensure_schema()

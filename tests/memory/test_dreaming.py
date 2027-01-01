@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -400,3 +401,15 @@ async def test_a_night_without_changes_can_be_skipped(app):
     assert await dreaming.is_due(night + timedelta(days=1)) == (False, "no memory changed")
     await add_fact(app.memory, "Maya learns Portuguese")
     assert await dreaming.is_due(night + timedelta(days=1)) == (True, "due")
+
+
+async def test_what_was_said_first_but_learned_last_does_not_win(app):
+    mem, llm = app.memory, app.fake
+    app.config.user_model.enabled = False
+    now = await add_fact(mem, "Maya lives in Mumbai", updated_at="2026-09-01T00:00:00+00:00")
+    late = await add_fact(mem, "Maya lives in Pune")  # an old note, read only now
+    await app.store.execute("UPDATE facts SET source_ref = ? WHERE id = ?", (json.dumps({"kind": "note", "day": "2025-03-01"}), late))
+    llm.json_replies.append({"conflict": True, "current": "B"})
+    await app.dreaming.run()
+    assert await superseded(mem, late, by=now)
+    assert "2025-03-01" in llm.calls[-1]["messages"][1]["content"]

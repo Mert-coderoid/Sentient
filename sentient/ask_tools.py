@@ -8,8 +8,10 @@ import asyncio
 import hashlib
 import json
 from collections import OrderedDict
+from datetime import date, timedelta
 from typing import Any
 
+from sentient.figures import Figures
 from sentient.find import Find
 from sentient.signals.behind import written
 from sentient.tools.base import Risk, ToolContext, ToolPlugin, tool
@@ -130,11 +132,44 @@ def _fitted(told: dict, most: int) -> dict:
     return told
 
 
+@tool("count_up", risk=Risk.read, untrusted_output=True)
+async def count_up(ctx: ToolContext, what: str, since: str = "", until: str = "", about: str = "", ids: list[str] | None = None) -> dict:
+    """Exact figures over everything that is stored. Use it, not a search, for "how much", "how many", "how long" and "how did it stand on ...".
+    `what`: "spending" (bills, per currency; `about`: one company or product. For a kind of goods leave `about` empty, pick the fitting
+    bills from the list and ask again with their `ids`), "time" (hours per project from `since`; `about`: one project), "open_work" (per client or
+    project), "promises" (what is still open from meetings), "warranties" (that end by `until`), "as_of" (what was open and what held on the day `until`).
+    Days YYYY-MM-DD. Always tell the user what `covers` and `left_out` say; never add currencies together or fill a gap with a guess."""
+    if _find(ctx) is None:
+        return NOT_ASKED
+    app = (ctx.extra or {})["app"]
+    figures, today = Figures(app), date.today()
+    try:
+        for day in (since, until):
+            if day:
+                date.fromisoformat(day)
+    except ValueError:
+        return {"error": "Days must be written like 2027-01-31."}
+    off = {"error": "That source is turned off in the settings."}
+    if (what in ("spending", "warranties") and not app.documents.cfg.enabled) or (what == "time" and not app.worklog.cfg.enabled) or (what in ("open_work", "promises", "as_of") and not app.signals.cfg.enabled):
+        return off
+    if what == "spending":
+        return await figures.spending(since, until, about, ids or ())
+    if what == "time":
+        return await figures.time_spent(since or (today - timedelta(days=30)).isoformat(), until, about)
+    if what in ("open_work", "promises"):
+        return await figures.open_work("meeting" if what == "promises" else "")
+    if what == "warranties":
+        return await figures.warranties(until or (today + timedelta(days=90)).isoformat())
+    if what == "as_of":
+        return await figures.as_it_stood(until or since or today.isoformat(), about)
+    return {"error": "`what` is one of spending, time, open_work, promises, warranties, as_of."}
+
+
 class EverythingPlugin(ToolPlugin):
     id = "everything"
     display_name = "Your sources"
     description = "One search over your mail, messages, meetings, files, calendar, duties, sessions and chats."
     category = "core"
     icon = "IconSearch"
-    selection_hint = "mails, messages, meetings, documents, invoices, what somebody wrote or wanted, a client, a project, whether the user replied"
-    tools = [find_everywhere, open_source]
+    selection_hint = "mails, messages, meetings, documents, invoices, what somebody wrote or wanted, how much was spent, how long something took, how it stood on a day, a client, a project, whether the user replied"
+    tools = [find_everywhere, open_source, count_up]

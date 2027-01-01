@@ -48,7 +48,7 @@ PIECE, PIECES, EMBED = 1200, 500, 4  # a question waits for the batch before it,
 MOST_CHARS, FILE_S = 400_000, 120    # about 150 full pages; what was cut off is said, never passed over
 TABLES, TABLE_PIECES, WORDS_ONLY = {".xlsx", ".xlsm", ".xls", ".ods", ".csv"}, 10, "words only"  # a thousand rows mean nothing to the embedding model
 TRIES, RECENT_DAYS = 2, 14
-RULES = 3  # raised when the rules learn something, so that what is known already is looked at once more
+RULES = 4  # raised when the rules learn something, so that what is known already is looked at once more
 NEAR = 0.55
 MINE = ("type", "sender", "recipient", "product", "day", "amount", "deadline", "task", "warranty_until")  # what the user may set
 

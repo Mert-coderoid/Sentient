@@ -66,6 +66,17 @@ _MONTHS = re.compile(r"(?:garantie|gewährleistung|warranty|garanti)[^.\n]{0,40}
 _MONEY = re.compile(r"(?<![\d.,])(\d{1,3}(?:[. ']\d{3})+(?:,\d{2})?|\d{1,3}(?:,\d{3})+(?:\.\d{2})?|\d+[.,]\d{2}|\d+)(?![\d.,]*\d)")
 
 
+_CUR = r"€|EUR\b|USD\b|\$|₺|TL\b|TRY\b|GBP\b|£|CHF\b"
+_CURRENCY = {"€": "EUR", "EUR": "EUR", "USD": "USD", "$": "USD", "₺": "TRY", "TL": "TRY", "TRY": "TRY", "GBP": "GBP", "£": "GBP", "CHF": "CHF"}
+_CENTS = r"(?:\d{1,3}(?:[.,' ]\d{3})+|\d+)[.,]\d{2}(?![\d])"
+_SUM = re.compile(rf"(?P<c1>{_CUR})\s*(?P<n1>{_CENTS})|(?<![\d.,])(?P<n2>{_CENTS})\s*(?P<c2>{_CUR})?", re.IGNORECASE)
+_TOTAL = re.compile(r"zahlbetrag|zu zahlen|rechnungsbetrag|gesamtbetrag|endbetrag|endsumme|gesamtsumme|summe brutto|brutto ?summe|gesamt brutto|bruttobetrag|amount due|grand total"
+                    r"|total amount|total due|ödenecek|genel toplam|toplam tutar", re.IGNORECASE)
+_SUBTOTAL = re.compile(r"\b(?:total|gesamt|summe|toplam|brutto)\b", re.IGNORECASE)
+_NET = re.compile(r"netto|ohne mwst|zwischensumme|subtotal|ara toplam|excl|hariç|untaxed|steuer|mwst\b|ust\b|vat\b|kdv", re.IGNORECASE)
+_RATES = (19, 7, 20, 10, 1, 18, 8, 21, 16, 5)  # Germany, Turkey and their neighbours
+
+
 @dataclass(frozen=True)
 class Field:
     name: str
@@ -83,6 +94,30 @@ def keep_out(name: str, text: str) -> str:
     if _NAMED_SECRET.search(name):
         return "secret"
     return "identity" if _NAMED_ID.search(name) or _MACHINE_ID.search(text) else ""
+
+
+def total_of(text: str) -> tuple[str, str]:
+    """``("73.50 EUR", the words)`` a bill names as its total. A plain "total" can be a line or a page, so it counts only when a net
+    amount and a usual tax rate in the same paper add up to it."""
+    cents = {round(float(m) * 100) for w in _SUM.finditer(text) if (m := money(w["n1"] or w["n2"]))}
+    for label, plain_label in ((_TOTAL, False), (_SUBTOTAL, True)):
+        found = []
+        for m in label.finditer(text):
+            rest = text[m.end():m.end() + 90]
+            sums = list(_SUM.finditer(rest))
+            if not sums or (plain_label and _NET.search(rest[:sums[0].start()])):
+                continue
+            line = rest.split("\n", 1)[0]
+            one = next((s for s in reversed(sums) if s.end() <= len(line)), sums[0])  # a row of the table ends with its total
+            value, currency = money(one["n1"] or one["n2"]), _CURRENCY.get((one["c1"] or one["c2"] or "").upper(), "")
+            gross = round(float(value or 0) * 100)
+            taxed = any((gross - net) in cents and any(abs((gross - net) / net - rate / 100) < 0.004 for rate in _RATES) for net in cents if 0 < net < gross)
+            if value and (taxed or (currency and not plain_label)):
+                found.append((float(value), currency, " ".join(f"{m[0]} {rest[:one.end()]}".split())))
+        if found:
+            value, currency, words = max(found)
+            return f"{value:.2f} {currency}".strip(), words[-160:]
+    return "", ""
 
 
 def type_of(name: str, text: str) -> tuple[str, bool]:
@@ -138,6 +173,10 @@ def by_rule(name: str, text: str) -> list[Field]:
     day, words = day_of(text)
     if day:
         out.append(Field("day", day, "source", words))
+    if kind in ("invoice", "order"):
+        amount, words = total_of(text)
+        if amount:
+            out.append(Field("amount", amount, "source", words))
     for field, pattern in _NUMBER.items():
         if (m := pattern.search(text)) and re.search(r"\d{3}", m[1]):
             out.append(Field(field, m[1], "source", " ".join(m[0].split())))

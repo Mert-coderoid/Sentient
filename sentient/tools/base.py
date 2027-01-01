@@ -101,7 +101,7 @@ def bind_call(sink: ProgressSink | None, call_id: str, name: str) -> contextvars
 MEMORY_TOOLS = frozenset({
     "memory_recall", "memory_search_by_source", "memory_search_history", "history_semantic_search",
     "history_time_search", "user_model_ask", "memory_forget", "meeting_search", "meeting_read",
-    "find_everywhere", "open_source", "open_duties",
+    "find_everywhere", "open_source", "count_up", "open_duties",
     "documents_list", "documents_show",
 })
 # In a ``web_fetch`` result (#111): the site's sign-in page came back, not the page. The run then also gets these browser
@@ -109,6 +109,8 @@ MEMORY_TOOLS = frozenset({
 SIGN_IN_KEY = "sign_in"
 # In a task run's ``ctx.extra``: the web addresses the user's own request names. ``web_fetch`` opens one of these in the
 # browser itself when it is behind a sign-in; another page the run came across only gets the hint.
+# In ``ctx.extra``: tools whose last call was cut off, so nobody knows whether it went through (``tasks/unsure.py``).
+UNSURE_KEY = "unsure_calls"
 ASKED_ADDRESSES_KEY = "asked_addresses"
 SIGN_IN_PAGE_CHARS = 1_500  # a page with a password field and little else to read is a sign-in page
 SIGN_IN_TOOLS = ("browser_open", "browser_snapshot", "browser_scroll", "browser_extract", "browser_ask_user")

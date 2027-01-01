@@ -13,7 +13,7 @@ LEAST_CHARS = 5000  # with less, two weeks of work say nothing; a crowded reques
 # Sessions and titles can quote pages and mails, so the result counts as outside content (ADR 0018).
 @tool("work_recent", risk=Risk.read, untrusted_output=True)
 async def work_recent(ctx: ToolContext, days: int = 1, project: str = "") -> dict:
-    """What the user worked on lately: Git commits, Claude Code sessions, open coding agents, journal entries, Joplin notes
+    """What the user worked on lately: Git commits, Claude Code sessions, open coding agents and what Sentient gave them to do (`given_to_agents`: an ended one is not a checked one), journal entries, Joplin notes
     and their own Odoo tasks. `days`: how far back (1 to 14). `project`: only this project folder; a longer range of all
     projects shows less of each, so name one for details. Ask once for the longest range you need: a shorter one is part of
     it. `held_back` counts work the user keeps from you and `unavailable` names a source that couldn't be read: say so."""

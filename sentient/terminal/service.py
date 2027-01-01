@@ -20,10 +20,12 @@ from pathlib import Path
 from typing import Any
 
 from sentient import paths
+from sentient.outgoing.secret_text import mask
 from sentient.sandbox import backends, fence
 from sentient.services import Service
 from sentient.store.db import new_id, now_iso
-from sentient.terminal import guard
+from sentient.terminal import guard, handed
+from sentient.terminal.handed import Handed
 from sentient.tools.base import Risk, ToolContext, is_unprompted, said_yes
 from sentient.tools.rules import rule_for, unprompted_message
 from sentient.worklog import readers
@@ -47,7 +49,6 @@ BLOCKED_KINDS = [
 
 BEGINS_MS = 6_000  # a task that was taken shows as work within five seconds
 FOLLOWED_MS = 6 * 3_600_000
-FOLLOWED_META = "terminal.followed"
 
 
 async def _herdr(*args: str) -> dict | None:
@@ -130,8 +131,7 @@ class TerminalService(Service):
         super().__init__(app)
         self._running: dict[str, _Running] = {}
         self._followed: dict[str, asyncio.Task] = {}  # by coding agent
-        self._begun: dict[str, dict] = {}  # the same, as kept for the next start
-        self._saves: set[asyncio.Task] = set()
+        self.handed = Handed(app)
         self._stopping = False
         self._shell: tuple[str, str] | None = None
         self._shell_checked = False
@@ -145,6 +145,7 @@ class TerminalService(Service):
         self._apply_enabled()
         self._loops.append(asyncio.create_task(self._watch_config(), name="terminal:config"))
         self._stopping = False
+        await self.handed.start()
         await self._follow_again()
 
     def _apply_enabled(self) -> None:
@@ -293,6 +294,8 @@ class TerminalService(Service):
         if refusal:
             return result
         assert shell is not None and chk.folder is not None
+        agent, task = guard.handed_to(chk.command)
+        given = await self.handed.give(agent, mask(task), ctx.session_id) if agent else 0
         cfg = self.app.config.terminal
         streams = {"stdout": _Stream(cfg.max_output_chars), "stderr": _Stream(cfg.max_output_chars)}
         progress = getattr(ctx, "progress", None)
@@ -357,49 +360,49 @@ class TerminalService(Service):
         if cut_out or cut_err:
             result["output_file"] = await asyncio.to_thread(self._save_output, run_id, chk, shell[0], stdout, stderr)
         result["duration_ms"] = int((time.perf_counter() - started) * 1000)
-        if not refusal and (agent := guard.handed_to(chk.command)):
-            await self._follow(agent, ctx.session_id)
+        if given:
+            if result["ok"] or result["timed_out"]:  # with --wait the command may end before the agent does
+                await self._follow(given, agent, ctx.session_id)
+            else:
+                await self.handed.now(given, handed.NOT_GIVEN if outcome is not None else handed.UNKNOWN)
         return result
 
     # ------------------------------------------------------------------ a task given to a coding agent
-    async def _follow(self, agent: str, session_id: str | None, since: str = "") -> None:
+    async def _follow(self, given: int, agent: str, session_id: str | None, since: str = "") -> None:
         """``since``: when it was begun before a restart; a task that ended meanwhile is told right away."""
         if (before := self._followed.get(agent)) is not None:
             before.cancel()  # its new task is the one to hear about
-        self._begun[agent] = {"session_id": session_id, "since": since or now_iso()}
-        await self._keep_followed()
-        left = FOLLOWED_MS - int((datetime.now(UTC) - datetime.fromisoformat(self._begun[agent]["since"])).total_seconds() * 1000)
-        task = self._followed[agent] = asyncio.create_task(self._tell_when_done(agent, session_id, max(1, left), begun=bool(since)), name=f"terminal:follow:{agent}")
+        await self.handed.now(given, handed.WORKING)
+        left = FOLLOWED_MS - int((datetime.now(UTC) - datetime.fromisoformat(since)).total_seconds() * 1000) if since else FOLLOWED_MS
+        task = self._followed[agent] = asyncio.create_task(self._tell_when_done(given, agent, session_id, max(1, left), begun=bool(since)), name=f"terminal:follow:{agent}")
 
         def over(done: asyncio.Task) -> None:
             if self._followed.get(agent) is done:
                 del self._followed[agent]
-                if not self._stopping:
-                    del self._begun[agent]
-                    self._saves.add(save := asyncio.create_task(self._keep_followed()))
-                    save.add_done_callback(self._saves.discard)
             if not done.cancelled() and done.exception() is not None:
                 log.warning("could not follow a coding agent: %s", type(done.exception()).__name__)
 
         task.add_done_callback(over)
 
-    async def _keep_followed(self) -> None:
-        await self.app.store.set_meta(FOLLOWED_META, json.dumps(self._begun))
-
     async def _follow_again(self) -> None:
-        for agent, task in json.loads(await self.app.store.get_meta(FOLLOWED_META) or "{}").items():
-            await self._follow(agent, task["session_id"], task["since"])
+        for task in await self.handed.open():
+            if task["state"] == handed.WORKING:
+                await self._follow(task["id"], task["agent"], task["session_id"], task["begun_at"])
 
-    async def _tell_when_done(self, agent: str, session_id: str | None, left: int, begun: bool = False) -> None:
+    async def _tell_when_done(self, given: int, agent: str, session_id: str | None, left: int, begun: bool = False) -> None:
         """Herdr reports the change itself, so nothing is asked over and over and no model is called. A task that was
         done before the command returned is in the chat's answer already: only one still being worked on is followed."""
         if not begun and await _herdr("wait", agent, "--until", "working", "--timeout", str(BEGINS_MS)) is None:
+            there = (await _herdr("get", agent) or {}).get("agent") or {}
+            await self.handed.now(given, handed.ENDED if there.get("agent_status") in ("done", "idle") else handed.UNKNOWN, there.get("cwd") or "")
             return
         if await _herdr("wait", agent, "--timeout", str(left)) is None:
+            await self.handed.now(given, handed.UNKNOWN)
             return
         now = (await _herdr("get", agent) or {}).get("agent") or {}
-        project = Path(now.get("cwd") or "").name or agent
+        project = handed.project_of(now.get("cwd") or "", agent)
         waits = now.get("agent_status") == "blocked"
+        await self.handed.now(given, handed.WAITS if waits else handed.ENDED, now.get("cwd") or "")
         await self.app.notify(
             "warning" if waits else "info",
             f"The coding agent in {project} {'waits for your answer' if waits else 'has finished your task'}.",

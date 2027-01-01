@@ -22,7 +22,7 @@ from sentient.worklog import readers
 log = logging.getLogger(__name__)
 
 PLUGIN_ID = "worklog"
-KINDS = ("commits", "sessions", "open_agents", "notes", "joplin", "tasks")
+KINDS = ("commits", "sessions", "open_agents", "given_to_agents", "notes", "joplin", "tasks")
 NOTE_CHARS = 240
 RELATED_QUERIES = 10  # one search by meaning each, about 60 ms with a local model
 QUERY_CHARS = 300  # a longer text is a little like everything
@@ -147,7 +147,7 @@ class WorkLogService(Service):
         cfg = self.cfg
         projects = self.projects()
         out: dict[str, Any] = {"since": since.astimezone(UTC).isoformat(timespec="seconds"), "commits": [], "sessions": [],
-                               "open_agents": [], "notes": [], "joplin": [], "tasks": [], "held_back": {}, "unavailable": {}}
+                               "open_agents": [], "given_to_agents": [], "notes": [], "joplin": [], "tasks": [], "held_back": {}, "unavailable": {}}
 
         async def read(key: str, source: str, reader: Callable, *args: Any) -> None:
             try:
@@ -172,6 +172,10 @@ class WorkLogService(Service):
             reads.append(read("tasks", "odoo", readers.odoo_tasks, cfg.odoo_database, cfg.odoo_projects, since, cfg.due_days,
                               cfg.max_items))
         await asyncio.gather(*reads, self._notes(out, projects, since))
+        if (terminal := getattr(self.app, "terminal", None)) is not None:
+            out["given_to_agents"], held = await terminal.handed.listed(since, projects)
+            if held:
+                out["held_back"]["given_to_agents"] = held
         if project:
             wanted = project.strip().lower()
             for key in KINDS:

@@ -32,7 +32,10 @@ async def open_duties(ctx: ToolContext, days: int = 7) -> dict:
 @tool("close_duty", risk=Risk.write, internal=True)
 async def close_duty(ctx: ToolContext, key: str, dropped: bool = False) -> dict:
     """Mark something from open_duties as over, only when the user says it is done, or not needed any more
-    (`dropped`). That a notice was unwanted is no reason: the duty itself may still be open."""
+    (`dropped`), or a `key` of work_recent's `given_to_agents` once they have checked the result. That a notice was unwanted is no reason: the duty itself may still be open."""
+    if key.startswith("given:"):
+        terminal = getattr((ctx.extra or {}).get("app"), "terminal", None) if ctx.origin == "user" else None
+        return {"ok": terminal is not None and await terminal.handed.looked_at(key)}
     svc = _service(ctx)
     if svc is None:
         return {"error": "Noticing open duties is turned off in the settings."}

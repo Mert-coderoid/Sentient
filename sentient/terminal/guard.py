@@ -255,9 +255,9 @@ def reach(command: str) -> str:
     return ", ".join(found) or "only reads"
 
 
-def handed_to(command: str) -> str:
-    """The coding agent ``command`` gives a task to, or ""."""
-    return next((words[3] for words in _verbs(command) if words[:3] == ["herdr", "agent", "prompt"] and len(words) > 4 and not words[3].startswith("-")), "")
+def handed_to(command: str) -> tuple[str, str]:
+    """``(coding agent, task)`` when ``command`` gives one a task, else two empty strings."""
+    return next(((words[3], words[4]) for words in _verbs(command) if words[:3] == ["herdr", "agent", "prompt"] and len(words) > 4 and not words[3].startswith("-")), ("", ""))
 
 
 def _norm(text: str) -> str:

@@ -37,6 +37,7 @@ from sentient.memory.facts import (
     conflict_strength,
     new_details,
     profile_fact_async,
+    valid_from,
     word_overlap,
 )
 from sentient.memory.schema import ensure_memory_schema
@@ -620,7 +621,7 @@ class DreamingService(Service):
         for _strength, _sim, i, j in await self.contradiction_pairs(facts):
             if budget[0] <= 0:
                 break
-            older, newer = sorted((facts[i], facts[j]), key=lambda f: (f["updated_at"], f["id"]))
+            older, newer = sorted((facts[i], facts[j]), key=lambda f: (valid_from(f), f["updated_at"], f["id"]))
             if older["id"] in gone or newer["id"] in gone or older.get("scope") != newer.get("scope"):
                 continue
             pair_key = f"{older['id']}@{older['updated_at']}|{newer['id']}@{newer['updated_at']}"
@@ -635,8 +636,8 @@ class DreamingService(Service):
                         {
                             "role": "user",
                             "content": prompts.DREAM_CONTRADICTION_USER.format(
-                                a=older["content"], a_at=older["updated_at"][:10],
-                                b=newer["content"], b_at=newer["updated_at"][:10],
+                                a=older["content"], a_at=valid_from(older),
+                                b=newer["content"], b_at=valid_from(newer),
                             ),
                         },
                     ],

@@ -303,7 +303,8 @@ async def test_what_the_paper_does_not_say_is_dropped(app, home):
     book = Book(SAYS | {"sender": "Another Firm Inc", "amount": "735,00 EUR", "task_quote": "You must call us at once.", "product": "Solar panel"})
     await app.documents.read_next(book)
     [doc] = (await ids(app)).values()
-    assert not {"sender", "amount", "task", "deadline", "product"} & set((await app.documents.fields([doc]))[doc]) and book.opened == []
+    known = (await app.documents.fields([doc]))[doc]
+    assert not {"sender", "task", "deadline", "product"} & set(known) and book.opened == [] and known["amount"]["value"] == "73.50 EUR"
 
 
 @pytest.mark.parametrize("to", ["Örnek Handels GmbH", "Can Başka", ""])

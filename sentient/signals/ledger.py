@@ -700,7 +700,7 @@ class Ledger:
                                       use_llm=False, scope=None if kind == "owns" else await memory_scopes.resolve(self.app, line["project"]), ref=ref)
         if saved.get("id") is not None:
             await self._link(saved["id"], line.get("also", []))
-        if saved["action"] != "ADD":
+        if saved["action"] != "ADD" or saved.get("history_of"):
             return
         await self._count(f"learned:{kind}")
         if kind in ("decision", "rule", "solution", "agreed"):
@@ -888,7 +888,8 @@ async def judge_link(app: Any, key: str, ref: str, related: bool, now: datetime)
 
 def _day(fact: dict) -> str:
     """The day a memory holds from, which is not the day it was learned."""
-    return str((fact.get("ref") or {}).get("day") or fact["created_at"][:10])
+    ref = fact.get("ref") or {}
+    return str(ref.get("changed_on") or ref.get("day") or fact["created_at"][:10])
 
 
 async def rename(app: Any, names: list[tuple[str, str, str]]) -> None:
