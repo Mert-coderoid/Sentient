@@ -61,7 +61,7 @@ class Figures:
     # ------------------------------------------------------------------ money
     async def spending(self, since: str = "", until: str = "", about: str = "", ids: Iterable[str] = ()) -> dict:
         """Bills among the user's documents, summed per currency. One bill in two files counts once; an amount that can't be read, a
-        bill written to somebody else and a credit note are never in the sum."""
+        bill written to somebody else and a credit note are never in the sum. What only a model read is summed apart."""
         docs, only, words = self.app.documents, set(ids), fold(about).split()
         names = [set(fold(n).split()) for n in (self.app.config.assistant.user_name or "", *self.app.config.meeting_texts.my_names) if len(n.split()) > 1]
         rows = await self.app.store.fetchall(
@@ -69,6 +69,7 @@ class Figures:
             " WHERE d.state = 'read' AND f.value = 'invoice' ORDER BY d.id")
         fields = await docs.fields(r["id"] for r in rows)
         sums: dict[str, Decimal] = defaultdict(Decimal)
+        unproven: dict[str, Decimal] = defaultdict(Decimal)
         lines: list[dict] = []
         left: dict[str, int] = defaultdict(int)
         seen: dict[tuple, str] = {}
@@ -107,11 +108,15 @@ class Figures:
             elif amount is None:
                 left["amount_unknown"] += 1
                 line["not_counted"] = "amount unknown"
+            elif "model" in (fields[r["id"]]["amount"]["origin"], fields[r["id"]]["type"]["origin"]):
+                unproven[amount[1]] += amount[0]
+                line["not_counted"] = "only read by a model"
             else:
                 sums[amount[1]] += amount[0]
             lines.append({k: v for k, v in line.items() if v})
         lines.sort(key=lambda x: x.get("day", ""), reverse=True)
         return {"sums": {c: f"{s:.2f}" for c, s in sorted(sums.items())}, "bills_counted": sum("not_counted" not in x for x in lines), "left_out": dict(left),
+                **({"only_read_by_a_model": {c: f"{s:.2f}" for c, s in sorted(unproven.items())}} if unproven else {}),
                 "bills": lines[:LINES], **({"more": len(lines) - LINES} if len(lines) > LINES else {}),
                 "covers": "only bills that lie in the user's document folders; payments without a bill there are unknown"}
 

@@ -71,6 +71,10 @@ async def test_bills_are_summed_by_currency_and_what_is_not_counted_is_told(app,
     assert (await ask(app, "spending", about="lampe"))["sums"] == {"EUR": "50.20"}
     chosen = [b["id"] for b in got["bills"] if b["name"] in ("b.txt", "c.txt")]
     assert (await ask(app, "spending", ids=chosen))["sums"] == {"EUR": "50.20", "USD": "20.00"}
+    paper = next(b["id"] for b in got["bills"] if b["name"] == "b.txt")
+    await app.store.execute("UPDATE document_fields SET origin = 'model' WHERE doc = ? AND name = 'amount'", (paper,))
+    got = await ask(app, "spending", ids=chosen)
+    assert got["bills_counted"] == 1 and len(got["sums"]) == 1 and len(got["only_read_by_a_model"]) == 1  # never in one sum with what is proven
 
 
 # ---------------------------------------------------------------------------- time

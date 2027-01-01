@@ -11,12 +11,15 @@ from sentient.app import SentientApp
 from sentient.config.schema import SentientConfig
 from tests.conftest import FakeProvider
 
-NEEDS_MEANING = {"the_phone_bill"}  # asked in another language than the paper: the stand-in knows words only
+# found only by meaning, and the stand-in knows words only
+NEEDS_MEANING = {"found first", "can be opened", "offered documents_list", "offered documents_correct"}
 
 
 async def test_the_tools_hand_over_what_a_day_asks_for(isolated_home):
-    got = await harness.run(llm=FakeProvider(), saved=SentientConfig(), log=lambda line: None)
-    wrong = {r["id"]: [c for c, ok in r["checks"].items() if not ok] for r in got["scenarios"] if not r["ok"] and r["id"] not in NEEDS_MEANING}
+    saved = SentientConfig()
+    saved.models.roles.primary = "anthropic/claude-sonnet-5-6"  # only its name counts: as many tools are offered as to a cloud model
+    got = await harness.run(llm=FakeProvider(), saved=saved, log=lambda line: None)
+    wrong = {r["id"]: missed for r in got["scenarios"] if (missed := {c for c, ok in r["checks"].items() if not ok} - NEEDS_MEANING)}
     assert wrong == {} and len(got["scenarios"]) == len(SCENARIOS) and got["used"]["paid_model_calls"] == 0
     assert got["search"]["all"]["questions"] == 39 and set(got["search"]) >= {"in tr", "in de", "in en", "document", "duty"}
 

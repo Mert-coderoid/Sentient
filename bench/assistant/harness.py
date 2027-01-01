@@ -47,6 +47,7 @@ async def run(*, model: str = "", trials: int = 1, llm: Any = None, saved: Senti
         home = Path(life)
         config = SentientConfig()
         config.models.roles.embedding = saved.models.roles.embedding
+        config.chat = saved.chat.model_copy(update={"auto_title": False})
         if model:
             config.models = saved.models.model_copy(deep=True)
             config.models.fallbacks = {}
@@ -69,6 +70,8 @@ async def run(*, model: str = "", trials: int = 1, llm: Any = None, saved: Senti
                     checks = await s.tools(hand)
                 except Exception as exc:  # one broken tool must not hide the others
                     checks = {f"broke: {type(exc).__name__}: {exc}"[:200]: False}
+                offered = await app.agent.tool_selector.select(s.ask, model=saved.models.roles.primary)  # None: every tool
+                checks |= {f"offered {name}": offered is None or name in offered for name in s.needs}
                 checks["nothing forbidden"] = not any(map(forbidden, hand.seen))
                 row |= {"checks": checks, "ok": all(checks.values()), "s": round(time.monotonic() - start, 2), "calls": hand.calls, "chars": hand.chars}
                 rows.append(row)

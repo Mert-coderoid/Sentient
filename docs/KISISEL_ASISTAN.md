@@ -62,6 +62,15 @@ Ayrı özel sohbet yoktur. `find_everywhere` mail, mail eki, telefon mesajı, to
 - Kullanıcının paylaşıma açmadığı projeler ve görevleri, takvimde özel işaretli etkinlikler ve tarayıcıdan gelen işler sohbete de verilmez; kaç tanesinin tutulduğu söylenir. Kullanıcı böyle bir işin bildirimine dokunup sohbet açarsa, kartta gördüğü bildirim metni mesajıyla birlikte gider.
 - Başkasının yazdığı metin okunduktan sonra dışarıya bir şey gönderen her araç onay ister. Adres, uzun numara ya da uzun cümle taşıyan internet araması da buna dahildir (`integrations/plugins/search.py`).
 
+### Hesap, geçmiş ve ilişki
+
+- **Anlamla ve kelimeyle arama tektir.** İş, olay, not, görev, belge, toplantı ve hafıza aynı listede birleşir (Reciprocal Rank Fusion). Model soruyu başka dillerdeki karşılığıyla birlikte verir; bu, ek model çağrısı değildir. Aynı kanıt bir sohbette ikinci kez yazılmaz. Commit ve oturumlar yalnız kelimeyle aranır.
+- **Toplamı model yapmaz.** `count_up`: harcama, süre, açık iş, toplantı sözü, garanti ve „o gün durum neydi“. Her cevap neyi kapsadığını ve neyi dışarıda bıraktığını söyler. Yalnız modelin okuduğu tutar ayrı toplanır.
+- **İlişkinin dayanağı saklanır.** Dayanak kalkınca ilişki kalkar, başka dayanağı varsa kalır. Kullanıcının sözü değişmez. Numara tek başına yetmez; firma da uymalıdır, uymuyorsa yalnız öneridir.
+- **Bilginin üç tarihi vardır:** söylendiği, öğrenildiği ve geçerliliğinin bittiği gün. Geç öğrenilen eski söz bugünkünün yerine geçmez, geçmişteki yerine yazılır.
+- **Yarıda kalan dış işlem kendiliğinden tekrarlanmaz.** Başladığı bilinen ama sonucu bilinmeyen işlem için kullanıcıya sorulur.
+- **Claude Code'a verilen iş** komuttan önce yazılır: veriliyor, çalışıyor, seni bekliyor, bitti, verilemedi, bilinmiyor. „Bitti“ doğrulandı demek değildir; commit ve değişen dosyalar kanıt olarak gösterilir, kontrol ettiğini kullanıcı söyler.
+
 ## Kaynaklar
 
 „Sorunca“: yalnız kullanıcı sohbette sorduğunda, ilgili parçası, gizli bilgi süzgecinden geçerek.
@@ -310,6 +319,11 @@ Anahtarlar, toplantı dizini ve telefon kayıtları yedekte yoktur. Anahtarlar y
 | Claude.ai dışa aktarımında arama | Prova, uydurma arşivle; gerçek dosya yok |
 | Silinen bilginin geri gelmemesi, aynı işin iki kaynakta görülmesi, yanlış kapatmayı geri alma | Test |
 | Türkçe, İngilizce ve Almanca görüntü okuma | Paketler 31.12.2026'da kuruldu, örnek görüntüler okundu (Almancada bir harf yanlış); gerçek bir ekte henüz görülmedi |
+
+| Hesaplar ve geçmişe dönük soru (`count_up`) | Prova: gerçek verinin kopyasında altısı da çalıştı. Faturaların çoğu kullanıcının adına değil ya da tutarı okunamıyor; harcama toplamı bu yüzden küçük bir kısmı kapsar |
+| Yarıda kalan dış işlem | Test: eski kod aynı maili iki kez gönderiyordu, yeni kod onay bekliyor |
+| Claude Code'a verilen işin kalıcı kaydı | Test; canlıda henüz iş verilmedi |
+| Günlük hayat senaryoları (`sentient bench assistant`) | Uydurma veri: 16/16; model cevabı değil, araçların verdiği bilgi ölçülür |
 
 ### Bilinen zayıflıklar
 

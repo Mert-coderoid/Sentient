@@ -154,6 +154,16 @@ async def test_a_restart_in_the_middle_of_a_question_forgets_no_time(app, local,
     assert await away._used("ms:away", NOW + timedelta(days=1)) == 0
 
 
+async def test_papers_waiting_for_the_local_model_are_in_the_report(app, away, monkeypatch):
+    async def rows(limit):
+        return [{"first_seen": "2026-12-03T00:00:00"}, {"first_seen": "2026-12-01T00:00:00"}]
+
+    monkeypatch.setattr(app.documents, "_deep_rows", rows)
+    monkeypatch.setattr(app.documents, "_open", True)
+    got = (await away.queues(NOW))["documents"]
+    assert (got["waiting"], got["oldest"]) == (2, "2026-12-01")
+
+
 async def test_the_report_says_what_waits_and_how_long_it_will_take(app, local, away):
     q = (await away.queues(NOW))["meetings"]
     assert (q["waiting"], q["oldest"], q["seconds_each"], q["days_left"]) == (6, str((NOW - timedelta(days=2)).date()), None, None)

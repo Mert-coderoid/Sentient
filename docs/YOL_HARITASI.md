@@ -20,7 +20,6 @@ Durum: 01.01.2027. Yapılanların ayrıntısı ve doğrulama basamakları [KISIS
 
 | İş | Hazır olan | Eksik olan |
 |---|---|---|
-| Ekran yongasının yerel modele açılması | Ayar hazır; olmazsa işlemciyle sürer | Kullanıcının bilgisayar parolası |
 | SMS geçmişi | Okuma, kişi adları, eleme, bildirimle birleştirme | Kullanıcının kararı (`handset.sms_app`) |
 | NotebookLM | Hazır araçlar incelendi | Google'a veri göndermek ayrı karar; kalite ve hız ancak oturum açılınca ölçülür |
 | Dosya taşıma ve adlandırma | Önizleme, geri alma | Her liste için ayrı onay |
@@ -40,6 +39,9 @@ Durum: 01.01.2027. Yapılanların ayrıntısı ve doğrulama basamakları [KISIS
 - **Görev takibi:** plan, onay ve sonuç bildirimi testte; gerçek bir görev henüz görülmedi.
 - **Windows envanteri:** bağlantı yok. Telefonun ve bu bilgisayarın fotoğraf ve video sayımı 01.01.2027'de yapıldı.
 - **Belgelerin okunması:** canlıda açık. Bilgisayar kullanılırken her turda az sayıda dosya okunur, boşta hızlanır.
+
+- **Belgelerin yakından okunması:** yerel modelin belge sırası 01.01.2027'de günlük sınır dolduğu için henüz başlamadı; `sentient report` artık belge kuyruğunu da gösterir.
+- **Değerlendirme:** `sentient bench assistant` uydurma bir hayatla 16 senaryoyu ücretsiz sınar, `--live` gerçek kullanımı sayar. Sonnet'in cevapları ölçülmedi; `--model` ücretlidir ve onay ister.
 
 ## Gerçek kullanımda henüz doğrulanmayanlar
 
@@ -89,6 +91,10 @@ Yonga işi sekiz kat kısaltıyor ve bilgisayarı ısıtmıyor; çizim hızı d�
 | Odoo proje zekâsı | Açık görevler zaten okunuyor; müşteri sistemine yeni erişim gerekir | Erişim kapsamı onaylanınca |
 | Belge karşılaştırma | Sürümler saklanıyor, yan yana gösteren ekran yok | Kullanıcı isterse |
 | Arama modelini değiştirmek (EmbeddingGemma 2) | 81 soruda MRR 0,859, bugünkü modelde 0,839; fark ölçüm hatasının içinde. Ekran yongasında dizinlemesi daha yavaş | Daha büyük bir ölçümde açık fark çıkarsa |
+| Ayrı grafik veritabanı, GraphRAG, Graphiti | Canlıda birkaç yüz ilişki var; SQLite'ta dayanaklı ilişki ve geçmişe dönük soru yetiyor. İkisi de kayıt başına model çağırır | İlişkiler üzerinden çok adımlı bir soru cevapsız kalırsa |
+| Dışarıdan iş akışı motoru (Temporal, DBOS) | Yarıda kalan işlem, onay ve tekrar koruması Sentient'in kendi görev günlüğüyle çözüldü | Birden çok bilgisayarda görev yürütülürse |
+| Modelin yazdığı SQL | `count_up` altı hazır hesap yapar; serbest SQL süzgeci ve gizlilik sınırlarını atlatabilir | Hazır hesapların yetmediği gerçek sorular birikirse |
+| „Diğer“ belgelere yerel modelle tür vermek | Türü kesin 20 belgede 15 doğru; „diğer“ için doğruluğu gösterecek etiket yok | Kullanıcı birkaç türü düzeltince |
 | Android paylaş menüsü | Yukarıdaki HTTPS kararına bağlı | Karardan sonra |
 | Anlamla görsel arama | Ek model ve işlemci yükü; önce görüntüdeki metin yeterli mi görülmeli | Görüntü klasörleri okununca |
 | Veri şeffaflığı ekranı | Asistan hangi kaynağı gördüğünü söyleyebiliyor, günlük harcama kaydı var | Kullanıcı ayrı ekran isterse |

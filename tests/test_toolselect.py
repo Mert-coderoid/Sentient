@@ -312,6 +312,18 @@ async def test_what_the_user_turned_on_about_themselves_is_offered_in_any_langua
     assert {"work_recent", "sessions_search", "terminal_run"} <= set(names) and len(names) <= 9
 
 
+async def test_exact_figures_are_at_hand_for_a_question_in_any_language():
+    o = owner()
+    o.config.chat.max_tools_cloud = 18
+    o.registry.register(plugin("everything", "everything about the user", "find_everywhere", "open_source", "my_sources", "count_up"))
+    o.registry.register(plugin("folders", "notes, documents", "folder_search", "folder_read"))
+    o.registry.register(plugin("worklog", "recent work", "work_recent", "sessions_search"))
+    o.registry.register(plugin("duties", "open duties", "open_duties"))
+    o.registry.register(plugin("terminal", "commands", "terminal_run"))
+    names = await ToolSelector(o).select("Garantisi yaklaşan ürünlerim hangileri?", model="anthropic/claude-sonnet-5-6")
+    assert names is not None and "count_up" in names and len(names) <= 18
+
+
 def with_usual_tools(budget: int) -> SimpleNamespace:
     o = owner(budget_local=budget)
     o.registry.register(plugin("folders", "notes, documents", "folder_search", "folder_read"))

@@ -1273,6 +1273,8 @@ class SignalService(Service):
             f" UNION ALL SELECT 'memory', COUNT(*), MIN(at) FROM signal_verdicts WHERE {ledger.WAITS_TO_COMPARE}") if r["n"]}
         if (notes := await self.app.meeting_texts.parts_to_read(self._now_local(now).date()))[0]:
             waits["meetings"] = notes
+        if (papers := await self.app.documents.to_read_closely())[0]:
+            waits["documents"] = papers
         done = {name[5:]: n for name, n in counts.items() if name.startswith("read:")} | {r["lane"]: r["n"] for r in await store.fetchall(
             "SELECT 'notes' AS lane, COUNT(*) AS n FROM signal_verdicts WHERE key LIKE 'line:%' AND waited_s IS NOT NULL AND at >= ?"
             " UNION ALL SELECT 'talks', COUNT(*) FROM talk_messages WHERE judged_at >= ?"
