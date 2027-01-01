@@ -10,6 +10,7 @@ import subprocess
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import get_args
 
 import pytest
 from fastapi.testclient import TestClient
@@ -19,6 +20,7 @@ from sentient.app import SentientApp
 from sentient.ask_tools import find_everywhere, open_source
 from sentient.gateway import mcp_token
 from sentient.gateway.app import create_app
+from sentient.gateway.routes import find as find_routes
 from sentient.signals import readers
 from sentient.worklog import readers as wl
 from sentient.worklog.readers import Unavailable
@@ -124,6 +126,12 @@ async def test_notes_tasks_and_commits_are_found_and_opened(work):
     assert "journal.md" in texts[("commit", "Build shelves")]
     for where in ({"note": "n9"}, {"task": 99}, {"commit": ["garden", "--output=x"]}, {"commit": ["elsewhere", "0123456"]}):
         assert await work.find.original(where) is None
+
+
+async def test_the_screen_may_ask_for_every_source_there_is(app):
+    page = (Path(__file__).parent.parent / "desktop/src/features/find/find.ts").read_text(encoding="utf-8")
+    there = set(app.find.sources)
+    assert there == set(get_args(find_routes.Source)) == set(re.findall(r"'(\w+)'", page.split("GROUPS: FoundSource[][] =")[1].split("\n")[0]))
 
 
 async def test_a_chat_gets_no_note_task_or_commit_that_is_kept_back(work):

@@ -13,7 +13,7 @@ from sentient.worklog.readers import Unavailable
 
 router = APIRouter(prefix="/api/find", tags=["find"], dependencies=AUTH)
 
-Source = Literal["file", "memory", "duty", "event", "calendar", "chat", "meeting", "phone", "session", "mail", "document"]
+Source = Literal["file", "memory", "duty", "event", "calendar", "chat", "meeting", "phone", "session", "mail", "document", "note", "task", "commit"]
 
 
 class FindBody(BaseModel):  # in the body: words in an address would end up in logs
