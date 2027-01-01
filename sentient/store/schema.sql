@@ -62,6 +62,13 @@ CREATE INDEX IF NOT EXISTS idx_messages_event_time ON messages(created_at) WHERE
 -- ... and a message's copies in forked chats (#188)
 CREATE INDEX IF NOT EXISTS idx_messages_copied ON messages(copied_from) WHERE copied_from IS NOT NULL;
 
+-- What an MCP server really answered to a call whose tool has a page of its own (#190): the page gets it whole, the model
+-- gets the shortened text in ``messages``. Goes with its message.
+CREATE TABLE IF NOT EXISTS app_results (
+    message_id    TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    result        TEXT NOT NULL
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
     content, content='messages', content_rowid='rowid'
 );
@@ -103,6 +110,7 @@ CREATE TABLE IF NOT EXISTS facts (
     scope           TEXT NOT NULL DEFAULT 'personal',       -- personal | work | always | a project's name (#155)
     recall_count    INTEGER NOT NULL DEFAULT 0,             -- times recalled into a prompt (dreaming promotes them)
     last_recalled_at TEXT,
+    recall_keys     TEXT NOT NULL DEFAULT '[]',             -- JSON: a short hash per different question it came up for (#181)
     merged_into     INTEGER,                                -- the memory the nightly tidy-up merged this one into (#353)
     merged_at       TEXT,                                   -- kept for undo
     merged_by       TEXT,

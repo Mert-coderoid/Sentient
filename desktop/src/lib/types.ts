@@ -1221,7 +1221,24 @@ export interface UserInterjectionEvent extends TurnScoped {
   type: 'user_interjection'
   text: string
 }
-export type ToolProgressKind = 'stdout' | 'stderr' | 'status' | 'frame' | 'subagent'
+export type ToolProgressKind = 'stdout' | 'stderr' | 'status' | 'frame' | 'subagent' | 'question'
+
+/** One field of a question an MCP server asks during a tool call (#579). */
+export interface QuestionField {
+  name: string
+  label: string
+  help: string
+  kind: 'text' | 'number' | 'integer' | 'boolean' | 'choice' | 'choices'
+  required: boolean
+  default?: string | number | boolean | string[]
+  options?: { value: string; label: string }[]
+  /** Smallest and largest number, length or count of choices. */
+  min?: number
+  max?: number
+  format?: 'email' | 'uri' | 'date' | 'date-time'
+}
+
+export type QuestionStatus = 'waiting' | 'answered' | 'declined' | 'expired'
 /** §10 Streaming output of long tools (code runs, browser, subagents) before their `tool_result`. */
 export interface ToolProgressEvent extends TurnScoped {
   type: 'tool_progress'
@@ -2143,6 +2160,17 @@ export interface McpToolInfo {
   risk: Risk
   /** The risk is decided per call from the tools it runs (Composio's multi-execute). Older engines leave it out. */
   per_call?: boolean
+  /** Its results come with a page of the server's own (MCP Apps). */
+  app?: boolean
+}
+
+export interface McpAppPage {
+  html: string
+  server: string
+  /** Web addresses the page may talk to, and load scripts, styles and pictures from. */
+  connect: string[]
+  resources: string[]
+  border: boolean
 }
 
 /** One tool in a server's safety check (#146). */
@@ -2887,6 +2915,37 @@ export interface SkillVetFinding extends SkillLintFinding {
   file?: string
 }
 
+/** A ready task of the gallery (#184). `prompt` has `{id}` where a blank goes. */
+export interface TaskTemplate {
+  id: string
+  category: string
+  icon: string
+  title: string
+  summary: string
+  prompt: string
+  blanks: Array<{ id: string; label: string; value?: string; example?: string }>
+  needs: TaskFileApp[]
+}
+
+export interface TaskFileApp {
+  id: string
+  name: string
+  connected: boolean
+}
+
+export interface TaskFileBody {
+  text: string
+  filename: string
+  accept_risk?: boolean
+}
+
+/** What a task file would add. */
+export interface TaskFileCheck {
+  task: Pick<Task, 'name' | 'description' | 'priority' | 'schedule' | 'plan' | 'script'>
+  vetting: SkillVetting
+  apps: TaskFileApp[]
+}
+
 export interface SkillVetting {
   verdict: VetVerdict
   /** One plain sentence for the top of the report. */
@@ -2898,7 +2957,7 @@ export interface SkillVetting {
   programs: string[]
   hash: string
   scanner: string
-  source: 'link' | 'hermes' | 'learn' | 'shown' | string | null
+  source: 'link' | 'file' | 'hermes' | 'learn' | 'shown' | string | null
   /** The web address or Hermes folder it came from (for `learn`: the page, file or folder it was learned from). */
   origin: string | null
   imported_at?: ISODate
@@ -3327,6 +3386,28 @@ export interface Dream {
   stats: Partial<DreamStats>
   journal_md: string
   error: string | null
+  /** What it did to your memories, in order (#181). Empty once it's too old to undo. */
+  changes?: DreamChange[]
+}
+
+export interface DreamChange {
+  id: number
+  kind: 'merged' | 'language' | 'contradiction' | 'promoted'
+  fact_id: number
+  /** The memory that stayed. */
+  text: string
+  /** The memories it replaced, or its own words before. */
+  others: string[]
+  undone_at: ISODate | null
+  can_undo: boolean
+  /** Why it can't be undone any more. */
+  reason: 'changed' | 'expired' | null
+}
+
+export interface DreamUndone {
+  dream: Dream
+  undone: number
+  skipped: Array<{ id: number; reason: 'changed' | 'expired' }>
 }
 
 // ============================================================================ §16 Webhooks and change feeds

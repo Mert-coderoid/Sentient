@@ -10,8 +10,11 @@ import { ApprovalCard } from './ApprovalCard'
 import { asRecord, DeclinedText, StatusGlyph } from './cards/bits'
 import { CodeRunCard } from './cards/CodeRunCard'
 import { isSubagentTool, SubagentCard } from './cards/SubagentCard'
+import { McpApp } from './cards/McpApp'
+import { ShownCard } from './cards/ShownCard'
 import { TerminalCard } from './cards/TerminalCard'
 import { asHandOff, HandOffCard } from './HandOffCard'
+import { QuestionCard } from './QuestionCard'
 import { UndoCard } from './UndoCard'
 import { openDocument } from '../documents/open'
 import { FileChip } from '../files/FileChip'
@@ -42,7 +45,12 @@ function GenericToolCard({
   const preview = fileName || (tool.name === 'document_create' && typeof tool.arguments?.name === 'string' ? tool.arguments.name : argsPreview(tool.arguments))
   const hasResult = tool.result !== undefined && tool.result !== null && tool.result !== ''
   const handOff = asHandOff(tool.result)
-  const label = fileName
+  // a call you allowed keeps awaiting_approval until its result, and may ask in that time
+  const live = !['done', 'error', 'denied', 'cancelled'].includes(tool.status)
+  const asks = live && tool.progress?.questions?.some((q) => q.status === 'waiting')
+  const label = asks
+    ? 'Waiting for your answer'
+    : fileName
     ? 'Would write'
     : toolStatusLabel(tool.name, tool.status) ?? (running ? meta.running : handOff ? 'Prepared for you' : meta.done)
 
@@ -138,6 +146,7 @@ function GenericToolCard({
       </div>
       {approval && <ApprovalCard approval={approval} onRespond={onApprove} />}
       {tool.undo && <UndoCard undo={tool.undo} />}
+      {tool.progress?.questions?.map((q) => <QuestionCard key={q.questionId} question={live || q.status !== 'waiting' ? q : { ...q, status: 'expired' }} />)}
       {handOff && <HandOffCard handOff={handOff} />}
     </div>
   )
@@ -154,6 +163,8 @@ export function ToolCallCard({ tool, approval, onApprove, problem }: { tool: Too
       <TerminalCard tool={tool} />
     ) : isSubagentTool(tool.name) ? (
       <SubagentCard tool={tool} />
+    ) : tool.name === 'show_card' && cardShows(tool, approval) ? (
+      <ShownCard tool={tool} />
     ) : null
   if (special) {
     return (
@@ -169,10 +180,18 @@ export function ToolCallCard({ tool, approval, onApprove, problem }: { tool: Too
     <div className="space-y-2">
       <GenericToolCard tool={tool} approval={approval} onApprove={onApprove} problem={problem} />
       <DeviceMedia tool={tool} />
+      {tool.name.startsWith('mcp_') && <McpApp tool={tool} />}
       <MadeFile tool={tool} />
       <ShownDocument tool={tool} />
     </div>
   )
+}
+
+/** A card that runs, or that the assistant was told is shown. One it asked for first runs as soon as you say yes. */
+function cardShows(tool: ToolCallView, approval?: ApprovalView): boolean {
+  if (typeof tool.arguments?.html !== 'string') return false
+  if (tool.status === 'done') return asRecord<{ shown?: boolean }>(tool.result)?.shown === true
+  return tool.status === 'running' || (tool.status === 'awaiting_approval' && !!approval && !['pending', 'deny', 'expired'].includes(approval.status))
 }
 
 /** The file `document_create` or `file_write` made, to look at in one press (#183). */

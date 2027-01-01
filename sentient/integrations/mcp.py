@@ -22,6 +22,7 @@ the first time they connect (``meta.mcp_review_baseline``).
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import functools
 import hashlib
@@ -34,9 +35,11 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlsplit
 
+from sentient import cards
 from sentient.integrations import mcp_vet
 from sentient.integrations.base import IntegrationError, JsonSchemaTool
 from sentient.integrations.common import delete_secret, load_secret_json, store_secret_json
+from sentient.integrations.mcp_ask import _ASKING, ANSWER_S, Asking, Questions, within
 from sentient.integrations.mcp_auth import (
     SERVER_URL_KEY,
     KeychainTokenStorage,
@@ -66,6 +69,8 @@ log = logging.getLogger(__name__)
 
 MAX_TOOL_NAME = 64
 CONNECT_TIMEOUT_S = 30
+APP_MIME = "text/html;profile=mcp-app"
+MAX_APP_PAGE = 5_000_000
 MIN_BACKOFF_S = 2.0
 MAX_BACKOFF_S = 300
 SIGN_IN_TTL_S = 15 * 60
@@ -143,6 +148,9 @@ class ServerConn:
     plugin: MCPServerPlugin | None = None
     listed: list = field(default_factory=list)  # the tools the server listed on its last connection
     review: dict | None = None  # the safety check of those tools (#146)
+    pages: dict[str, str] = field(default_factory=dict)  # tool name -> the ui:// page that shows its results (#190)
+    app_tools: dict[str, JsonSchemaTool] = field(default_factory=dict)  # what those pages may call, by the server's name
+    calls: list[Asking | None] = field(default_factory=list)  # the tool calls running now, for a question from it (#579)
 
 
 def _risk_for(tool: Any) -> Risk:
@@ -220,6 +228,35 @@ def _slug_call_risk(base: Risk, arguments: dict, ctx: Any) -> Risk | None:
     return Risk.read if risk == Risk.read else max(risk, base)
 
 
+def _ui_of(tool: Any) -> tuple[str, bool, bool]:
+    """MCP Apps (#190): the ``ui://`` page of a tool, and whether the model and the page may call it."""
+    meta = getattr(tool, "meta", None)
+    meta = meta if isinstance(meta, dict) else {}
+    ui = meta.get("ui") if isinstance(meta.get("ui"), dict) else {}
+    uri = ui.get("resourceUri") or meta.get("ui/resourceUri")
+    who = ui.get("visibility") if isinstance(ui.get("visibility"), list) else ["model", "app"]
+    return (uri if isinstance(uri, str) and uri.startswith("ui://") else ""), "model" in who, "app" in who
+
+
+def _apps_extension() -> Any:
+    """Tells a server that Sentient can show its pages."""
+    from mcp.client.extension import ClientExtension
+
+    class Apps(ClientExtension):
+        identifier = "io.modelcontextprotocol/ui"
+
+        def settings(self) -> dict[str, Any]:
+            return {"mimeTypes": [APP_MIME]}
+
+    return Apps()
+
+
+class ForPage(dict):
+    """A result whose tool has a page: the model reads the dict, the page gets ``for_page``, the server's answer whole."""
+
+    for_page: str
+
+
 def _result_to_json(result: Any) -> dict:
     texts: list[str] = []
     for block in getattr(result, "content", None) or []:
@@ -261,6 +298,7 @@ class MCPManager:
     def __init__(self, mgr: IntegrationManager):
         self.mgr = mgr
         self.servers: dict[str, ServerConn] = {}
+        self.questions = Questions()  # what servers are asking the user right now (#579)
         self._flows: dict[str, SignInFlow] = {}  # OAuth state -> browser sign-in in progress
         self.http_transport: Any = None  # tests: an httpx2 transport for remote servers
         self._locks: dict[str, asyncio.Lock] = {}
@@ -896,18 +934,36 @@ class MCPManager:
             headers = {str(k): str(v) for k, v in (load_json(headers_secret(name)) or {}).items()}
             async with (
                 httpx2.AsyncClient(
-                    timeout=httpx2.Timeout(30.0, read=300.0), headers=headers, auth=auth,
+                    # an older server asks the user on the open response of a call (#579), and waits there for the answer
+                    timeout=httpx2.Timeout(30.0, read=300.0 + ANSWER_S), headers=headers, auth=auth,
                     transport=self.http_transport, event_hooks={"response": [on_response]},
                 ) as http,
-                Client(streamable_http_client(url, http_client=http), read_timeout_seconds=timeout) as client,
+                Client(streamable_http_client(url, http_client=http), read_timeout_seconds=timeout,
+                       extensions=[_apps_extension()], **self._asks(name)) as client,
             ):
                 yield client
             return
         env = dict(spec.get("env") or {})
         env.update(load_secret_json(f"mcp:{name}") or {})
         params = StdioServerParameters(command=spec["command"], args=list(spec.get("args") or []), env=env or None)
-        async with Client(params, read_timeout_seconds=timeout) as client:
+        async with Client(params, read_timeout_seconds=timeout, extensions=[_apps_extension()],
+                          **self._asks(name)) as client:
             yield client
+
+    def _asks(self, name: str) -> dict[str, Any]:
+        """A server may ask the user something during a tool call (#579): forms only, never a page to open."""
+        from mcp.types import ElicitationCapability, ElicitResult
+
+        async def ask(_context: Any, params: Any) -> ElicitResult:
+            asking = _ASKING.get()
+            if asking is None:  # an older server asks over the open connection, without saying for which call
+                conn = self.servers.get(name)
+                asking = conn.calls[0] if conn is not None and len(conn.calls) == 1 else None
+            action, content = await self.questions.ask(
+                name, getattr(params, "message", ""), getattr(params, "requested_schema", None), asking)
+            return ElicitResult(action=action, content=content)
+
+        return {"elicitation_callback": ask, "elicitation_capabilities": ElicitationCapability()}
 
     def _stored_sign_in(self, name: str, url: str) -> SentientOAuthProvider:
         """OAuth for background connections: uses and refreshes the stored sign-in, never opens a browser."""
@@ -1006,6 +1062,8 @@ class MCPManager:
         tools: list[JsonSchemaTool] = []
         described: list[dict] = []
         used: set[str] = set()
+        conn.pages, conn.app_tools = {}, {}
+        pages: dict[str, str] = {}
         pid = plugin_id_for(conn.name)
         for t in mcp_tools:
             name = mcp_tool_name(conn.name, t.name)
@@ -1013,10 +1071,11 @@ class MCPManager:
                 continue
             used.add(name)
             risk = _risk_for(t)
+            page, for_model, for_app = _ui_of(t)
             jt = JsonSchemaTool(
                 name=name,
                 description=(t.description or getattr(t, "title", None) or t.name)[:1024],
-                fn=self._caller(conn, t.name),
+                fn=self._caller(conn, t.name, page=bool(page and for_model)),
                 input_schema=dict(getattr(t, "input_schema", None) or {}),
                 risk=risk,
                 plugin=pid,
@@ -1028,9 +1087,15 @@ class MCPManager:
             if _runs_slugs(jt.input_schema):  # runs other tools: judged per call, whatever its hints say (#141)
                 jt.risk_fn = functools.partial(_slug_call_risk, risk)
                 jt.exfiltrates = True
+            if for_app:
+                conn.app_tools[t.name] = jt
+            if not for_model:  # only the server's own page uses it
+                continue
+            if page:
+                pages[name] = page
             tools.append(jt)
             described.append({"name": name, "mcp_name": t.name, "description": jt.description, "risk": risk.name,
-                              "per_call": jt.risk_fn is not None})
+                              "per_call": jt.risk_fn is not None, "app": bool(page)})
         plugin = MCPServerPlugin(conn.name, tools)
         reg = self.app.registry
         plugin.tools = [t for t in tools if not reg.has_tool(t.name)]
@@ -1038,8 +1103,10 @@ class MCPManager:
             reg.register(plugin)
         except ValueError as exc:
             log.warning("mcp server %s tools not registered: %s", conn.name, exc)
+            conn.app_tools = {}
             return
         conn.plugin = plugin
+        conn.pages = {t.name: pages[t.name] for t in plugin.tools if t.name in pages and reg.has_tool(t.name)}  # not a name another server has
         conn.tools = [d for d in described if any(t.name == d["name"] for t in plugin.tools)]
 
     def _unregister(self, conn: ServerConn) -> None:
@@ -1051,20 +1118,93 @@ class MCPManager:
             reg.unregister(plugin.id)
         conn.plugin = None
 
-    def _caller(self, conn: ServerConn, mcp_name: str):
+    # ---- MCP Apps (#190): a server's own page for a tool's results, shown in a frame of its own (``sentient.cards``)
+    def _app_conn(self, tool_name: str) -> ServerConn:
+        for conn in self.servers.values():
+            if tool_name in conn.pages and conn.client is not None and conn.status == "connected":
+                return conn
+        raise LookupError("This app isn't connected right now.")
+
+    async def app_page(self, tool_name: str) -> dict:
+        conn = self._app_conn(tool_name)
+        try:
+            result = await conn.client.read_resource(conn.pages[tool_name])
+        except Exception as exc:
+            if _looks_disconnected(exc):
+                conn.broken.set()
+            raise LookupError("The app didn't send its page.") from exc
+        for part in getattr(result, "contents", None) or []:
+            if str(getattr(part, "mime_type", "") or "").replace(" ", "").lower() != APP_MIME:
+                continue
+            html = getattr(part, "text", None)
+            if html is None:
+                with contextlib.suppress(ValueError):
+                    html = base64.b64decode(getattr(part, "blob", None) or "").decode("utf-8", errors="replace")
+            if not html or len(html) > MAX_APP_PAGE:
+                raise LookupError("The app's page is empty or too large.")
+            meta = getattr(part, "meta", None)
+            ui = meta.get("ui") if isinstance(meta, dict) and isinstance(meta.get("ui"), dict) else {}
+            csp = ui.get("csp") if isinstance(ui.get("csp"), dict) else {}
+            return {"html": html, "server": conn.name, "connect": await cards.on_the_web(csp.get("connectDomains")),
+                    "resources": await cards.on_the_web(csp.get("resourceDomains")), "border": ui.get("prefersBorder") is not False}
+        raise LookupError("The app didn't send a page Sentient can show.")
+
+    async def app_call(self, tool_name: str, mcp_name: str, arguments: dict) -> dict:
+        """The page of ``tool_name`` calls a tool of its own server: only a look-up. Anything else is for the user to ask
+        Sentient, where the usual questions come first."""
+        conn = self._app_conn(tool_name)
+        tool = conn.app_tools.get(mcp_name)
+        if tool is None:
+            raise LookupError("This app has no such tool, or its page may not use it.")
+        if tool.risk != Risk.read or tool.risk_fn is not None:
+            raise PermissionError("An app in the chat can only look things up. Ask Sentient to do this instead.")
+        if self.app.registry.is_disabled(tool):
+            raise PermissionError("This tool is turned off in Sentient.")
+        if self.app.approvals.is_never(tool):
+            raise PermissionError("You told Sentient never to use this tool.")
+        if self.app.approvals.needs_approval(tool, None, risk=Risk.read):  # an "ask" rule, or Sentient asks for everything
+            raise PermissionError("Sentient asks you before it uses this tool. Ask Sentient to do this instead.")
+        conn.calls.append(None)  # a question of its own has nobody to go to, and isn't the chat's other call's
+        try:
+            result = await conn.client.call_tool(
+                mcp_name, arguments, read_timeout_seconds=float(self.app.config.integrations.mcp_timeout_s))
+        except Exception as exc:
+            if _looks_disconnected(exc):
+                conn.broken.set()
+            return {"content": [{"type": "text", "text": _err(exc)}], "isError": True}
+        finally:
+            conn.calls.remove(None)
+        return result.model_dump(mode="json", by_alias=True, exclude_none=True)
+
+    def _caller(self, conn: ServerConn, mcp_name: str, page: bool = False):
         async def call(ctx: ToolContext, **arguments: Any) -> Any:
             client = conn.client
             if client is None or conn.status != "connected":
                 return {"error": f"The MCP server '{conn.name}' isn't connected right now ({conn.error or conn.status})."}
             timeout = float(self.app.config.integrations.mcp_timeout_s)
+            asking = Asking(ctx, time.monotonic() + timeout)
+            token = _ASKING.set(asking)
+            conn.calls.append(asking)
             try:
-                result = await client.call_tool(mcp_name, arguments, read_timeout_seconds=timeout)
+                # an older server waits for the answer inside this one request, so its own limit leaves room for it
+                result = await within(
+                    client.call_tool(mcp_name, arguments, read_timeout_seconds=timeout + ANSWER_S), asking)
             except Exception as exc:
                 msg = _err(exc)
                 if _looks_disconnected(exc):
                     conn.broken.set()
-                return {"error": f"MCP server '{conn.name}' failed: {msg}"}
-            return _result_to_json(result)
+                return asking.finish({"error": f"MCP server '{conn.name}' failed: {msg}"}, conn.name)
+            finally:
+                _ASKING.reset(token)
+                conn.calls.remove(asking)
+                self.questions.close(asking)
+            out = asking.finish(_result_to_json(result), conn.name)
+            if page:
+                whole = result.model_dump_json(by_alias=True, exclude_none=True)
+                if len(whole) <= MAX_APP_PAGE:
+                    out = ForPage(out)
+                    out.for_page = whole
+            return out
 
         return call
 

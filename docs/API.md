@@ -35,7 +35,7 @@ All carry `session_id` and `turn_id`.
 | `thinking_delta` | `text` |
 | `text_delta` | `text` |
 | `tool_call` | `call_id`, `name`, `arguments` |
-| `tool_progress` | `call_id`, `name`, `kind: stdout\|stderr\|status\|frame\|subagent`, `text?`, `image?`, `data?` (section 10) |
+| `tool_progress` | `call_id`, `name`, `kind: stdout\|stderr\|status\|frame\|subagent\|question`, `text?`, `image?`, `data?` (section 10) |
 | `tool_result` | `call_id`, `name`, `result`, `is_error`, `duration_ms` (a call the user declined has `result: {error, declined: true}`; a call a "Hand it to me" rule handed to the user has `result: HandOff`, section 2, #140), `check?: OutcomeCheck` (what code found the call really did, section 4 "Checking the outcome", #165; absent for calls that aren't checked) |
 | `approval_request` | `approval_id`, `call_id`, `name`, `arguments`, `risk: read\|write\|send\|exec` (effective risk), `reason` (a short plain label for the card: `risk_label` when it says more than the risk itself, such as `"Purchase"` or `"Unlocks a door"`, else `""`; never the tool's description, which is written for the model, #398), `risk_label?`, `target?`, `untrusted?` (section 10), `warning?` (what a second look found off, #143, or the card, bank or ID numbers in the call, masked, #575; section 10), `choices?: string[]` (the answers offered, in order, section 2 "Scoped answers"), `grant_minutes?` (how long `allow_timed` lasts), `preview?: ActionPreview` (what will be sent or changed, the way a person reads it, section 10, #142) |
 | `undo_window` | `undo_id`, `call_id`, `name`, `seconds`, `until` (ISO time it ends), `preview?: ActionPreview`: an email, message or post waits `seconds` before it runs, so it can still be undone (section 10, #142). Its `tool_result` follows when the window ends; after Undo that result is `{error, undone: true}` and nothing was sent |
@@ -467,6 +467,10 @@ accept or loosen a rule.
   /api/approvals/grants/{id}`: section 2.
 - `POST /api/undo` `{undo_id, action: "undo"|"send_now"}` → `{done: true, action}`: the REST form of `undo.respond`
   (section 10, "Previews, undo windows and the trash"); 404 when nothing is waiting with that id.
+- `POST /api/questions` `{question_id, action: "accept"|"decline", content?: {field name: value}}` → `{done: true}`: the
+  user's answer to what an MCP server asks during a tool call ("A server's question", section 5). `content` is for `accept`.
+  404 when nothing is waiting with that id (answered already, too late, or the chat was stopped); 422 with a plain
+  `detail` when a field is missing or doesn't fit, and the question stays open.
 
 ### Files (attachments + assistant outputs)
 - `POST /api/files` multipart `file`, optional form field `source: "upload"|"screen"|"selection"` (default `upload`) →
@@ -1063,6 +1067,16 @@ A run that called no tool and answers nothing still fails. Chat replies (`done.c
 - `GET /api/tasks` → `[Task]`
 - `GET /api/tasks/{id}` → `Task`
 - `POST /api/tasks` `{prompt, is_swarm?: bool, assignee?: "ai", model?, browser_profile?, memory_scope?}` → `Task` (status `planning`; refinement + planning continue in the background and arrive as `task.updated`)
+- `GET /api/tasks/templates` → `[{id, category, icon, title, summary, prompt, blanks: [{id, label, value?, example?}],
+  needs: [{id, name, connected}]}]`: the ready tasks of the gallery ("Task files and ready tasks" below)
+- `GET /api/tasks/{id}/file` → `{filename, text}`: the task as a file to pass on. 409 with a plain
+  `detail` when the file couldn't be opened again: parallel agents, a task that is too long, a check script that does
+  what one from outside may not
+- `POST /api/tasks/file/check` `{text, filename}` → `{task: {name, description, priority, schedule, plan, script}, vetting,
+  apps: [{id, name, connected}]}`: what a task file would add, with its safety check. Saves nothing. 400 with a plain
+  reason when it isn't a task file
+- `POST /api/tasks/file` `{text, filename, accept_risk?: bool}` → `Task`: add it. 409 when the check says `high` and
+  `accept_risk` isn't true
 - `POST /api/tasks/preview` `{prompt}` → `{name, description, priority, schedule}` (v2 generate-plan)
 - `PATCH /api/tasks/{id}` any of `{name, description, priority, schedule, plan, enabled, status, model, script, browser_profile, memory_scope, deliver_to, notepad, keep_running, setup}` → `Task`
   (`setup`: the routine's checklist answers, see "Setup checklist" below; 400 for a one-off task or a value it can't take)
@@ -1155,6 +1169,19 @@ Behaviour notes:
 - Disconnecting an integration sets `enabled: false` on tasks whose plan or trigger uses it (instead of v2's delete) and sends a notification.
 
 ### Try it first (#142, ADR 0026)
+**Task files and ready tasks** (#184, `sentient/tasks/share.py`). A task file (`<name>.task.json`) is JSON:
+`{"sentient_task": 1, name, instructions, priority?, schedule?, plan?: [{tool, description}], script?: {code, condition,
+then}}`. It holds what the task is, never what it did or whose it is: no runs, notes, chat, model, browser profile, memory
+scope, delivery or time zone (the schedule runs in the time zone of whoever opens it). The window shows the whole text
+before it is saved. Opening one works like adding a skill from outside: the same rules read every text in it (`vetting`,
+with `files` `Instructions` and `Check script`; a check script is always pointed out), and the task waits as
+`approval_pending` whatever the approval settings say, or is planned first when the file has no plan. It has
+`source: "file"`, and its runs ask like those of a task another app made.
+The ready tasks are the files in `sentient/tasks/templates/`: `id`, `order`, `category`, `icon`, `title`, `summary`,
+`prompt` with `{blank}` in it, `blanks` (`value` fills the field, `example` is only shown in it) and `needs` (ids of apps).
+They are part of Sentient: the window puts the values in and sends the words to `POST /api/tasks` like typed ones. To add
+one, add a file; `tests/tasks/test_share.py` checks it.
+
 A **try run** (`POST /api/tasks/{id}/dry-run`) runs the task's plan once with every call that would send, post, buy,
 delete, change or run something noted instead of made. Look-ups (effective risk `read`) run for real, so it works on
 real data. Decided in code from each call's effective risk (`sentient/agent/dry_run.py`), after Never rules and Read
@@ -1606,6 +1633,22 @@ in Settings > Tasks (`tasks.email`):
   `oauth` and it reconnects; poll `GET /api/integrations/mcp` while `signing_in` is true. A sign-in waits at most 15
   minutes. 404 unknown server; 400 for stdio servers, a server that doesn't support sign-in (no metadata or
   registration), a server that didn't ask for one, or no answer within 30 s.
+- **A server's question** (MCP elicitation, form mode, on both the `initialize` and the 2026-07-28 protocol, #579). A tool
+  can ask the user something while it runs. In a desktop chat the call emits `tool_progress` `kind: "question"` with
+  `data: {question_id, server, message, fields, status: "waiting"}`, then `{question_id, status}` once it is `answered`,
+  `declined` or `expired` (10 minutes, or the call ended). The answer goes through `POST /api/questions`, to that server
+  only, and the model never sees the form. A field is `{name, label, help, required, kind, default?, min?, max?, format?}` with
+  `kind` `text`, `number`, `integer`, `boolean`, `choice` or `choices` (the last two with `options: [{value, label}]`).
+  `min` and `max` limit the number, the text's length or the count of choices; `format` is `email`, `uri`, `date` or
+  `date-time`. Time spent waiting for the user doesn't count toward `integrations.mcp_timeout_s`.
+  - A call that fails because the user didn't answer returns `{error, declined: true}` after Don't answer, and
+    `{error}` when time ran out; the text says so before what the server said.
+  - Outside a desktop chat (a task, a messaging app, a schedule) nobody is asked: the server gets `cancel`, and the
+    result carries `unanswered_question`, the question in words, so the model can ask the user itself.
+  - A form with a text or number field for a password, a key, a code or a card number, or with a field Sentient can't
+    show, is not shown. The server gets `cancel` and `unanswered_question` says why. Questions by link (`mode: "url"`) aren't offered.
+  - An `initialize` server doesn't say which call a question belongs to. When two of its calls run at once it gets
+    `cancel`, because Sentient can't tell which one asked.
 - `POST /api/integrations/mcp/{name}/sign-out` → server object; deletes the stored tokens (the client registration is kept)
   and cancels a pending sign-in. A server with `auth: "oauth"` then shows `needs_sign_in`.
 - Tokens are refreshed with the refresh token before they expire (60 s early) and once after a 401 before asking for a
@@ -2226,7 +2269,8 @@ deleted facts). An insight with other evidence too keeps that evidence; one the 
 - `PUT /api/memories/workspace/{soul|user|memory}` `{content}` → `{saved}`
 - `GET /api/memories/personas` → `[{id, name, description, soul_md}]` (SOUL.md presets rendered with the current assistant and user names)
 
-- `GET /api/memories/dreams?limit=`, `POST /api/memories/dreams/run`, `GET /api/memories/dreams/{id}`: see section 15.
+- `GET /api/memories/dreams?limit=`, `POST /api/memories/dreams/run`, `GET /api/memories/dreams/{id}`,
+  `POST /api/memories/dreams/{id}/undo`: see section 15.
 
 When sqlite-vec cannot load, list/topics/graph return empty data and write routes return 503.
 
@@ -2407,6 +2451,12 @@ didn't overwrite it" and `payload.user_edited: true`, and review, repair and cur
 - `GET /api/skills` → `{active: [Skill & {user_edited, can_reset, lint: [Lint finding]}], pending: [Skill & {reason, origin, proposed_at, user_edited, changed_since_proposal, lint, vetting: Vetting|null}], archived: [Skill & {lint}], broken: [{folder, state: "active|pending_review|archived", path, lint}]}`
   (`broken` lists SKILL.md files in the skills folder that can't load, with why; pending `user_edited` is about the active skill it would replace, `changed_since_proposal` means that skill changed after the proposal was drafted, so approving would undo those changes; `active` includes skills whose `state` is `stale`; a pending entry whose name also appears in `active` is a proposed update, see `/diff`; `origin` is `{session_id?, task_id?, run_id?, curator?, merged_from?, repair?: true}` or `null`)
 - `GET /api/skills/{name}` → `Skill & {body, lint, vetting: Vetting|null, user_edited?, can_reset?}` (active, else pending, else archived copy; 404 if none; `user_edited`/`can_reset` on active skills; `vetting` only for skills from outside)
+- `GET /api/skills/{name}/file` (#184) → `{filename, text}` (`<name>.SKILL.md`) or, for a skill with more files,
+  `{filename, zip}` (`<name>.skill.zip` in base64): the skill as a file to pass on. 404 unknown skill; 409 when it is
+  too large to be opened again
+- `POST /api/skills/import` with `{text, filename}` or `{zip, filename}` instead of `url` (#184) adds a skill from such a
+  file, the same way: checked, made unique by name, pending until the user approves it, `source: "file"`. 400 when it isn't
+  a skill or is too large. Files in a zip that point outside the skill's own folder, and hidden ones, are left out
 - `POST /api/skills/import` `{url}` → `Skill & {body, lint, vetting}` (pending, `author: "community"`). `url` is a
   SKILL.md address or a GitHub file, folder or repository link (`github.com/<o>/<r>/blob|tree/<ref>/<path>` and
   `github.com/<o>/<r>` read `raw.githubusercontent.com/<o>/<r>/<ref>/<path>/SKILL.md`). Only the SKILL.md is
@@ -2665,7 +2715,7 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   normal turn) and `app.agent.is_running(session_id) -> bool`.
 
 ### Tool progress, dynamic risk, parallel reads, large results
-- Chat event `tool_progress` `{call_id, name, kind: "stdout"|"stderr"|"status"|"frame"|"subagent", text?, image?, data?}`
+- Chat event `tool_progress` `{call_id, name, kind: "stdout"|"stderr"|"status"|"frame"|"subagent"|"question", text?, image?, data?}`
   streams output of long tools (code runs, browser, subagents) before their `tool_result`.
   Tools emit it through `ctx.progress(payload: dict)`; outside a chat turn it is a no-op. It may be called with or
   without `await`, and from worker threads started with `asyncio.to_thread`. Unknown `kind` becomes `status`; payload
@@ -3548,11 +3598,24 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
 - Domain event `user_model.updated` `{summary_changed: bool, insights: int (insights changed), questions: int (open questions now)}`.
 
 ### Dreams (nightly consolidation)
-- **Dream** `{id, started_at, finished_at, status: "running"|"completed"|"error", trigger: "schedule"|"manual", stats: {facts_reviewed, merged, contradictions_resolved, promoted, expired, insights_updated, languages_merged}, journal_md, error}`
+- **Dream** `{id, started_at, finished_at, status: "running"|"completed"|"error", trigger: "schedule"|"manual", stats: {facts_reviewed, merged, contradictions_resolved, promoted, expired, insights_updated, languages_merged}, journal_md, error, changes: [DreamChange]}`
   (`merged` = facts folded into another; `error` lists steps that failed while the rest completed, else `null`;
   dreams still running when the backend restarts become `error`)
 - `GET /api/memories/dreams?limit=` → `[Dream]` newest first; `POST /api/memories/dreams/run` → `Dream` (status `running`;
   returns the running dream if one is already in progress); `GET /api/memories/dreams/{id}` → `Dream` (404 missing)
+- **DreamChange** (#181) `{id, kind: "merged"|"language"|"contradiction"|"promoted", fact_id, text, others: [text],
+  undone_at, can_undo, reason: "changed"|"expired"|null}`: one change to the user's memories, in the order they
+  happened. `text` is the memory that stayed, `others` the ones it replaced (with its own words before a merge, when they
+  changed). `reason` says why an undo is no longer possible: a memory in it was edited, merged, moved to history or deleted
+  since, or a short-term memory in it would have run out by now.
+- `POST /api/memories/dreams/{id}/undo` `{change_id?}` → `{dream, undone, skipped: [{id, reason}]}`: takes back one change,
+  or every change of that dream, last first, when `change_id` is left out. Memories come back with their ids, sources,
+  topics and dates; the pairs in an undone merge or contradiction are never merged or settled by dreaming again; an undone
+  promotion counts its recalls from zero. Changes that can't be undone are skipped. 404 for an unknown dream or change,
+  409 while a dream runs. Expired memories stay gone, and the user model is not rolled back.
+- Copies kept for undo go after `dreaming.undo_days` (30), when a short-term memory in them runs out, and with the memory:
+  deleting a memory also deletes every change that holds it or a memory folded into it, and forgetting a source deletes
+  the merges that hold something it said (ADR 0041). `changes` is then shorter than `stats`.
 - Schedule: once per local day (assistant timezone) at or after `dreaming.time`, only when there was no chat turn or user
   message for `dreaming.require_idle_minutes`. Steps: merge near-duplicates (similarity ≥ `merge_similarity` and word
   overlap ≥ `merge_min_overlap`, never facts whose names/places/numbers conflict; the kept fact keeps its id), settle
@@ -3582,10 +3645,11 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
   asked again until either fact changes (meta `dreaming.language_pairs`); an unclear one is asked again next time. At
   most half of `dreaming.max_model_calls` go to this step. `stats.languages_merged` counts these merges (also in
   `merged`), and the journal names each pair. Then promote short-term
-  facts recalled ≥ `promote_min_recalls` times, purge expired, refresh the user model. Model calls for merging and
+  facts recalled ≥ `promote_min_recalls` times for ≥ `promote_min_queries` (2) different questions (the same words count
+  once, so a routine that asks the same thing every day doesn't keep a memory by itself), purge expired, refresh the user model. Model calls for merging and
   contradictions are capped by `dreaming.max_model_calls`. `journal_md` is first person ("Tonight I merged 3 duplicate
   memories into 1 ..."). A notification (kind `info`, `payload.dream_id`) is sent only when something other than expiry changed.
-- Domain event `dream.updated` → `Dream` (when it starts and when it finishes).
+- Domain event `dream.updated` → `Dream` (when it starts, when it finishes and when something in it was undone).
 - Memory flush: `FactMemory.flush_conversation(transcript, user_name) -> [{action, id, content}]` stores durable facts from
   turns about to be compressed: one extraction call over user/assistant lines (tool and system lines dropped, bounded by
   `memory.flush_max_chars`), at most `memory.flush_max_facts` facts through the normal CUD path, `memory.updated` per change.
@@ -3704,7 +3768,8 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
   outside the standard library (`requests`, `bs4`), uses `while True`, sleeps (`time.sleep`, `tools.time_sleep`), calls
   memory functions (`memory_*`) or returns `{"alert": ...}` with a `changed`/`noteworthy` condition, or reads a key the
   tool's result never has (#366; `sentient.tasks.scripts.RESULT_KEYS`/`ITEM_KEYS`: `web_fetch` →
-  `{url, title, content, truncated}`, `web_search` → `{query, provider, results: [{title, url, snippet}], note?}`,
+  `{url, title, content, truncated}`, `web_search` → `{query, provider, results: [{title, url, snippet}], note?}` (`provider`: who answered; a search without a
+  key asks `duckduckgo`, then `brave`, `mojeek` and `startpage` until one does, without those the installed `ddgs` has switched off, #656),
   `news_search`/`news_top_headlines` → `{provider, query|country+category, articles: [{title, source, url,
   published_at, summary}]}`; for example `tools.web_fetch(...)["html"]`, or a string key on the `results` list). The
   planner prompt lists the same shapes. With the user's request (the original prompt, their messages in the task's
@@ -4559,3 +4624,45 @@ For the user's own screen: no tool and no MCP token gets here. Everything stays 
   showing already when the phone came into reach. `why`: `away` (the phone) or `off` (this computer or Sentient).
 - `GET /api/handset/chats/{id}` → `{messages: [{id, who, text, at, late}]}`, the last 300, oldest first.
 - `POST /api/handset/calls/{id}` `{answer: "returned" | "no_need" | null}` → `{ok}`; `null` opens it again.
+
+## 28. Cards and MCP Apps in the chat (owner: core, #190)
+
+Small pages in the chat: ones the assistant writes (`show_card`) and the pages MCP servers send for their results
+([MCP Apps](https://modelcontextprotocol.io/extensions/apps)). Neither is trusted ([ADR 0040](adr/0040-cards-run-in-a-frame-with-no-way-out.md)).
+
+- **The frame.** `GET /cards/frame?connect=<address>&resources=<address>` (both repeatable) → an empty page. It needs no
+  token, because it holds nothing. Its headers give it an origin of its own (`sandbox allow-scripts allow-forms`), no
+  network, no forms that send, no WebRTC (`Connection-Allowlist`; Chromium has no other rule for it). `connect` and `resources` open single web addresses (`https:`, for `connect`
+  also `wss:`) for an MCP App that asks for them; an address on this computer or the home network, or one that is not a
+  plain host, is left out. For an app's page Sentient also looks the names up, and leaves out one that leads to such an
+  address, or nowhere, at that moment (`*.example.com` has no single name to look up). The page posts `{sentientFrame: "ready"}` to the window, takes `{sentientPage: html}` once and
+  becomes that page. No frame can go to another address. After a load, or `{sentientFrame: "leaving"}`, the window
+  asks `{sentientPing: true}` a few times and closes a frame that stops answering `{sentientFrame: "here"}`.
+- **`show_card(title, html)`** (plugin `cards`, risk `read`, internal): only in a chat in the window, at most 200,000
+  characters. The call waits up to 8 seconds for the window to run the card: `{shown: true}`, `{error}` with the script
+  errors (the user doesn't see that card), or `{shown: true, note}` when no window ran it. A card with
+  nothing to use in it is turned down with an example of a `mermaid` block when its title says it is a diagram
+  ("flowchart", "diagram", "mind map", "org chart", "gantt") or it uses Mermaid itself; any other drawing is shown.
+- `POST /api/cards/{call_id}/report` `{session_id?, errors: [str]}` → `{ok: true}`. `session_id` is the chat, left out only
+  while a new chat has none: two chats can have a call with the same id. The window sends it once when the card has run.
+  Errors that come later, from a button for example, go into the stored result as `errors_when_used`, so the model sees
+  them with the next message. At most 3 errors of 300 characters are kept.
+- In the card: `--fg`, `--muted`, `--accent`, `--surface` and `--border` follow the window's look. A link asks the user
+  before it opens, `alert()`, `confirm()` and `prompt()` count as errors, and there is no storage.
+- **MCP Apps.** Sentient tells servers it can show `text/html;profile=mcp-app`. A tool in `GET /api/integrations/mcp` has
+  `app: true` when its results have a page (`_meta.ui.resourceUri`). Tools for the page only (`visibility: ["app"]`) are
+  not offered to the model and not listed.
+- `GET /api/mcp-apps/{tool_name}` → `{html, server, connect, resources, border}`; 404 when it has none or the server isn't
+  connected.
+- `GET /api/mcp-apps/{tool_name}/result?call_id=&session_id=` → what the server answered to that call, whole: with pictures
+  and `_meta`, which the model and the stored message don't get, and `structuredContent`, which they get as `structured`
+  when it says more than the text. Kept with its message (up to 5
+  million characters), copied when the chat is continued in a new one, and forgotten with it. 404 when it wasn't kept; the page then gets the stored result.
+- `POST /api/mcp-apps/{tool_name}/call` `{name, arguments}` → the MCP result. `name` is the server's own name of a tool.
+  404 when the server has no such tool, when its page may not use it, or when the app isn't connected. 403 for a tool
+  with another risk than `read`, one that is off or set to never, and one Sentient asks about first: an "ask" or "only if
+  I asked" rule, or approvals mode "always" without an "allow" rule (on the tool, or on its server).
+- The window answers `ui/initialize`, `ping`, `tools/call`, `ui/open-link` (the user sees the whole address and agrees
+  first) and `ui/request-display-mode` (always `inline`), and sends the tool's input, result and changes of the look. It
+  refuses everything else, `ui/message` too: a page can't write in the chat.
+- **Diagrams.** A `mermaid` code block in a reply is drawn by the window and shown as an image.
