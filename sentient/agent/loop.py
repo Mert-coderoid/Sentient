@@ -933,7 +933,8 @@ class Agent:
             return "", []
         personal = memory_scopes.is_personal(scope)
         try:
-            call = fn(user_text) if personal else fn(user_text, leave_out=memory_scopes.PERSONAL_DIMENSIONS)
+            more = {"scope": scope} if hasattr(um, "context_with_sources") and scope and not personal else {}
+            call = fn(user_text) if personal else fn(user_text, leave_out=memory_scopes.PERSONAL_DIMENSIONS, **more)
             out = await asyncio.wait_for(call, timeout=USER_MODEL_TIMEOUT_S)
         except asyncio.CancelledError:
             raise

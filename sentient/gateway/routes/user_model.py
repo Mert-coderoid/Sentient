@@ -47,7 +47,7 @@ async def patch_insight(request: Request, insight_id: str, body: dict):
 
 @router.delete("/insights/{insight_id}")
 async def delete_insight(request: Request, insight_id: str):
-    if not await _um(request).delete_insight(insight_id):
+    if not await _um(request).delete_insight(insight_id, by_user=True):
         raise HTTPException(404, f"insight {insight_id} not found")
     return {"ok": True}
 

@@ -7,7 +7,7 @@ import { toast } from 'sonner'
 import { Badge, Button, Card, EmptyState, Input, PageHeader, Select, Skeleton, Spinner } from '@/components/ui'
 import { useDuties } from '@/features/duties/DutiesPage'
 import { projectsOf } from '@/features/duties/duties'
-import { useMeetings } from '@/features/meetings/MeetingsPage'
+import { useMeetingTexts } from '@/features/meeting-texts/MeetingTextsPage'
 import { api, errorMessage } from '@/lib/api'
 import type { FindAsk, FoundItem, FoundSource, LeftOff } from '@/lib/types'
 import { formatDateTime, formatDay } from '@/lib/utils'
@@ -27,7 +27,7 @@ export function FindPage() {
   const [narrow, setNarrow] = useState({ project: '', person: '', since: '', until: '', source: '' })
   const [asked, setAsked] = useState('')
   const leftOff = useQuery({ queryKey: ['find', 'left-off'], queryFn: () => api.find.leftOff(), staleTime: 60_000 })
-  const projects = [...new Set([...projectsOf(useDuties().data ?? []), ...(useMeetings().data?.projects ?? []), ...(leftOff.data ?? []).map((p) => p.project)])].sort((a, b) => a.localeCompare(b))
+  const projects = [...new Set([...projectsOf(useDuties().data ?? []), ...(useMeetingTexts().data?.projects ?? []), ...(leftOff.data ?? []).map((p) => p.project)])].sort((a, b) => a.localeCompare(b))
   const set = (part: Partial<typeof narrow>) => setNarrow((n) => ({ ...n, ...part }))
 
   return (

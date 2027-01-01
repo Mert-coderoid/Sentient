@@ -95,7 +95,7 @@ class Find:
 
     def _on(self, source: str) -> bool:
         cfg = self.app.config
-        return {"meeting": cfg.meetings.enabled, "phone": cfg.handset.enabled, "session": cfg.worklog.enabled,
+        return {"meeting": cfg.meeting_texts.enabled, "phone": cfg.handset.enabled, "session": cfg.worklog.enabled,
                 "mail": cfg.signals.enabled and bool(cfg.signals.mail_account or cfg.signals.more_mail_accounts)}.get(source, True)
 
     def _fits(self, item: Item, ask: Ask) -> bool:

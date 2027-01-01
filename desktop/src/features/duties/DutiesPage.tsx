@@ -5,7 +5,7 @@ import { useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { Badge, Button, Card, EmptyState, PageHeader, Select, Skeleton } from '@/components/ui'
 import { api, errorMessage } from '@/lib/api'
-import type { Duty, DutyAnswer, DutyClosing } from '@/lib/types'
+import type { Duty, DutyAnswer, DutyClosing, UnsaidDuty } from '@/lib/types'
 import { cn, formatDay } from '@/lib/utils'
 import { dueState, projectsOf } from './duties'
 
@@ -23,6 +23,7 @@ export function useDuties() {
 export function DutiesPage() {
   const all = useDuties()
   const closed = useQuery({ queryKey: ['duties', 'closings'], queryFn: () => api.duties.closings(), staleTime: 15_000 })
+  const unsaid = useQuery({ queryKey: ['duties', 'unsaid'], queryFn: () => api.duties.unsaid(), staleTime: 15_000 })
   const [project, setProject] = useState(ALL)
   const projects = projectsOf(all.data ?? [])
   const wanted = projects.includes(project) ? project : ALL // its last one may just have been closed
@@ -53,6 +54,13 @@ export function DutiesPage() {
               <Part title="Closed for you" count={toCheck.length} hint="Something you or others wrote showed that these are over. Is that right?">
                 {toCheck.map((c) => (
                   <ClosingCard key={c.id} closing={c} />
+                ))}
+              </Part>
+            )}
+            {!!unsaid.data?.length && (
+              <Part title="What I didn't tell you" count={unsaid.data.length} hint="A few open matters of this week. Should I have told you?">
+                {unsaid.data.map((d) => (
+                  <UnsaidCard key={d.key} duty={d} />
                 ))}
               </Part>
             )}
@@ -163,6 +171,38 @@ function DutyCard({ duty }: { duty: Duty }) {
         </Button>
         <Button size="md" variant="ghost" disabled={answer.isPending} onClick={() => answer.mutate({ state: 'dropped' })}>
           Not needed
+        </Button>
+      </div>
+    </Card>
+  )
+}
+
+const WHY_QUIET: Record<UnsaidDuty['reason'], string> = {
+  low: "I didn't think it mattered enough.",
+  later: 'I wanted to wait for a better day.',
+  full: 'Other things came first.'
+}
+
+function UnsaidCard({ duty }: { duty: UnsaidDuty }) {
+  const queries = useQueryClient()
+  const judge = useMutation({
+    mutationFn: (should: boolean) => api.duties.judgeSilence(duty.key, should),
+    onSuccess: () => queries.invalidateQueries({ queryKey: ['duties'] }),
+    onError: (e) => toast.error("Couldn't save that", { description: errorMessage(e) })
+  })
+  return (
+    <Card className="px-4 py-3">
+      <Where source={duty.source} project={duty.project} person={duty.person} hidden={duty.private} />
+      <p translate="no" className="selectable mt-1.5 whitespace-pre-wrap break-words text-sm text-fg">
+        {duty.text}
+      </p>
+      <p className="mt-1.5 text-xs text-fg-muted">{WHY_QUIET[duty.reason]}</p>
+      <div className="mt-2.5 flex flex-wrap gap-2">
+        <Button size="md" variant="secondary" disabled={judge.isPending} onClick={() => judge.mutate(true)}>
+          Yes, tell me such things
+        </Button>
+        <Button size="md" variant="ghost" disabled={judge.isPending} onClick={() => judge.mutate(false)}>
+          No, rightly quiet
         </Button>
       </div>
     </Card>

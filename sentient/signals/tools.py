@@ -40,11 +40,20 @@ async def close_duty(ctx: ToolContext, key: str, dropped: bool = False) -> dict:
     return {"ok": await svc.close_duty(key, "dropped" if dropped else "done", only_shared=True)}
 
 
+@tool("my_sources", risk=Risk.read)
+async def my_sources(ctx: ToolContext) -> dict:
+    """Which of the user's sources you can read, and what of them is still unread, left out or unreachable. Use it for "what do
+    you know about me from?", and before you say that something doesn't exist or never happened: with a source in
+    `in_part`, `unreadable_at_times_today` or `turned_off`, say what you couldn't check. Gmail, ChatGPT and SMS aren't connected."""
+    svc = _service(ctx)
+    return await svc.sight(datetime.now(UTC)) if svc else {"error": "Noticing open duties is turned off in the settings."}
+
+
 class DutiesPlugin(ToolPlugin):
     id = "duties"
     display_name = "Open duties"
     description = "What you promised, what is still to be done and what others owe you."
     category = "core"
     icon = "IconChecklist"
-    selection_hint = "calendar, meetings, appointments, promises, open tasks, what the user waits for, what was forgotten, marking something as done"
-    tools = [open_duties, close_duty]
+    selection_hint = "calendar, meetings, appointments, promises, open tasks, what the user waits for, what was forgotten, which sources can be read, marking something as done"
+    tools = [open_duties, close_duty, my_sources]

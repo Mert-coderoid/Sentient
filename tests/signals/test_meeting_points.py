@@ -160,7 +160,7 @@ async def read_all(app, days: int = 0) -> None:
 
 
 async def test_notes_changed_long_after_they_were_read_are_read_again_and_others_are_not(app, local, notes):
-    app.config.meetings.points_days = 7
+    app.config.meeting_texts.points_days = 7
     file, other = notes(2), notes(3, "# Other\n- [ ] Tom paints the whole fence green\n", "other.md")
     await ready(app)
     local.kinds = [said(1, "decision")]
@@ -192,7 +192,7 @@ async def test_notes_that_cant_be_read_for_a_while_lose_nothing(app, local, note
 
     with monkeypatch.context() as m:
         m.setattr(extract, "extract_text", locked)
-        m.setattr("sentient.meetings.files.extract_text", locked)
+        m.setattr("sentient.meeting_texts.files.extract_text", locked)
         file.write_text(NOTES.replace("blue", "green"))
         await app.meeting_texts.look()
         assert [x.day for x in app.meeting_texts._meetings()] == [str((NOW - timedelta(days=2)).date())]

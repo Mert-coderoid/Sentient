@@ -27,14 +27,16 @@ import contextlib
 import json
 import logging
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from sentient.llm.provider import RequestTooLong
 from sentient.memory import prompts
 from sentient.memory import review as reviews
-from sentient.memory.facts import FactMemory, word_overlap
+from sentient.memory.facts import TAKEN_AWAY, FactMemory, keyword_tokens, word_overlap
 from sentient.memory.schema import ensure_memory_schema
+from sentient.memory.turned_down import TurnedDown
 from sentient.memory.vectors import VecTable, cosine
 from sentient.services import Service, cancel_tasks
 from sentient.store.db import after_watermark, new_id, next_watermark, now_iso
@@ -62,6 +64,8 @@ NOTE_TOPICS = {
     "work_style": "how {name} works, decides and wants to be reported to", "dislikes": "{name} rejected it, was annoyed, corrected it",
     "values": "a principle {name} insists on", "routines": "{name}'s working hours and habits", "communication": "how {name} writes to others",
 }
+# how the user wants things done: said about one project, it holds there only. The others say what is so
+RULE_DIMENSIONS = frozenset({"preferences", "communication", "work_style", "dislikes", "values", "routines"})
 _COLUMNS = "rid, id, dimension, statement, confidence, status, source, evidence, created_at, updated_at, review"
 
 _DIMENSION_ALIASES = {
@@ -212,6 +216,7 @@ class UserModelService(Service):
     def __init__(self, app: SentientApp):
         super().__init__(app)
         self.vec = VecTable(app.store, VEC_TABLE)
+        self.turned_down = TurnedDown(app.store, lambda: self.user_name)
         self.clock = lambda: datetime.now(UTC)
         self._lock = asyncio.Lock()
         self.writing = asyncio.Lock()  # held while a refresh saves what it learned: no chat is rewound meanwhile (#188)
@@ -399,6 +404,7 @@ class UserModelService(Service):
         statement = _clean_statement(statement, self.user_name)
         if not statement:
             raise ValueError("statement is required")
+        await self.turned_down.lift(statement)
         ins = await self._insert(
             statement, normalize_dimension(dimension), confidence=1.0, status="confirmed", source="user",
             evidence=[{"kind": "feedback", "ref": "manual", "quote": statement[:160], "at": now_iso()}],
@@ -418,7 +424,7 @@ class UserModelService(Service):
         await ensure_memory_schema(self.app.store)
         if await self.app.store.fetchone(
             "SELECT id FROM user_insights WHERE statement = ? COLLATE NOCASE AND status != 'retired'", (statement,)
-        ):
+        ) or await self.turned_down.since(statement):
             return None
         ins = await self._insert(
             statement, normalize_dimension(dimension), confidence=0.6, status=PENDING, source=source,
@@ -454,6 +460,7 @@ class UserModelService(Service):
             ins.update(statement=cleaned, source="user", status="confirmed", confidence=1.0)
         else:
             ins["status"] = "active"
+        await self.turned_down.lift(ins["statement"])
         await self._save(ins, reembed=reembed)
         self._vectors = None
         await self._touch(changed=1)
@@ -465,7 +472,7 @@ class UserModelService(Service):
         ins = await self._get(insight_id)
         if ins is None or ins["status"] != PENDING:
             return False
-        return await self.delete_insight(insight_id)
+        return await self.delete_insight(insight_id, by_user=True)
 
     async def expire_pending(self, before: str) -> int:
         """Delete held insights created before ``before`` (ISO time) that nobody reviewed."""
@@ -502,8 +509,14 @@ class UserModelService(Service):
             if not cleaned:
                 raise ValueError("statement is empty")
             if cleaned != ins["statement"]:
+                await self.turned_down.lift(cleaned)
+                await self._take_back(ins)
                 ins["statement"], ins["source"], reembed = cleaned, "user", True
                 ins["status"], ins["confidence"] = "confirmed", 1.0
+        if status == "retired":
+            await self._take_back(ins)
+        elif status is not None:
+            await self.turned_down.lift(ins["statement"])
         if status is not None:
             ins["status"] = status
             if status == "confirmed":
@@ -516,10 +529,22 @@ class UserModelService(Service):
         assert out is not None
         return _public(out)
 
-    async def delete_insight(self, insight_id: str) -> bool:
+    async def _take_back(self, ins: dict) -> None:
+        """The user says this isn't so: it isn't learned again from the same evidence, and leaves the portrait."""
+        await self.turned_down.add(ins["statement"], ins["evidence"])
+        summary = await self.app.store.get_meta("user_model.summary") or ""
+        gone = set(keyword_tokens(ins["statement"], None)) - set(keyword_tokens(self.user_name, None))
+        said = re.split(r"(?<=[.!?])\s+|\n+", summary)
+        kept = [s for s in said if not gone or len(gone & set(keyword_tokens(s, None))) / len(gone) < 0.6]
+        if len(kept) != len(said):
+            await self.app.store.set_meta("user_model.summary", " ".join(kept).strip())
+
+    async def delete_insight(self, insight_id: str, *, by_user: bool = False) -> bool:
         ins = await self._get(insight_id)
         if ins is None:
             return False
+        if by_user:
+            await self._take_back(ins)
         await self.app.store.execute("DELETE FROM user_questions WHERE insight_id = ?", (insight_id,))
         await self.app.store.execute("DELETE FROM user_insights WHERE id = ?", (insight_id,))
         with contextlib.suppress(Exception):
@@ -581,11 +606,13 @@ class UserModelService(Service):
                 ins["status"], ins["confidence"] = "confirmed", max(ins["confidence"], 0.9)
                 await self._save(ins)
             elif verdict == "retire":
+                await self._take_back(ins)
                 ins["status"] = "retired"
                 await self._save(ins)
             else:
                 if not new_statement or new_statement == ins["statement"]:
                     new_statement = _clean_statement(f"{name} says: {answer}", self.user_name)
+                await self._take_back(ins)
                 ins.update(statement=new_statement, status="confirmed", source="user", confidence=1.0)
                 await self._save(ins, reembed=True)
         if not fact:
@@ -823,6 +850,16 @@ class UserModelService(Service):
                     continue  # retired before (often by the user): do not bring it back
                 elif any(word_overlap(i["statement"], statement) >= 0.7 for i in held):
                     continue  # already waiting for the user's review
+                elif since := await self.turned_down.since(statement, refs):
+                    # the user took it away: only their own later words may bring it up again, and then they decide
+                    again = next((e for e in trusted if e["kind"] == "message" and str(e["at"]) > since), None)
+                    if again is not None:
+                        held.append(_public(await self._insert(
+                            statement, normalize_dimension(op.get("dimension")), confidence=0.4, status=PENDING, source="inferred",
+                            evidence=refs, review=reviews.note(TAKEN_AWAY, again["quote"]))))
+                        counts["held"] += 1
+                        changed_ids.add(held[-1]["id"])
+                    continue
                 elif untrusted_only:
                     conf = min(max(parse_confidence(op.get("confidence"), 0.5), 0.2), 0.8 if refs else 0.4)
                     first = next((a for a in outside if evidence[a] in refs), next(iter(outside)))
@@ -990,15 +1027,34 @@ class UserModelService(Service):
         rest = [i for i in active if i not in relevant and i["confidence"] >= 0.6]
         return confirmed, relevant + rest
 
+    def _projects(self, text: str, scope: str | None) -> Callable[[dict], tuple[bool, str]]:
+        """For one chat: whether an insight holds there, and a note when everything behind it comes from one project."""
+        work = getattr(self.app, "worklog", None)
+        if work is None or not self.app.config.worklog.enabled:
+            return lambda ins: (True, "")
+        projects = work.projects()
+        here = {*projects.mentioned(text or ""), *projects.mentioned(scope or "")}
+
+        def holds(ins: dict) -> tuple[bool, str]:
+            named = projects.mentioned(ins["statement"])
+            if named:
+                return ins["dimension"] not in RULE_DIMENSIONS or bool(here & set(named)), ""
+            seen = {projects.of(str(e.get("ref"))) if e.get("kind") == "note" else "" for e in ins["evidence"] if isinstance(e, dict)}
+            one = seen.pop() if len(seen) == 1 and not protected(ins) else ""
+            return True, f" (seen only in {one})" if one and one not in here and projects.is_shared(one) else ""
+
+        return holds
+
     async def context_for(self, text: str) -> str:
         """Short markdown block for the system prompt (no model call). Empty when disabled or unknown."""
         return (await self.context_with_sources(text))[0]
 
     async def context_with_sources(
-        self, text: str, leave_out: frozenset[str] | set[str] = frozenset()
+        self, text: str, leave_out: frozenset[str] | set[str] = frozenset(), scope: str | None = None
     ) -> tuple[str, list[dict]]:
         """``context_for`` plus the insights that made it into the block (public shape), for memory sources.
-        ``leave_out``: dimensions a work or project chat doesn't get (#155, relationships)."""
+        ``leave_out``: dimensions a work or project chat doesn't get (#155, relationships). ``scope``: the chat's. How the
+        user wants one project handled stays out of chats about something else."""
         cfg = self.cfg
         if not cfg.enabled or cfg.context_max_chars <= 0:
             return "", []
@@ -1014,10 +1070,14 @@ class UserModelService(Service):
         lines: list[str] = []
         shown: list[dict] = []
         used = len(header)
+        where = self._projects(text, scope)
         for ins in [*confirmed, *active]:
             if ins.get("dimension") in leave_out:
                 continue
-            line = f"- {ins['statement']}" + (" (likely)" if not protected(ins) and ins["confidence"] < 0.6 else "")
+            fits, seen_in = where(ins)
+            if not fits:
+                continue
+            line = f"- {ins['statement']}" + (" (likely)" if not protected(ins) and ins["confidence"] < 0.6 else "") + seen_in
             if used + len(line) + 1 > budget:
                 continue
             lines.append(line)
