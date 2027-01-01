@@ -509,7 +509,8 @@ def mail(client: Callable[[str], str], box: Mailbox, days: int, name: str, waiti
                             f"{m['subject']}\n{m['body'].strip()}" if i == 0 else m["body"].strip(), _receivers(m, me, name),
                             *((m["message_id"], m.get("place")) if _may_hold_files(m) else ()))
                     for i, m in enumerate(read)]
-        project = client(" ".join(f"{m['from']} {m['to']} {m['subject']}" for m in thread["messages"]))
+        # who writes says more than what they write about
+        project = client(" ".join(f"{m['from']} {m['to']}" for m in thread["messages"])) or client(" ".join(m["subject"] for m in thread["messages"]))
         found.conversations.append(Conversation(_mail_key(thread), "mail", project, True, messages, person, address.lower()))
         last = thread["messages"][-1]
         found.events.append(Event(f"{_mail_key(thread)}:{_hash(last['message_id'])}", "mail", project, True, last["date"],
@@ -818,6 +819,15 @@ PHONE_QUIET = timedelta(minutes=20)
 _OWN = {"you", "siz", "sen", "ben", "du", "ich", "me"}  # how a phone names the user in a notification
 
 
+def _by_the_user(message: dict, other: str, me: str) -> bool:
+    """What the source says goes first. Only a notification doesn't say it (``mine`` None): there the name decides, unless it is the
+    name of the other person, who may be called Ben."""
+    if (mine := message.get("mine")) is not None:
+        return bool(mine)
+    who = message["who"].casefold()
+    return who != other.casefold() and who in _OWN | {me.casefold()}
+
+
 def phone(chats: list[dict], me: str, now: datetime) -> Found:
     """Chats with one person, as far as the phone announced them."""
     found, cover = Found(), Cover("conversations", days=PHONE_DAYS)
@@ -827,8 +837,7 @@ def phone(chats: list[dict], me: str, now: datetime) -> Found:
             cover.filtered["group"] += 1
             continue
         key, first = f"phone:{_hash(chat['id'])}", (now - timedelta(days=PHONE_DAYS)).isoformat()
-        messages = [Message(me if (mine := bool(m.get("mine")) or m["who"].casefold() in _OWN | {me.casefold()}) else m["who"], mine, m["at"], m["text"])
-                    for m in chat["messages"] if m["at"] >= first]
+        messages = [Message(me if (mine := _by_the_user(m, chat["name"], me)) else m["who"], mine, m["at"], m["text"]) for m in chat["messages"] if m["at"] >= first]
         if not messages:
             continue
         cover.keys.add(key)

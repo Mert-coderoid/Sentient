@@ -34,6 +34,17 @@ def test_groups_and_a_running_talk_are_left_alone():
     assert [m.mine for m in found.conversations[1].messages] == [True, False] and len(found.events) == 2
 
 
+def test_somebody_called_ben_is_not_the_user():
+    """``Ben`` is Turkish for "I" and a name. What the source says goes first, then whose conversation it is."""
+    def who(name, other, **said):
+        one = chat((name, "Can you call the plumber?", 3), name=other)
+        one["messages"][0] |= said
+        return readers.phone([one], "Mia", NOW).conversations[0].messages[0].mine
+
+    assert not who("Ben", "Ben", mine=False) and not who("Ben", "Ben", mine=None) and not who("You", "Eva", mine=False)
+    assert who("", "Ben", mine=True) and who("You", "Ben", mine=None) and who("Ben", "Eva", mine=None)
+
+
 async def test_a_request_is_told_as_something_uncertain_and_kept_private(app, local):
     local.open = [asks("Can you send me the lease tonight?", task="Kira sözleşmesini gönder")]
     await heard(app, chat(("Eva", "Can you send me the lease tonight?", 5)))

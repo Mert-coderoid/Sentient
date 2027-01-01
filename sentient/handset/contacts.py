@@ -14,6 +14,11 @@ def digits(number: str) -> str:
     return re.sub(r"\D", "", number)
 
 
+def bare(label: str) -> str:
+    """The name on the card, as a notification shows it: without the number that keeps two cards apart."""
+    return re.sub(r" \(\d{4}\)$", "", label)
+
+
 def names(device: str = "", folder: Path = CARDS) -> dict[str, str]:
     """End of the number -> name. A name two cards share gets its number, so that two people never become one."""
     found: dict[str, str] = {}

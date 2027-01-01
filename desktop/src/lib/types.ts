@@ -2462,7 +2462,7 @@ export interface HandsetMessage {
   text: string
   at: ISODate
   late: boolean // it was showing already when the phone came into reach
-  mine?: boolean // the user wrote it; only short messages tell
+  mine?: boolean | null // the user wrote it; only short messages tell
 }
 
 export type FoundSource = 'file' | 'memory' | 'duty' | 'event' | 'calendar' | 'chat' | 'meeting' | 'phone' | 'session' | 'mail' | 'document' | 'note' | 'task' | 'commit'
@@ -2470,6 +2470,8 @@ export type FoundSource = 'file' | 'memory' | 'duty' | 'event' | 'calendar' | 'c
 /** One result of the search over everything, or one thing that is new. `open`: how to get to the original. */
 export interface FoundItem {
   source: FoundSource
+  /** Which record of its source it is; the same words in another record are another result. */
+  id?: string
   kind: string
   title: string
   text: string

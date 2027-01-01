@@ -178,6 +178,57 @@ async def test_a_short_message_and_its_notification_are_one_whichever_comes_firs
     assert len((await app.handset.overview())["chats"]) == 2
 
 
+async def test_two_people_with_one_name_stay_two_and_a_new_name_makes_nobody_new(app, store_read):
+    await app.handset.named({"700000001": "Eva (0001)", "700000002": "Eva (0002)"})
+    other = "0170 0000002"
+    await store_read(sms(1, "From the first", T0))
+    await store_read(sms(1, "From the second", T0, number=other, thread=8))
+    before = {c["name"]: c["id"] for c in (await app.handset.overview())["chats"]}
+    assert set(before) == {"Eva (0001)", "Eva (0002)"}
+    await app.handset.named({"700000001": "Eva Garden", "700000002": "Eva"})
+    await store_read(sms(2, "Still the first", T0 + timedelta(minutes=1), number="0170 0000001", thread=70))  # a new phone counts its conversations anew
+    assert {c["name"]: c["id"] for c in (await app.handset.overview())["chats"]} == {"Eva Garden": before["Eva (0001)"], "Eva": before["Eva (0002)"]}
+    assert {m["who"] for m in await app.handset.chat(before["Eva (0001)"])} == {"Eva Garden"}
+
+
+async def test_a_name_two_people_have_leaves_a_notification_open_until_the_store_tells(app, store_read):
+    await app.handset.named({"700000001": "Eva (0001)", "700000002": "Eva (0002)"})
+    await store_read(sms(1, "Hi from the first", store_read.now - timedelta(hours=1)))
+    await store_read(note("Eva", "Who of us is it?", app=SMS, tag="t9"))
+    assert await texts(app, "Eva (0001)") == ["Hi from the first"] and await texts(app, "Eva") == ["Who of us is it?"]
+    await store_read(sms(1, "Who of us is it?", store_read.now - timedelta(seconds=5), number="+49 1700000002", thread=8))
+    assert await texts(app, "Eva (0002)") == ["Who of us is it?"] and await texts(app, "Eva") == []
+
+
+async def test_a_number_without_a_card_is_one_conversation_however_it_is_written(app, store_read):
+    await store_read(note("+49 170 0000009", "Your table is ready", app=SMS))
+    await store_read(sms(1, "Your table is ready", store_read.now - timedelta(seconds=5), number="01700000009", thread=9))
+    [chat] = (await app.handset.overview())["chats"]
+    assert chat["messages"] == 1
+
+
+async def test_an_answer_about_a_password_goes_also_when_its_notification_was_kept(app, store_read):
+    await store_read(sms(1, "What is the password?", store_read.now - timedelta(minutes=3), mine=True))
+    await store_read(note("Eva", "moonlight", app=SMS))
+    await store_read(sms(2, "moonlight", store_read.now - timedelta(seconds=5)))
+    assert "moonlight" not in "\n".join([line async for line in app.handset.store.db.iterdump()])
+
+
+async def test_old_short_messages_are_kept_but_ask_for_nothing(app, store_read):
+    await store_read(sms(1, "Can you send me the plan?", store_read.now - timedelta(days=3)))
+    assert await texts(app, "Eva") == ["Can you send me the plan?"] and await app.handset.letters(store_read.now - timedelta(days=14)) == []
+    await store_read(sms(2, "And the key, please?", store_read.now + timedelta(minutes=5)), 6)
+    [chat] = await app.handset.letters(store_read.now - timedelta(days=14))
+    assert [m["text"] for m in chat["messages"]] == ["And the key, please?"]
+
+
+async def test_who_wrote_is_told_only_where_the_source_tells_it(app, store_read):
+    await store_read(sms(1, "Mine", T0 - timedelta(hours=2), mine=True))
+    await store_read(sms(2, "Theirs", T0 - timedelta(hours=1)))
+    await store_read(note("Ben", "From a messenger"))
+    assert await history(app, "Eva") == [("Mine", True), ("Theirs", False)] and await history(app, "Ben") == [("From a messenger", None)]
+
+
 @pytest.mark.parametrize("order", [(0, 1, 2, 3), (3, 2, 1, 0), (1, 0, 3, 2)])
 async def test_an_answer_about_a_password_is_never_kept_whichever_comes_first(app, store_read, order):
     day = T0 - timedelta(days=2)
@@ -267,6 +318,16 @@ async def test_the_users_word_and_a_later_message_of_the_caller(app, tell):
     assert await app.handset.settle(call["id"], "returned") and (await calls(app))[0][2] == "returned"
     assert await app.handset.settle(call["id"], None) and (await calls(app))[0][2] is None
     assert not await app.handset.settle(999, "returned")
+
+
+async def test_a_name_two_people_have_settles_no_call(app, tell):
+    await app.handset.named({"700000001": "Eva (0001)", "700000002": "Eva (0002)"})
+    await tell(note("Missed call", "Eva", app=DIALER, chat=False))
+    await tell(note("Eva", "Call me when you can"), 5)
+    for what in ("ringing", "talking"):
+        await tell(Call(what, "+491700000002", "Eva"), 1)
+    call = (await app.handset.overview())["calls"][0]
+    assert call["wrote_at"] is None and call["settled_as"] is None  # either of them may have called
 
 
 # ------------------------------------------------------------------ breaks

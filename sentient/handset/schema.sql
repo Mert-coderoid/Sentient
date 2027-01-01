@@ -5,7 +5,8 @@ CREATE TABLE IF NOT EXISTS phone_chats (
     app         TEXT NOT NULL,
     name        TEXT NOT NULL,
     is_group    INTEGER NOT NULL,
-    password_at TEXT                      -- when somebody last wrote about a password there: a short answer to it isn't kept
+    password_at TEXT,                     -- when somebody last wrote about a password there: a short answer to it isn't kept
+    address     TEXT NOT NULL DEFAULT ''  -- of a conversation of the phone's own store: end of the number, or the sender's name. Its ``id`` comes from it
 );
 CREATE TABLE IF NOT EXISTS phone_messages (
     id          INTEGER PRIMARY KEY,
