@@ -50,7 +50,7 @@ def home(tmp_path):
 async def app(config, isolated_home, home, monkeypatch):
     monkeypatch.setattr(attachments, "words", lambda name, data: (data.decode("utf-8"), ""))  # the real reader has its own tests
     config.documents.enabled, config.documents.folders = True, [str(home)]
-    config.signals.enabled = True
+    config.signals.enabled, config.meeting_texts.my_names = True, ["Can Örnek"]
     a = await SentientApp(config, llm=FakeProvider(), enable_background=False).start()
     yield a
     await a.stop()
@@ -180,6 +180,27 @@ def test_rules_read_bills_in_three_languages(text, wanted):
     assert wanted.items() <= said.items()
 
 
+@pytest.mark.parametrize(("text", "wanted"), [
+    ("Stadtwerke\nIhre Rechnung\nVertragskonto: 12\nzu Ihrem Stromvertrag", ("invoice", True)),
+    ("Kunde 12\nvielen Dank für Ihren Auftrag, zu dem wir Ihnen den Vertrag und unser neues Angebot gern noch einmal erklären.", ("offer", False)),
+    ("Örnek A.Ş.\nHizmet Sözleşmesi\nTaraflar arasında, faturalar aylık kesilir.", ("contract", True)),
+    ("Muster GmbH\nMietvertrag\nzwischen A und B, die Rechnung folgt", ("contract", True)),
+])
+def test_a_heading_is_sure_and_a_mention_is_a_guess(text, wanted):
+    assert details.type_of("scan.pdf", text) == wanted
+
+
+async def test_the_model_decides_only_what_was_a_guess(app, home):
+    (home / "a.txt").write_text("Kunde 12\nvielen Dank, wir erklären Ihnen hiermit noch einmal den Vertrag über die Lieferung von Strom ausführlich.")
+    (home / "b.txt").write_text(BILL)
+    await app.documents.look()
+    known = await ids(app)
+    for _ in range(2):
+        await app.documents.read_next(Book({"type": "letter"}))
+    fields = await app.documents.fields(known.values())
+    assert fields[known["a.txt"]]["type"]["value"] == "letter" and fields[known["b.txt"]]["type"]["value"] == "invoice"
+
+
 def test_no_warranty_is_invented():
     assert not [f for f in details.by_rule("a.pdf", "Rechnung vom 03.11.2026\n1 Lampe 20,00 EUR") if f.name == "warranty_until"]
 
@@ -202,6 +223,15 @@ async def test_what_the_paper_does_not_say_is_dropped(app, home):
     await app.documents.read_next(book)
     [doc] = (await ids(app)).values()
     assert not {"sender", "amount", "task", "deadline", "product"} & set((await app.documents.fields([doc]))[doc]) and book.opened == []
+
+
+@pytest.mark.parametrize("to", ["Örnek Handels GmbH", "Can Başka", ""])
+async def test_a_bill_to_somebody_else_is_not_the_users_duty(app, home, to):
+    (home / "scan.txt").write_text(BILL.replace("Herr Can Örnek", to))
+    await app.documents.look()
+    book = Book(SAYS | {"recipient": to})
+    await app.documents.read_next(book)
+    assert book.opened == [] and (await app.documents.listed(due_until=SOON.isoformat()))["of"] == 1  # still found by its day
 
 
 async def test_an_old_paper_opens_nothing(app, home):

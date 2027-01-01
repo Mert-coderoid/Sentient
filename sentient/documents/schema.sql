@@ -31,7 +31,7 @@ CREATE INDEX IF NOT EXISTS idx_document_history_doc ON document_history(doc);
 -- One row for each thing known about a document. A newer value ends the older one, which stays as history.
 CREATE TABLE IF NOT EXISTS document_fields (
     id INTEGER PRIMARY KEY, doc TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL,
-    origin TEXT NOT NULL,                        -- source: a rule read it there | model: the local model, checked against the text | user
+    origin TEXT NOT NULL,                        -- guess | source: a rule read it there | model: the local model, checked against the text | user
     quote TEXT NOT NULL DEFAULT '', at TEXT NOT NULL, ended_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_document_fields_doc ON document_fields(doc, name) WHERE ended_at IS NULL;

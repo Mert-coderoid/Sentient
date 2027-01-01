@@ -203,7 +203,9 @@ class DocumentService(Service):
             await self._keep(r["id"], [], "source")
             return
         await self._keep_words(r["hash"], r["name"], text)
-        await self._keep(r["id"], details.by_rule(r["name"], text), "source")
+        fields = details.by_rule(r["name"], text)
+        for origin in ("guess", "source"):
+            await self._keep(r["id"], [f for f in fields if f.origin == origin], origin)
         await self.links.by_number(r["id"])
         await self.links.to_project(r["id"], f"{r['name']}\n{text[:20_000]}", r["path"])
 
@@ -258,7 +260,7 @@ class DocumentService(Service):
         db, at = self.app.store.db, now_iso()
         old = {r["name"]: r for r in await db.execute_fetchall("SELECT id, name, value, origin FROM document_fields WHERE doc = ? AND ended_at IS NULL", (doc,))}
         new = {f.name: f for f in fields}
-        strength = {"model": 0, "source": 1, "user": 2}
+        strength = {"guess": 0, "model": 1, "source": 2, "user": 3}
         for name, r in old.items():
             if r["origin"] == origin and (name not in new or new[name].value != r["value"]):
                 await db.execute("UPDATE document_fields SET ended_at = ? WHERE id = ?", (at, r["id"]))
@@ -388,7 +390,7 @@ class DocumentService(Service):
         return await self.app.store.fetchall(
             "SELECT d.id, d.name, d.hash, d.first_seen, d.asked_at, (SELECT value FROM document_fields f WHERE f.doc = d.id AND f.name = 'day' AND f.ended_at IS NULL) AS day FROM documents d"
             " WHERE d.state = 'read' AND d.read_hash = d.hash AND d.deep_hash != d.hash AND d.deep_tries < ? AND EXISTS (SELECT 1 FROM document_places p WHERE p.doc = d.id)"
-            f" AND (d.asked_at IS NOT NULL OR EXISTS (SELECT 1 FROM document_fields f WHERE f.doc = d.id AND f.name = 'type' AND f.ended_at IS NULL AND f.value IN ({marks})))"
+            f" AND (d.asked_at IS NOT NULL OR EXISTS (SELECT 1 FROM document_fields f WHERE f.doc = d.id AND f.name = 'type' AND f.ended_at IS NULL AND (f.value IN ({marks}) OR f.origin = 'guess' AND f.value != 'other')))"
             " ORDER BY d.asked_at IS NULL, day DESC, d.first_seen DESC LIMIT ?", (TRIES, *details.DEEP, limit))
 
     async def read_next(self, ledger: Any) -> bool:
@@ -419,10 +421,12 @@ class DocumentService(Service):
         return found
 
     async def _duty(self, r: Any, fields: dict[str, dict], said: date, ledger: Any) -> None:
-        """What the reader still has to do goes to the same ledger as mail and meetings. An old paper opens nothing."""
+        """What the user still has to do goes to the same ledger as mail and meetings. An old paper opens nothing, and neither does
+        one addressed to somebody else: a folder of downloads holds clients' bills as well."""
         task, due = fields.get("task"), fields.get("deadline", {}).get("value", "")
-        today = date.today()
-        if not task or (due < today.isoformat() if due else said < today - timedelta(days=RECENT_DAYS)):
+        today, to = date.today(), set(details.fold(fields.get("recipient", {}).get("value", "")).split())
+        mine = any(len(name.split()) > 1 and set(details.fold(name).split()) <= to for name in (self.app.config.assistant.user_name or "", *self.app.config.meeting_texts.my_names))
+        if not task or not mine or (due < today.isoformat() if due else said < today - timedelta(days=RECENT_DAYS)):
             return
         day = datetime(said.year, said.month, said.day, tzinfo=UTC).isoformat()
         await ledger.open(key=f"document:{r['id']}", kind="waiting_on_you", source="document", private=True, project="", text=task["value"], quote=task["quote"], since=day, due=due,
