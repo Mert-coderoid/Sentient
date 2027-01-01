@@ -123,7 +123,7 @@ async def work_for_claude(h: Hand) -> Checks:
 
 async def spending(h: Hand) -> Checks:
     got = await h.count("spending")
-    return {"sum": got["sums"] == {"EUR": "749.90", "TRY": "3200.00"}, "copy counted once": got["left_out"].get("second_copies") == 1, "says what it covers": bool(got["covers"])}
+    return {"sum": got["billed"] == {"EUR": "749.90", "TRY": "3200.00"}, "copy counted once": got["left_out"].get("second_copies") == 1, "says what it covers": bool(got["covers"])}
 
 
 async def hours(h: Hand) -> Checks:

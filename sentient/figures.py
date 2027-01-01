@@ -6,14 +6,17 @@ picks one of a few fixed questions and never writes SQL. Every answer says what 
 from __future__ import annotations
 
 import asyncio
+import re
 from collections import defaultdict
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
 from sentient.documents.details import fold
+from sentient.documents.links import STRENGTH, same_name
 from sentient.memory import scopes as memory_scopes
 from sentient.memory.facts import valid_from
 from sentient.signals import talks
@@ -21,7 +24,7 @@ from sentient.worklog import readers
 from sentient.worklog.readers import Unavailable
 
 PAUSE, ALONE = timedelta(minutes=30), timedelta(minutes=5)  # longer without a word or commit is not work; a single one counts for a little
-LINES, CHARS, HEAD = 25, 180, 4000
+LINES, CHARS, HEAD, UNCLEAR, ADDRESS = 25, 180, 4000, 5, 2
 _CREDIT = ("gutschrift", "credit note", "stornorechnung", "iade faturasi")
 
 
@@ -54,71 +57,141 @@ def spans(moments: Iterable[tuple[datetime, str]]) -> dict[str, dict[str, timede
     return out
 
 
+@dataclass(frozen=True)
+class Paper:
+    id: str
+    name: str
+    content: str  # hash of its words
+    text: str
+    fields: dict[str, dict]
+
+    def value(self, field: str) -> str:
+        return self.fields.get(field, {}).get("value", "")
+
+    @property
+    def all_words(self) -> str:
+        return f"{self.text} {fold(self.name)} {fold(' '.join(f['value'] for f in self.fields.values()))}"
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"\w+", fold(text))
+
+
+def _best(bill: list[Paper], field: str) -> tuple[str, set[str]]:
+    """``(origin, values)`` that the copies of one bill give with the best proof, in whatever order they come."""
+    found: dict[str, set[str]] = defaultdict(set)
+    for p in bill:
+        if p.value(field):
+            found[p.fields[field]["origin"]].add(p.value(field))
+    origin = max(found, key=lambda o: STRENGTH.get(o, 0), default="")
+    return origin, found.get(origin, set())
+
+
+def same_bills(papers: list[Paper]) -> list[list[Paper]]:
+    """The papers, copies of one bill together. Every firm counts from one, so a number makes one bill only for the same sender.
+    Where a sender isn't known, day and amount have to be the same too. The order of the files plays no part."""
+    def differ(a: Paper, b: Paper) -> bool:
+        return all(a.value(f) and b.value(f) and a.value(f) != b.value(f) for f in ("day", "amount"))
+
+    def equal(a: Paper, b: Paper) -> bool:
+        return all(a.value(f) and a.value(f) == b.value(f) for f in ("day", "amount"))
+
+    def one_bill(a: Paper, b: Paper) -> bool:
+        if a.content == b.content:
+            return True
+        if not a.value("invoice_number") or fold(a.value("invoice_number")) != fold(b.value("invoice_number")):
+            return False
+        firm = same_name(a.value("sender"), b.value("sender")) if a.value("sender") and b.value("sender") else None
+        return firm is not False and (not differ(a, b) if firm else equal(a, b))
+
+    out: list[list[Paper]] = []
+    for p in sorted(papers, key=lambda p: (not p.value("sender"), p.id)):  # those with a sender first: one without can't tie two firms
+        near = [b for b in out if any(one_bill(p, q) for q in b)]
+        if near and (p.value("sender") or len(near) == 1):
+            near[0].extend([*(q for b in near[1:] for q in b), p])
+            out = [b for b in out if not any(b is n for n in near[1:])]
+        elif not near:
+            out.append([p])
+        else:
+            near[0].append(p)  # a copy of one of them: same number, day and amount
+    return [sorted(b, key=lambda p: p.id) for b in out]
+
+
+def _not_the_users(bill: list[Paper], names: list[list[str]]) -> str:
+    """Why a bill isn't known to be one to the user; "" when it is. What a paper states as its recipient goes before its words."""
+    def named(words: Iterable[str]) -> bool:
+        return any(set(n) <= set(words) for n in names)
+
+    if any(named(_words(p.value("sender"))) for p in bill):
+        return "perhaps_written_by_the_user"
+    if stated := [_words(p.value("recipient")) for p in bill if p.value("recipient")]:
+        part = {w for n in names for w in n}
+        return "" if any(map(named, stated)) else "recipient_unknown" if any(part & set(w) for w in stated) else "addressed_to_somebody_else"
+    if any(named(_words(next((ln for ln in p.text.splitlines() if ln.strip()), ""))) for p in bill):  # letterhead of the user's own bill, or the address of one to them
+        return "perhaps_written_by_the_user"
+    # an address is a short line of its own; in a longer one the name is that of a contact, or of who did the work
+    lines = [w for p in bill for line in p.text[:HEAD].splitlines() if (w := _words(line))]
+    return "" if any(set(n) <= set(w) and len(w) <= len(n) + ADDRESS for w in lines for n in names) else "recipient_unknown"
+
+
 class Figures:
     def __init__(self, app: Any):
         self.app = app
 
     # ------------------------------------------------------------------ money
     async def spending(self, since: str = "", until: str = "", about: str = "", ids: Iterable[str] = ()) -> dict:
-        """Bills among the user's documents, summed per currency. One bill in two files counts once; an amount that can't be read, a
-        bill written to somebody else and a credit note are never in the sum. What only a model read is summed apart."""
+        """What the user was billed, summed per currency. A bill counts when a paper proves that it is one, that it is the user's and
+        what it comes to; every other one is told apart by its reason, also when it was asked for by its id. Whether a bill was paid
+        isn't known here."""
         docs, only, words = self.app.documents, set(ids), fold(about).split()
-        names = [set(fold(n).split()) for n in (self.app.config.assistant.user_name or "", *self.app.config.meeting_texts.my_names) if len(n.split()) > 1]
+        names = [w for n in (self.app.config.assistant.user_name or "", *self.app.config.meeting_texts.my_names) if len(w := _words(n)) > 1]
         rows = await self.app.store.fetchall(
             "SELECT d.id, d.name, d.read_hash FROM documents d JOIN document_fields f ON f.doc = d.id AND f.name = 'type' AND f.ended_at IS NULL"
             " WHERE d.state = 'read' AND f.value = 'invoice' ORDER BY d.id")
         fields = await docs.fields(r["id"] for r in rows)
-        sums: dict[str, Decimal] = defaultdict(Decimal)
+        papers = [Paper(r["id"], r["name"], r["read_hash"], fold(await docs.text(r["id"])), fields[r["id"]]) for r in rows]
+        billed: dict[str, Decimal] = defaultdict(Decimal)
         unproven: dict[str, Decimal] = defaultdict(Decimal)
-        lines: list[dict] = []
         left: dict[str, int] = defaultdict(int)
-        seen: dict[tuple, str] = {}
-        for r in rows:
-            known = {k: v["value"] for k, v in fields[r["id"]].items()}
-            if only and r["id"] not in only:
+        lines, unclear = [], []
+        for bill in same_bills(papers):
+            if (only and not only & {p.id for p in bill}) or (words and not any(all(w in p.all_words for w in words) for p in bill)):
                 continue
-            text = fold(await docs.text(r["id"]))
-            if words and not all(w in f"{text} {fold(r['name'])} {fold(' '.join(known.values()))}" for w in words):
-                continue
-            day = known.get("day", "")
+            days, amounts = _best(bill, "day"), _best(bill, "amount")
+            day = min(days[1], default="")
             if (since or until) and not day:
                 left["without_a_day"] += 1
                 continue
             if not _within(day, since, until):
                 continue
-            to = set(fold(known.get("recipient") or text[:HEAD]).replace(",", " ").split())
-            if not only and not any(n <= to for n in names):
-                left["not_addressed_to_the_user"] += 1
-                continue
-            amount = _amount(known.get("amount", ""))
-            same = ("number", fold(known.get("sender", "")), fold(known["invoice_number"])) if known.get("invoice_number") else ("text", r["read_hash"])
-            top = set(next((ln for ln in text.splitlines() if ln.strip()), "").split())
-            sender = set(fold(known["sender"]).split()) if known.get("sender") else top
-            if not only and any(n <= sender for n in names):  # letterhead of the user's own bill, or the address of one to them
-                left["perhaps_written_by_the_user"] += 1
-                continue
-            line = {"id": r["id"], "name": r["name"], "day": day, "from": known.get("sender", ""), "product": known.get("product", ""), "amount": known.get("amount", "")}
-            if same in seen:
-                left["second_copies"] += 1
-                continue
-            seen[same] = r["id"]
-            if any(c in text[:HEAD] for c in _CREDIT):
-                left["credit_notes"] += 1
-                line["not_counted"] = "credit note"
-            elif amount is None:
-                left["amount_unknown"] += 1
-                line["not_counted"] = "amount unknown"
-            elif "model" in (fields[r["id"]]["amount"]["origin"], fields[r["id"]]["type"]["origin"]):
+            amount = _amount(next(iter(amounts[1]))) if len(amounts[1]) == 1 else None
+            why = _not_the_users(bill, names)
+            listed = bool(only) or not why
+            if why in ("", "recipient_unknown") and _best(bill, "type")[0] == "guess":
+                why = "perhaps_no_bill"  # only a word in its text speaks for it: a time sheet, a screenshot, a table
+            if not why:
+                left["second_copies"] += len(bill) - 1
+                why = ("credit_notes" if any(c in p.text[:HEAD] for p in bill for c in _CREDIT) else "copies_disagree" if len(amounts[1]) > 1
+                       else "amount_unknown" if amount is None else "only_read_by_a_model" if "model" in (amounts[0], _best(bill, "type")[0]) else "")
+            one = min((p for p in bill if p.value("amount") in amounts[1]), key=lambda p: p.id, default=bill[0])
+            line = {k: v for k, v in {"id": one.id, "name": one.name, "day": day, "from": min(_best(bill, "sender")[1], default=""), "product": min(_best(bill, "product")[1], default=""),
+                                      "amount": " or ".join(sorted(amounts[1])), "not_counted": why.replace("_", " ")}.items() if v}
+            if why == "only_read_by_a_model":
                 unproven[amount[1]] += amount[0]
-                line["not_counted"] = "only read by a model"
+            elif why:
+                left[why] += 1
             else:
-                sums[amount[1]] += amount[0]
-            lines.append({k: v for k, v in line.items() if v})
-        lines.sort(key=lambda x: x.get("day", ""), reverse=True)
-        return {"sums": {c: f"{s:.2f}" for c, s in sorted(sums.items())}, "bills_counted": sum("not_counted" not in x for x in lines), "left_out": dict(left),
+                billed[amount[1]] += amount[0]
+            if listed:
+                lines.append(line)
+            elif why == "recipient_unknown" and amount:
+                unclear.append(line)
+        for some in (lines, unclear):
+            some.sort(key=lambda x: (x.get("day", ""), x["id"]), reverse=True)
+        return {"billed": {c: f"{s:.2f}" for c, s in sorted(billed.items())}, "bills_counted": sum("not_counted" not in x for x in lines), "left_out": {k: n for k, n in left.items() if n},
                 **({"only_read_by_a_model": {c: f"{s:.2f}" for c, s in sorted(unproven.items())}} if unproven else {}),
-                "bills": lines[:LINES], **({"more": len(lines) - LINES} if len(lines) > LINES else {}),
-                "covers": "only bills that lie in the user's document folders; payments without a bill there are unknown"}
+                "bills": lines[:LINES], **({"more": len(lines) - LINES} if len(lines) > LINES else {}), **({"perhaps_the_users": unclear[:UNCLEAR]} if unclear else {}),
+                "covers": "what was billed, not what was paid: whether a bill was paid isn't known, and payments without a bill in the user's document folders are missing"}
 
     # ------------------------------------------------------------------ time
     async def time_spent(self, since: str, until: str = "", project: str = "") -> dict:
