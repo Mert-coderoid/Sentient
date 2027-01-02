@@ -101,7 +101,7 @@ def bind_call(sink: ProgressSink | None, call_id: str, name: str) -> contextvars
 MEMORY_TOOLS = frozenset({
     "memory_recall", "memory_search_by_source", "memory_search_history", "history_semantic_search",
     "history_time_search", "user_model_ask", "memory_forget", "meeting_search", "meeting_read",
-    "find_everywhere", "find_photos", "open_source", "count_up", "open_duties",
+    "find_everywhere", "find_photos", "about_picture", "open_source", "count_up", "open_duties",
     "documents_list", "documents_show",
 })
 # In a ``web_fetch`` result (#111): the site's sign-in page came back, not the page. The run then also gets these browser

@@ -1,29 +1,30 @@
-export const GOOGLE_SEARCH = 'https://photos.google.com/search/'
-
-export interface PhotosFound {
-  photos: Array<{ id: string; day?: string }>
-  google_photos?: string
+export interface FoundPhoto {
+  id: string
+  day?: string
 }
 
-/** What `find_photos` answered, also when it comes back as stored JSON text; null for anything else. */
-export function asPhotos(result: unknown): PhotosFound | null {
+/** The pictures a tool call is about, also when its answer comes back as stored JSON text: those of `find_photos`, those
+ * among the results of `find_everywhere`, and the one that `documents_show` or `about_picture` opened. */
+export function picturesOf(name: string, args: unknown, result: unknown): FoundPhoto[] {
   let value = result
   if (typeof value === 'string') {
     try {
       value = JSON.parse(value)
     } catch {
-      return null
+      return []
     }
   }
-  if (!value || typeof value !== 'object' || !Array.isArray((value as PhotosFound).photos)) return null
-  const { photos, google_photos } = value as PhotosFound
-  return {
-    photos: photos.filter((p) => typeof p?.id === 'string' && /^[0-9a-f]{24}$/.test(p.id)),
-    google_photos: typeof google_photos === 'string' && google_photos.startsWith(GOOGLE_SEARCH) ? google_photos : undefined
-  }
-}
-
-/** The address the Google Photos app and page open with this search. */
-export function googleLink(query: string): string {
-  return GOOGLE_SEARCH + encodeURIComponent(query.replace(/[^\p{L}\p{N}\s']/gu, ' ').split(/\s+/).filter(Boolean).join(' ').slice(0, 300))
+  if (!value || typeof value !== 'object' || 'error' in value) return []
+  const v = value as Record<string, any>
+  const found: FoundPhoto[] =
+    name === 'find_photos' && Array.isArray(v.photos)
+      ? v.photos
+      : name === 'find_everywhere' && Array.isArray(v.results)
+        ? v.results.filter((r) => r?.source === 'photo').map((r) => ({ id: r.document_id, day: r.at }))
+        : name === 'documents_show' && v.picture && v.document
+          ? [{ id: v.document.id, day: v.picture.taken }]
+          : name === 'about_picture' && args && typeof args === 'object'
+            ? [{ id: (args as FoundPhoto).id }]
+            : []
+  return found.filter((p) => typeof p?.id === 'string' && /^[0-9A-Za-z_-]{8,64}$/.test(p.id)).map(({ id, day }) => ({ id, day }))
 }

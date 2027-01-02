@@ -2,7 +2,8 @@
 itself, and what it is tied to.
 
 The files stay where they are and are only read; ``moves`` is the one place that touches them, and only after a yes. Words are
-kept apart (private/documents.db), masked, and never for passwords and identity papers. Nothing here asks a paid model: rules
+kept apart (private/documents.db), masked, and never for passwords and identity papers. Pictures are papers
+too: what one shows, when it was taken and which other file is the same picture comes from :mod:`sentient.photos`. Nothing here asks a paid model: rules
 read most of it, the model on this computer reads letters, bills and contracts once, as part of the day's local questions.
 An unchanged file is neither hashed nor read again, and a folder that can't be read makes nothing "gone"."""
 
@@ -27,6 +28,8 @@ from sentient.folders.private import Rules
 from sentient.folders.service import excerpt
 from sentient.llm.locality import runs_here
 from sentient.outgoing.secret_text import mask
+from sentient.photos import MARKS as PICTURES
+from sentient.photos import TABLE as LOOKS
 from sentient.services import Service
 from sentient.signals import attachments
 from sentient.signals.judge import NotJudged
@@ -44,11 +47,14 @@ CREATE VIRTUAL TABLE IF NOT EXISTS piece_words USING fts5(name, text, tokenize='
 """
 READ_PER_LOOK, READ_S = 120, 600     # files whose words are read in one look while the user is away, and how long it may take
 BUSY_FILES, BUSY_PIECES = 40, 48     # and while they work: a new download is there soon, an old pile waits
+PICTURES_PER_LOOK, BUSY_NEW = 600, 300
+WITH_FIELDS = {"", "paper", "screen", "device"}  # of any other picture a type is believed only when a heading names it
 PIECE, PIECES, EMBED = 1200, 500, 4  # a question waits for the batch before it, so a batch is small
 MOST_CHARS, FILE_S = 400_000, 120    # about 150 full pages; what was cut off is said, never passed over
 TABLES, TABLE_PIECES, WORDS_ONLY = {".xlsx", ".xlsm", ".xls", ".ods", ".csv"}, 10, "words only"  # a thousand rows mean nothing to the embedding model
 TRIES, RECENT_DAYS = 2, 14
-RULES = 4  # raised when the rules learn something, so that what is known already is looked at once more
+UNSORTED_DAYS = 3  # a new photo waits this long for what it shows, which tells an identity card better than its words
+RULES = 5  # raised when the rules learn something, so that what is known already is looked at once more
 NEAR = 0.55
 MINE = ("type", "sender", "recipient", "product", "day", "amount", "deadline", "task", "warranty_until")  # what the user may set
 
@@ -73,6 +79,10 @@ class DocumentService(Service):
         return self.app.config.documents
 
     def roots(self) -> list[Path]:
+        """Every folder that is read: the documents' own and the photos'."""
+        return list(dict.fromkeys([*self.folders(), *self.app.photos.roots()]))
+
+    def folders(self) -> list[Path]:
         return [p.resolve() for f in self.cfg.folders if (p := Path(f).expanduser()).is_dir()]
 
     # ------------------------------------------------------------------ lifecycle
@@ -80,7 +90,8 @@ class DocumentService(Service):
         from sentient.documents.tools import DocumentsPlugin, TidyPlugin
 
         await self.app.store.db.executescript(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
-        for table, column, kind in (("documents", "rules", "INTEGER NOT NULL DEFAULT 0"), ("things", "form", "TEXT NOT NULL DEFAULT ''"), ("document_fields", "hash", "TEXT NOT NULL DEFAULT ''")):
+        for table, column, kind in (("documents", "rules", "INTEGER NOT NULL DEFAULT 0"), ("things", "form", "TEXT NOT NULL DEFAULT ''"), ("document_fields", "hash", "TEXT NOT NULL DEFAULT ''"),
+                                    ("documents", "taken", "TEXT NOT NULL DEFAULT ''"), ("documents", "shows", "TEXT NOT NULL DEFAULT ''")):
             await self.app.store.ensure_column(table, column, kind)
         await self.links.older_ties()
         await self.app.store.db.commit()
@@ -94,7 +105,7 @@ class DocumentService(Service):
         file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         file.touch(mode=0o600)
         await self.words.open()
-        await self.words.db.executescript(WORDS)
+        await self.words.db.executescript(WORDS + LOOKS)
         await self.words.ensure_column("texts", "most", "INTEGER NOT NULL DEFAULT 20000")  # how much of it was read at most
         await self._read_again()
         self._open = True
@@ -109,6 +120,14 @@ class DocumentService(Service):
             await self.words.close()
 
     # ------------------------------------------------------------------ which files there are
+    def _walk(self, rules: Rules | None) -> survey.Listing:
+        """All files of the documents' folders, and of the photos' folders the pictures."""
+        cfg, most = self.cfg, int(self.cfg.max_file_mb * 1_000_000)
+        out, photos = survey.walk(self.folders(), cfg.leave_out, most, rules), survey.walk(self.app.photos.roots(), cfg.leave_out, most)
+        out.files = {p: s for p, s in photos.files.items() if Path(p).suffix.lower() in IMAGE_SUFFIXES and not self.app.photos.left_out(p)} | out.files
+        out.unread += photos.unread
+        return out
+
     async def look(self) -> dict[str, Any]:
         """Find what is new, moved, changed or gone, and read the words of what is new."""
         if not self._open:
@@ -118,21 +137,26 @@ class DocumentService(Service):
             meetings = self.app.config.meeting_texts
             rules = Rules(meetings.folder_names, meetings.file_words, meetings.leave_out) if meetings.enabled else None
             roots = self.roots()
-            listing = await asyncio.to_thread(survey.walk, roots, self.cfg.leave_out, int(self.cfg.max_file_mb * 1_000_000), rules)
+            listing = await asyncio.to_thread(self._walk, rules)
             rows = {r["path"]: r for r in await store.fetchall("SELECT * FROM document_places")}
             known = {p: survey.Place(p, r["doc"], r["hash"], r["inode"]) for p, r in rows.items()}
             # a folder that is away, or a part of it that can't be read, says nothing about its files
             gone = {p for p in known if p not in listing.files and any(Path(p).is_relative_to(r) for r in roots)
                     and not any(Path(p).is_relative_to(u) for u in listing.unread)}
             fresh: dict[str, tuple[str, int]] = {}
+            busy, pictures = not self.app.signals.user_away, 0
             for path, seen in listing.files.items():
                 r = rows.get(path)
                 if r and (r["size"], r["mtime_ns"]) == (seen.size, seen.mtime_ns):
+                    continue
+                if busy and Path(path).suffix.lower() in IMAGE_SUFFIXES and (pictures := pictures + 1) > BUSY_NEW:
                     continue
                 try:
                     fresh[path] = (await asyncio.to_thread(survey.fingerprint, path), seen.inode)
                 except OSError:
                     gone.discard(path)
+            if pictures > BUSY_NEW:  # one that waits may be one that moved
+                gone = {p for p in gone if Path(p).suffix.lower() not in IMAGE_SUFFIXES}
             ever = {r["hash"]: r["doc"] for r in await store.fetchall("SELECT hash, doc FROM document_versions ORDER BY seen_at")}
             steps = survey.settle(known, gone, fresh, ever)
             await self._write(steps, gone, fresh, listing)
@@ -171,10 +195,30 @@ class DocumentService(Service):
         await db.commit()
 
     # ------------------------------------------------------------------ their words
+    async def _pictures(self, began: float) -> None:
+        """When each new picture was taken, how it looks and what kind it is: so that bills are read before holidays, and identity papers never."""
+        away = self.app.signals.user_away
+        for r in await self.app.store.fetchall(
+                f"SELECT d.id, d.name, d.hash, p.path, p.mtime_ns FROM documents d JOIN document_places p ON p.doc = d.id AND p.hash = d.hash WHERE d.kind IN ({PICTURES}) AND d.taken = '' GROUP BY d.id"
+                " ORDER BY d.asked_at IS NULL, p.mtime_ns DESC LIMIT ?", (10 * PICTURES_PER_LOOK if away else BUSY_NEW,)):
+            if time.monotonic() - began > READ_S / 2 or self.app.stopped:
+                break
+            try:
+                await self.app.photos.keep(r, await asyncio.to_thread(Path(r["path"]).read_bytes))
+            except OSError:
+                continue  # tried again at the next look
+        await self.app.photos.sort()
+
     async def _read_new(self, began: float) -> int:
+        await self._pictures(began)
+        away, wait = self.app.signals.user_away, (datetime.now(UTC) - timedelta(days=UNSORTED_DAYS)).isoformat()
         rows = await self.app.store.fetchall(
-            "SELECT d.id, d.name, d.kind, d.hash, d.asked_at, (SELECT path FROM document_places p WHERE p.doc = d.id AND p.hash = d.hash LIMIT 1) AS path FROM documents d"
-            " WHERE d.read_hash != d.hash ORDER BY d.asked_at IS NULL, d.kind IN ('.jpg','.jpeg','.png','.webp','.heic'), d.first_seen DESC LIMIT ?", (READ_PER_LOOK if self.app.signals.user_away else BUSY_FILES,))
+            "SELECT d.id, d.name, d.kind, d.hash, d.asked_at, d.shows, d.first_seen, (SELECT path FROM document_places p WHERE p.doc = d.id AND p.hash = d.hash LIMIT 1) AS path FROM documents d"
+            f" WHERE d.read_hash != d.hash ORDER BY d.asked_at IS NULL, d.kind IN ({PICTURES}), d.shows != 'paper', COALESCE(NULLIF(d.taken, ''), d.first_seen) DESC LIMIT ?", (100_000,))
+        photos = [r for r in rows if r["kind"] in IMAGE_SUFFIXES]
+        rows = [r for r in rows if r["kind"] not in IMAGE_SUFFIXES][:READ_PER_LOOK if away else BUSY_FILES]
+        by_rclip = self.app.photos.roots() if self.app.photos.program() else []
+        rows += [r for r in photos if r["asked_at"] or r["shows"] or r["first_seen"] < wait or not any(Path(r["path"] or "/").is_relative_to(f) for f in by_rclip)][:max(0, (PICTURES_PER_LOOK if away else BUSY_FILES) - len(rows))]
         done = 0
         for r in rows:
             if r["path"] is None:
@@ -184,15 +228,17 @@ class DocumentService(Service):
             await self._read(r)
             done += 1
         for r in await self.app.store.fetchall(
-                "SELECT d.id, d.name, d.kind, d.hash, d.asked_at, (SELECT path FROM document_places p WHERE p.doc = d.id AND p.hash = d.hash LIMIT 1) AS path FROM documents d"
+                "SELECT d.id, d.name, d.kind, d.hash, d.asked_at, d.shows, d.first_seen, (SELECT path FROM document_places p WHERE p.doc = d.id AND p.hash = d.hash LIMIT 1) AS path FROM documents d"
                 " WHERE d.state = 'read' AND d.read_hash = d.hash AND d.rules < ? ORDER BY d.first_seen DESC LIMIT ?", (RULES, READ_PER_LOOK)):
             if time.monotonic() - began > READ_S or self.app.stopped:
                 break
-            if r["path"] is not None:
-                await self._facts(r, await self.text(r["id"]))
+            if r["path"] is not None and details.keep_out(r["name"], text := await self.text(r["id"]), r["kind"] in IMAGE_SUFFIXES):
+                await self._read(r)
+            elif r["path"] is not None:
+                await self._facts(r, text)
                 done += 1
         if done:
-            here = await self.app.store.fetchall("SELECT id, read_hash FROM documents WHERE state = 'read' AND EXISTS (SELECT 1 FROM document_places p WHERE p.doc = documents.id)")
+            here = await self.app.store.fetchall(f"SELECT id, read_hash FROM documents WHERE state = 'read' AND (kind NOT IN ({PICTURES}) OR shows IN ('', 'paper')) AND EXISTS (SELECT 1 FROM document_places p WHERE p.doc = documents.id)")
             texts = {t["hash"]: t["text"] for t in await self.words.fetchall("SELECT hash, text FROM texts")}
             await self.links.by_words({r["id"]: texts.get(r["read_hash"], "") for r in here})
             await self._out_of_index()
@@ -200,7 +246,8 @@ class DocumentService(Service):
         return done
 
     async def _read(self, r: Any) -> None:
-        text, why, state = "", details.keep_out(r["name"], ""), "kept_out"
+        picture = r["kind"] in IMAGE_SUFFIXES
+        text, why, state = "", "identity" if r["shows"] == "identity" else details.keep_out(r["name"], ""), "kept_out"
         if not why:
             known = await self.words.fetchone("SELECT text FROM texts WHERE hash = ? AND (most >= ? OR length(text) < most - 100)", (r["hash"], MOST_CHARS))
             if known:
@@ -211,16 +258,18 @@ class DocumentService(Service):
                 except OSError:
                     return  # tried again at the next look
                 text, why = await asyncio.to_thread(attachments.words, r["name"], data, MOST_CHARS, FILE_S)
-            if out := details.keep_out(r["name"], text):
+            if out := details.keep_out(r["name"], text, picture):
                 text, why = "", out
             elif why:
                 state = "unreadable"
             elif len(text.split()) < details.MIN_WORDS:
-                state, text = "picture" if r["kind"] in IMAGE_SUFFIXES else "unreadable", ""
+                state, text = "picture" if picture else "unreadable", ""
                 why = "" if state == "picture" else "empty"
             else:
                 state, text = "read", mask(text)
         await self.app.store.execute("UPDATE documents SET state = ?, why = ?, read_hash = ? WHERE id = ?", (state, why, r["hash"], r["id"]))
+        if picture and state in ("read", "picture"):
+            await self.app.photos.tie_copies(r, text)
         if state != "read":
             await self._drop_words(r["hash"])
             if state == "kept_out":  # one that only can't be read says nothing against what was known
@@ -234,6 +283,8 @@ class DocumentService(Service):
     async def _facts(self, r: Any, text: str) -> None:
         """What rules find in the words, and what the file says in data made for programs, which goes first."""
         found = {f.name: f for f in details.by_rule(r["name"], text)}
+        if r["kind"] in IMAGE_SUFFIXES and r["shows"] not in WITH_FIELDS and found["type"].origin == "guess":
+            found = {}  # a chat about a bill is no bill
         if r["kind"] == ".pdf":
             try:
                 data = await asyncio.to_thread(Path(r["path"]).read_bytes)
@@ -382,7 +433,7 @@ class DocumentService(Service):
             "places": [p["path"] for p in await self.app.store.fetchall("SELECT path FROM document_places WHERE doc = ? ORDER BY path", (doc,))],
             "versions": (await self.app.store.fetchone("SELECT COUNT(*) AS n FROM document_versions WHERE doc = ?", (doc,)))["n"],
             "history": [dict(h) for h in await self.app.store.fetchall("SELECT at, what, detail FROM document_history WHERE doc = ? ORDER BY id DESC LIMIT 12", (doc,))],
-            "links": await self.links.of(f"document:{doc}"), **({"only_the_beginning_was_read": True} if await self._cut(r["read_hash"]) else {}),
+            "links": await self.links.of(f"document:{doc}"), **({"picture": p} if (p := await self.app.photos.about(doc)) else {}), **({"only_the_beginning_was_read": True} if await self._cut(r["read_hash"]) else {}),
         }
 
     # ------------------------------------------------------------------ finding them
@@ -420,12 +471,13 @@ class DocumentService(Service):
                      folder: str = "", copies: bool = False, state: str = "", limit: int = 30) -> dict:
         """Documents by what is known about them, the newest first. This is what a collection keeps: the wish, not the files."""
         rows = {r["id"]: dict(r) for r in await self.app.store.fetchall(
-            "SELECT d.id, d.name, d.state, d.first_seen, (SELECT COUNT(*) FROM document_places p WHERE p.doc = d.id) AS places,"
+            "SELECT d.id, d.name, d.kind, d.state, COALESCE(NULLIF(d.taken, ''), d.first_seen) AS first_seen, (SELECT COUNT(*) FROM document_places p WHERE p.doc = d.id) AS places,"
             " (SELECT path FROM document_places p WHERE p.doc = d.id ORDER BY length(path) LIMIT 1) AS path FROM documents d") if r["places"]}
         fields = await self.fields(rows)
         order = {h["doc"]: n for n, h in enumerate(await self.search(words, words.split(), 60))} if words.strip() else {}
         tied = await self.links.documents_about(about) if about.strip() else set()
         today, name = date.today().isoformat(), details.fold(about)
+        loose = not (words.strip() or about.strip() or folder or state or type)  # thousands of photos would hide the papers
         if folder:  # a copy counts in every folder it lies in, and is shown at its place there
             root, here = Path(folder).expanduser().resolve(), {}
             for p in await self.app.store.fetchall("SELECT doc, path FROM document_places ORDER BY length(path)"):
@@ -436,6 +488,8 @@ class DocumentService(Service):
         def fits(d: str, r: dict) -> bool:
             f = {k: v["value"] for k, v in fields[d].items()}
             day = f.get("day") or r["first_seen"][:10]
+            if loose and r["kind"] in IMAGE_SUFFIXES and f.get("type", "other") == "other":
+                return False
             return ((not type or f.get("type") == type) and (not state or r["state"] == state) and (not copies or r["places"] > 1) and (not words.strip() or d in order)
                     and (not since or day >= since) and (not until or day <= until)
                     and (not due_until or today <= f.get("deadline", "") <= due_until) and (not warranty_until or today <= f.get("warranty_until", "") <= warranty_until)
@@ -457,7 +511,7 @@ class DocumentService(Service):
             "states": {r["state"]: r["n"] for r in await store.fetchall("SELECT state, COUNT(*) AS n FROM documents d WHERE EXISTS (SELECT 1 FROM document_places p WHERE p.doc = d.id) GROUP BY 1")},
             "types": {r["value"]: r["n"] for r in await store.fetchall(
                 "SELECT value, COUNT(*) AS n FROM document_fields f WHERE name = 'type' AND ended_at IS NULL AND EXISTS (SELECT 1 FROM document_places p WHERE p.doc = f.doc) GROUP BY 1 ORDER BY 2 DESC")},
-            "copies": dict(await store.fetchone("SELECT COUNT(*) AS n, COALESCE(SUM(extra), 0) AS bytes FROM (SELECT (COUNT(*) - 1) * MAX(size) AS extra FROM document_places GROUP BY hash HAVING COUNT(*) > 1)")),
+            "copies": dict(await store.fetchone("SELECT COUNT(*) AS n, COALESCE(SUM(extra), 0) AS bytes FROM (SELECT (COUNT(*) - 1) * MAX(p.size) AS extra FROM document_places p JOIN documents d ON d.id = p.doc AND d.kind NOT IN (" + PICTURES + ") GROUP BY p.hash HAVING COUNT(*) > 1)")),
             "to_read_closely": await self.waiting(), "collections": await self.collections(),
             "plans": await self.moves.recent(), "suggestions": await self.links.suggestions(),
         }
@@ -473,11 +527,13 @@ class DocumentService(Service):
     # ------------------------------------------------------------------ read closely, by the model on this computer
     async def _deep_rows(self, limit: int) -> list[Any]:
         marks = ",".join("?" * len(details.DEEP))
+        paper = f"d.kind NOT IN ({PICTURES})"  # a picture is read closely only when its heading says what it is
         return await self.app.store.fetchall(
-            "SELECT d.id, d.name, d.hash, d.first_seen, d.asked_at, (SELECT value FROM document_fields f WHERE f.doc = d.id AND f.name = 'day' AND f.ended_at IS NULL) AS day FROM documents d"
+            "SELECT d.id, d.name, d.hash, d.first_seen, d.taken, d.asked_at, (SELECT value FROM document_fields f WHERE f.doc = d.id AND f.name = 'day' AND f.ended_at IS NULL) AS day FROM documents d"
             " WHERE d.state = 'read' AND d.read_hash = d.hash AND d.deep_hash != d.hash AND d.deep_tries < ? AND EXISTS (SELECT 1 FROM document_places p WHERE p.doc = d.id)"
-            f" AND (d.asked_at IS NOT NULL OR EXISTS (SELECT 1 FROM document_fields f WHERE f.doc = d.id AND f.name = 'type' AND f.ended_at IS NULL AND (f.value IN ({marks}) OR f.origin = 'guess' AND f.value != 'other')))"
-            " ORDER BY d.asked_at IS NULL, day DESC, d.first_seen DESC LIMIT ?", (TRIES, *details.DEEP, limit))
+            " AND (d.asked_at IS NOT NULL OR EXISTS (SELECT 1 FROM document_fields f WHERE f.doc = d.id AND f.name = 'type' AND f.ended_at IS NULL"
+            f" AND (f.value IN ({marks}) AND (f.origin = 'source' OR {paper}) OR f.origin = 'guess' AND f.value != 'other' AND {paper})))"
+            f" ORDER BY d.asked_at IS NULL, d.kind IN ({PICTURES}), day DESC, COALESCE(NULLIF(d.taken, ''), d.first_seen) DESC LIMIT ?", (TRIES, *details.DEEP, limit))
 
     async def read_next(self, ledger: Any) -> bool:
         """One more letter, bill or contract for the local model. False when none waits."""
@@ -489,7 +545,7 @@ class DocumentService(Service):
 
     async def read_closely(self, r: Any, ledger: Any) -> list[details.Field]:
         store, text = self.app.store, await self.text(r["id"])
-        said = date.fromisoformat(r["day"]) if r["day"] else datetime.fromisoformat(r["first_seen"]).date()
+        said = date.fromisoformat(r["day"]) if r["day"] else datetime.fromisoformat(r["taken"] or r["first_seen"]).date()
         user, schema, days = details.question(text, r["name"], said)
         try:
             answer = await ledger.document(details.READ, user, schema)
@@ -510,7 +566,7 @@ class DocumentService(Service):
         one addressed to somebody else: a folder of downloads holds clients' bills as well. One that says something else now,
         or was ``corrected`` by the user, changes its duty or ends it."""
         fields, key = (await self.fields([doc]))[doc], f"document:{doc}"
-        first = (await self.app.store.fetchone("SELECT first_seen FROM documents WHERE id = ?", (doc,)))["first_seen"]
+        first = (await self.app.store.fetchone("SELECT COALESCE(NULLIF(taken, ''), first_seen) AS day FROM documents WHERE id = ?", (doc,)))["day"]
         said = date.fromisoformat(fields["day"]["value"]) if "day" in fields else datetime.fromisoformat(first).date()
         there = await self.app.store.fetchone("SELECT 1 FROM signals WHERE key = ? AND closed_at IS NULL", (key,))
         task, due, sender = fields.get("task"), fields.get("deadline", {}).get("value", ""), fields.get("sender", {}).get("value", "")

@@ -44,15 +44,16 @@ def _kept_back(projects: Any, item: dict) -> bool:
 @tool("find_everywhere", risk=Risk.read, untrusted_output=True)
 async def find_everywhere(ctx: ToolContext, words: str = "", person: str = "", since: str = "", until: str = "", sources: list[str] | None = None,
                           also: list[str] | None = None) -> dict:
-    """Search all of the user's sources at once: mail with attachments, phone messages, meeting texts, documents, files and journals, Joplin notes, Odoo
+    """Search all of the user's sources at once: mail with attachments, phone messages, meeting texts, documents, photos and screenshots, files and journals, Joplin notes, Odoo
     tasks, Git commits, calendar, open and closed duties, coding sessions, earlier chats, memories. The first step for any question about a person, a client, a
     project, a promise, a document or "what was ...?".
     `words`: few words that stand in the text. `also`: the same in the user's other languages (Turkish, German, English), one entry each;
     give them unless the words are names or numbers, because most texts are in another language than the question. `person`: a name;
-    alone it gives the newest with that person. `since`, `until`: YYYY-MM-DD. `sources`: only these of mail, phone, meeting, document, file, note,
+    alone it gives the newest with that person. `since`, `until`: YYYY-MM-DD. `sources`: only these of mail, phone, meeting, document, photo, file, note,
     task, commit, calendar, duty, session, chat, memory, event. Open what matters with open_source before you answer; an excerpt is no proof. Nothing
     found may mean other words: try those, or one source. Name sources in `unavailable` and `off`. In phone messages
-    the user's own replies are missing, except in SMS marked `mine`."""
+    the user's own replies are missing, except in SMS marked `mine`. A "document" may be a photo or screenshot with these words on it; a "photo" only looks like
+    what was asked. documents_show opens both by `document_id`, about_picture looks at them."""
     find = _find(ctx)
     if find is None:
         return NOT_ASKED
@@ -69,7 +70,7 @@ async def find_everywhere(ctx: ToolContext, words: str = "", person: str = "", s
             kept += 1
             continue
         shown.append({k: v for k, v in {
-            "ref": _ref(item["source"], item["open"]) if set(item["open"]) & {"file", "meeting", "session", "mail", "document", "note", "task", "commit"} else None,
+            "ref": _ref(item["source"], item["open"]) if set(item["open"]) & {"file", "meeting", "session", "mail", "document", "note", "task", "commit", "phone"} else None,
             "source": item["source"], "kind": item["kind"], "at": item["at"][:16], "project": item["project"], "person": item["person"][:120], "document_id": item["open"].get("document"),
             "by_the_user": item["mine"] or None, "title": item["title"][:160], "text": item["text"][:TEXT_CHARS], "only_similar": item["near"] or None,
             "same_words_also_in": sorted({s["source"] for s in item["same_in"]})}.items() if v})
@@ -109,7 +110,7 @@ async def open_source(ctx: ToolContext, ref: str, near: str = "", offset: int = 
     if near.strip() and not start:
         low = text.lower()
         start = max(0, min((i for w in near.lower().split() if (i := low.find(w)) >= 0), default=0) - 300)
-    out = {"title": found["title"], "text": text[start:start + part], "characters": len(text)}
+    out = {"title": found["title"], "text": text[start:start + part], "characters": len(text), **({"picture": found["picture"]} if "picture" in found else {})}
     if start + part < len(text):
         out["next_offset"] = start + part
     return out | ({"conversation_complete": False} if where.get("mail") else {})

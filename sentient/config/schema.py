@@ -1653,15 +1653,19 @@ class DocumentsConfig(BaseModel):
 
 
 class PhotosConfig(BaseModel):
-    """Your photos (owner: photos), found by what they show. No picture goes to a model elsewhere."""
+    """Your photos and screenshots (owner: photos), kept among your documents. No picture goes to a model elsewhere."""
 
-    enabled: bool = Field(False, description="Search the photos in the folders below by what they show. Needs the free program rclip. Takes effect when Sentient starts.")
+    enabled: bool = Field(False, description="Read the photos in the folders below like documents and find them by what they show. Needs documents turned on, and the free program rclip "
+                                             "to know what a photo shows. Takes effect when Sentient starts.")
     folders: list[str] = Field(default_factory=list, description="Folders with your photos, each with everything in it. Photos are only looked at.")
     leave_out: list[str] = Field(default_factory=list, description="Folders and files left out, as patterns like those of a .gitignore, for example *Stickers*.")
     program: str = Field("rclip", description="Where rclip is, when it isn't found by its name.")
-    google_photos: bool = Field(False, description="Show a button that opens the same search in Google Photos. Sentient never sees what Google finds.")
-    least_likeness: float = Field(0.0, ge=0, le=1, description="Photos that fit a question less than this are left out. 0 shows the closest, whatever they are.")
-    look_minutes: int = Field(60, ge=5, le=1440, description="How often to look for new photos while you are away from the computer.")
+    least_likeness: float = Field(0.27, ge=0, le=1, description="In the search over everything, photos that fit a question less than this are left out.")
+    look_minutes: int = Field(60, ge=5, le=1440, description="How often to look for new photos. What they show is worked out while you are away from the computer.")
+    eyes: str = Field("gemma3:4b", description="Ollama's name of the model on this computer that looks at a single picture when a question needs it. Empty: none does.")
+    from_phone: bool = Field(False, description="Copy new pictures from your phone over KDE Connect while it is in reach. Nothing on the phone is changed, and nothing here is replaced or deleted.")
+    phone_folders: list[str] = Field(default_factory=lambda: ["DCIM", "Pictures", "Download"], description="Folders on the phone whose pictures are copied.")
+    phone_into: str = Field("~/Pictures/Phone", description="Where the phone's pictures are copied to. It should lie in one of the folders above.")
 
 
 class HandsetConfig(BaseModel):

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from sentient.documents.details import fold
+from sentient.photos import MARKS
 from sentient.store.db import new_id
 
 ALIKE = 0.75
@@ -283,7 +284,7 @@ class Links:
 
     async def suggestions(self, limit: int = 20) -> list[dict]:
         return [{"link": r["id"], "a": r["a"], "b": r["b"], "a_name": await self.name(r["a"]), "b_name": await self.name(r["b"]), "relation": r["relation"], "why": r["why"]}
-                for r in await self.store.fetchall("SELECT * FROM links WHERE ended_at IS NULL AND origin = 'maybe' ORDER BY id DESC LIMIT ?", (limit,))]
+                for r in await self.store.fetchall(f"SELECT * FROM links WHERE ended_at IS NULL AND origin = 'maybe' ORDER BY a IN (SELECT 'document:' || id FROM documents WHERE kind IN ({MARKS})), id DESC LIMIT ?", (limit,))]
 
 
 def _now() -> str:

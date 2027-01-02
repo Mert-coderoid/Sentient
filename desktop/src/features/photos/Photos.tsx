@@ -1,12 +1,11 @@
-/** Photos a question found: small pictures from the user's own computer, and the same question in Google Photos. */
-import { IconBrandGooglePhotos, IconPhotoOff } from '@tabler/icons-react'
+/** Photos and screenshots a question found, small, from the user's own computer. */
+import { IconPhotoOff } from '@tabler/icons-react'
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
-import { Button, Dialog, Skeleton } from '@/components/ui'
+import { Dialog, Skeleton } from '@/components/ui'
 import { api } from '@/lib/api'
-import { getBridge } from '@/lib/bridge'
 import { cn, formatDay } from '@/lib/utils'
-import { GOOGLE_SEARCH, type PhotosFound } from './photos'
+import type { FoundPhoto } from './photos'
 
 function Picture({ id, big, className }: { id: string; big?: boolean; className?: string }) {
   const blob = useQuery({ queryKey: ['photos', id, !!big], queryFn: () => api.photos.picture(id, big), retry: false, staleTime: Infinity, gcTime: 300_000 })
@@ -40,26 +39,13 @@ export function PhotoTile({ id, day, className }: { id: string; day?: string; cl
   )
 }
 
-export function GooglePhotosButton({ url }: { url: string }) {
-  if (!url.startsWith(GOOGLE_SEARCH)) return null
+export function FoundPhotos({ photos }: { photos: FoundPhoto[] }) {
+  if (!photos.length) return null
   return (
-    <Button variant="secondary" className="h-10" leftIcon={<IconBrandGooglePhotos size={16} />} onClick={() => void getBridge().openExternal(url)}>
-      Search in Google Photos
-    </Button>
-  )
-}
-
-export function FoundPhotos({ found }: { found: PhotosFound }) {
-  return (
-    <div className="space-y-2.5">
-      {found.photos.length > 0 && (
-        <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-4">
-          {found.photos.map((p) => (
-            <PhotoTile key={p.id} id={p.id} day={p.day} />
-          ))}
-        </div>
-      )}
-      {found.google_photos && <GooglePhotosButton url={found.google_photos} />}
+    <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-4">
+      {photos.map((p) => (
+        <PhotoTile key={p.id} id={p.id} day={p.day} />
+      ))}
     </div>
   )
 }

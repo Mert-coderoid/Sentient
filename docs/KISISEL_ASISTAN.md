@@ -182,14 +182,19 @@ Kod projeleri (içinde `.git`, `package.json` gibi bir dosya olan klasörler) ve
 
 ### Fotoğraflar
 
-İki kaynak vardır, ikisi de `find_photos` aracıyla ve „Bul“ sayfasından aranır (`photos.py`, `photos` ayarları).
+Fotoğraf ve ekran görüntüsü ayrı bir arama değildir, belgedir. `photos.folders` altındaki resimler belge altyapısından geçer (`documents`), bu yüzden sohbet, görev, ortak arama, garanti hesabı ve ilişkiler onları da görür.
 
-1. **Google Fotoğraflar:** Google hiçbir programa bütün kütüphanede arama izni vermez. Bu yüzden Sentient yalnız `photos.google.com/search/…` adresini üretir; düğmeye kullanıcı basar, aramayı Google'ın kendi uygulaması ya da sayfası yapar. Sentient Google'a istek göndermez, oturum bilgisi tutmaz ve ne bulunduğunu görmez.
-2. **Bu bilgisayardaki fotoğraflar:** hazır program [rclip](https://github.com/yurijmikhalevich/rclip) resmin içeriğine bakar. Yalnız İngilizce anlar; soru, sohbet modelinin verdiği karşılıkla ya da bu bilgisayardaki çeviriyle sorulur. Yeni resimlere yalnız bilgisayar başında kimse yokken bakılır. Birebir ve küçültülmüş kopya bir kez görünür. Adı kimlik ya da parola anlatan dosya çıkmaz.
+1. **Ne olduğu:** hazır program [rclip](https://github.com/yurijmikhalevich/rclip) her yeni resmi bir türe ayırır (kâğıt, ekran, sohbet, kişi, yer ...). Kâğıtlar önce okunur. Tür tahmindir, doğruluğu kullanıcı tarafından puanlanmadı.
+2. **Yazısı:** bu bilgisayarda okunur (tesseract). Yan tutulmuş telefon fotoğrafı önce düzeltilir: 40 gerçek kâğıt fotoğrafında bu yapılmadan 17'si hiç okunamıyordu, sonra hepsi okundu. Fatura, tarih, garanti, seri numarası kuralla çıkarılır. Yerel model yalnız başlığı türünü kesin söyleyen resmi, en son sırada okur.
+3. **Gün, yer, kopya:** gün fotoğraf makinesinden, yoksa addan, yoksa dosyadan gelir. Yer koordinattır ve yalnız bu bilgisayarda süzmede kullanılır; WhatsApp yeri sildiği için az resimde vardır. Küçültülmüş kopya `same_picture` bağı alır: genel görünüm, her küçük bölge ve üstündeki yazı uymalıdır. Birebir kopya zaten tek belgedir.
+4. **Bakmak:** `about_picture` tek bir resmi Ollama'daki küçük modele sorar (`photos.eyes`, günde en çok 60). Sözü „görünen“dir, kanıt değildir.
+5. **Telefondan gelmek:** `photos.from_phone` açıkken yeni resimler KDE Connect'in dosya bağlantısından `rsync --ignore-existing` ile kopyalanır. Telefonda hiçbir şey değişmez, burada hiçbir şey ezilmez ya da silinmez. WhatsApp'ın kendi klasörü listede değildir, çünkü grup resimlerini de içerir.
 
-Resim hiçbir modele gitmez: sohbetteki model yalnız kaç fotoğraf bulunduğunu ve günlerini görür. Resimler, içlerindeki konum bilgisi atılarak yalnız kullanıcının ekranında gösterilir. Her soruda en yakın bir fotoğraf çıkacağı için ortak arama fotoğraflara yalnız istenince bakar. Kişi adı, yer adı ve resmin üstündeki yazıyla arama yoktur; Google Fotoğraflar düğmesi bunları Google'a bırakır.
+Resmin kendisi ve yeri hiçbir dış modele gitmez. Üstündeki yazı, diğer belgeler gibi, yalnız kullanıcı sorunca ve süzgeçten geçerek gider. Kimlik ve şifre resimleri dışarıda kalır: rclip kimlik derse, adı ya da kısa yazısı bunu söylerse hiçbir şey saklanmaz. rclip'in henüz bakmadığı yeni fotoğraf en çok üç gün okunmadan bekler. Saatli kontrol resimlere bakmaz.
 
-Ölçüm (02.01.2027): insanların Türkçe tarif ettiği 1.000 açık fotoğrafta, 120 soruda doğru fotoğraf ilk beşte: rclip ve yerel çeviri yüzde 87,5, çevirisiz rclip yüzde 14, SigLIP2 (fp16, Türkçe) yüzde 78. Bu ölçüm açık veriyledir; kullanıcının kendi fotoğraflarındaki doğruluğu kullanıcı puanlamadı.
+Eksik: kişi tanıma yoktur; yer adı koordinattan üretilmez; 10 kelimeden az yazı gürültü sayılır ve aranmaz. Google Fotoğraflar bağlı değildir, çünkü Google hiçbir programa bütün kütüphanede arama izni vermez.
+
+Ölçüm (02.01.2027): insanların Türkçe tarif ettiği 1.000 açık fotoğrafta, 120 soruda doğru fotoğraf ilk beşte: rclip ve yerel çeviri yüzde 87,5, çevirisiz rclip yüzde 14. Kopya eşiği açık fotoğraflardan ve ekran görüntülerinden üretilen 750 kopyayla ayarlandı. Kullanıcının kendi fotoğraflarındaki doğruluğu kullanıcı puanlamadı.
 
 ### Telefon bildirimleri ve cevapsız aramalar
 

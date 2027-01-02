@@ -32,6 +32,8 @@ log = logging.getLogger(__name__)
 EXCLUDED_PLUGINS = {"tasks"}
 # Always given to the executor (read/write tools only) regardless of the plan.
 CORE_HELPER_PLUGINS = ("memory", "time", "files", "skills")
+# What the user's own sources hold, always there to read: a plan doesn't know yet that an invoice photo or a mail will matter.
+CORE_SOURCE_PLUGINS = ("everything", "photos")
 
 
 TASK_CREATION_PROMPT = """

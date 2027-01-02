@@ -77,6 +77,7 @@ export const KNOWN: Record<string, ToolMeta> = {
   documents_carry_out: { running: 'Moving the files', done: 'Moved the files', icon: IconFolder, would: 'Would move and rename files' },
   find_everywhere: { running: 'Searching all your sources', done: 'Searched all your sources', icon: IconFolder, would: 'Would search your sources' },
   find_photos: { running: 'Searching your photos', done: 'Searched your photos', icon: IconPhoto, would: 'Would search your photos' },
+  about_picture: { running: 'Looking at a picture', done: 'Looked at a picture', icon: IconPhoto, would: 'Would look at a picture' },
   open_source: { running: 'Reading the original', done: 'Read the original', icon: IconFileText, would: 'Would read the original' },
   folder_search: { running: 'Searching your notes', done: 'Searched your notes', icon: IconNotebook, would: 'Would search your notes' },
   folder_read: { running: 'Reading a note', done: 'Read a note', icon: IconNotebook, would: 'Would read a note' },

@@ -848,7 +848,6 @@ export const api = {
 
   /** The user's photos: pictures for this screen only. */
   photos: {
-    overview: () => http.get<{ enabled: boolean; google_photos: boolean }>('/api/photos'),
     picture: (id: string, big = false) => http.blob('GET', `/api/photos/${enc(id)}${big ? '?big=true' : ''}`)
   },
 

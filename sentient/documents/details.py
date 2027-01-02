@@ -47,6 +47,10 @@ _NAMED_SECRET = re.compile(r"passw[oö]rt|password|kennwort|zugangsdaten|credent
                            r"|kurtarma[ _-]?kod|backup[ _-]?code|private[ _-]?key|id_rsa|bitwarden|keepass|\btan[ _-]?list|esim|client_secret", re.IGNORECASE)
 _NAMED_ID = re.compile(r"personalausweis|reisepass|ausweis(?!ung)|aufenthaltstitel|pasaport|passport|kimlik|führerschein|ehliyet|driving[ _-]?licen[cs]e|id[ _-]?card|krankenkassenkarte|visum|\bvisa\b",
                        re.IGNORECASE)
+CARD_WORDS = 120
+_CARD = re.compile(r"personalausweis|reisepass|identity card|carte d.identit|aufenthaltstitel|residence permit|pasaport|\bpassport\b|kimlik kart|t\.?c\.? kimlik|republic of t.rkiye|republic of turkey"
+                   r"|führerschein|sürücü belgesi|driving licen[cs]e|gesundheitskarte|nüfus cüzdan", re.IGNORECASE)
+_CODES = re.compile(r"(?:recovery|backup|wiederherstellungs|sicherungs)[ -]?(?:codes?|keys?|phrase|schlüssel)|seed phrase|(?:kurtarma|yedek(?:leme)?) (?:kod|anahtar)|secret key|gizli anahtar", re.IGNORECASE)
 _MACHINE_ID = re.compile(r"(?:^|\s)(?=[A-Z0-9<]{26,46}(?:\s|$))[A-Z0-9]+<[A-Z0-9<]*<<?[A-Z0-9<]*", re.MULTILINE)  # the lines at the foot of passports and cards
 
 _DAY = r"(\d{1,2}[./-]\d{1,2}[./-](?:20)?\d{2}|20\d{2}-\d{2}-\d{2}|\d{1,2}\.?\s+[^\W\d]{3,9}\.?,?\s+20\d{2})"
@@ -89,11 +93,15 @@ def fold(text: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKD", text.replace("ı", "i").replace("İ", "i").replace("ß", "ss").casefold()) if not unicodedata.combining(c))
 
 
-def keep_out(name: str, text: str) -> str:
+def keep_out(name: str, text: str, picture: bool = False) -> str:
     """Why nothing of a file may be kept: "secret" or "identity"; "" for every other file."""
     if _NAMED_SECRET.search(name):
         return "secret"
-    return "identity" if _NAMED_ID.search(name) or _MACHINE_ID.search(text) else ""
+    if _NAMED_ID.search(name) or _MACHINE_ID.search(text):
+        return "identity"
+    if picture and len(text.split()) <= CARD_WORDS:  # a photo's name says nothing, and a card or a list of codes holds few words
+        return "identity" if _CARD.search(text) else "secret" if _CODES.search(text) else ""
+    return ""
 
 
 def total_of(text: str) -> tuple[str, str]:

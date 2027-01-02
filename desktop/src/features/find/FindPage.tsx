@@ -11,8 +11,7 @@ import { useMeetingTexts } from '@/features/meeting-texts/MeetingTextsPage'
 import { api, errorMessage } from '@/lib/api'
 import type { FindAsk, FoundItem, FoundSource, LeftOff } from '@/lib/types'
 import { formatDateTime, formatDay } from '@/lib/utils'
-import { GooglePhotosButton, PhotoTile } from '@/features/photos/Photos'
-import { googleLink } from '@/features/photos/photos'
+import { PhotoTile } from '@/features/photos/Photos'
 import { groupsFor, merged } from './find'
 
 const ALL = '__all'
@@ -113,8 +112,6 @@ function Results({ ask, source }: { ask: FindAsk; source: string }) {
   const all = merged(answers.map((a) => a.data?.results))
   const items = all.filter((i) => i.source !== 'photo')
   const photos = all.filter((i) => i.source === 'photo')
-  const photo = useQuery({ queryKey: ['photos'], queryFn: () => api.photos.overview(), staleTime: 300_000 })
-  const google = photo.data?.google_photos && (!source || source === 'photo')
   const waiting = groups.filter((_, i) => answers[i].isLoading)
   const failed = [
     ...answers.flatMap((a) => Object.keys(a.data?.unavailable ?? {}) as FoundSource[]),
@@ -133,16 +130,11 @@ function Results({ ask, source }: { ask: FindAsk; source: string }) {
           <span>Couldn't be read, so it may hold more:</span> <Names sources={failed} />
         </p>
       )}
-      {(photos.length > 0 || google) && (
-        <div className="space-y-2.5">
-          {photos.length > 0 && (
-            <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
-              {photos.slice(0, source ? 20 : 6).map((p) => (
-                <PhotoTile key={p.id} id={p.open.photo as string} day={p.at} />
-              ))}
-            </div>
-          )}
-          {google && <GooglePhotosButton url={googleLink(ask.query)} />}
+      {photos.length > 0 && (
+        <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
+          {photos.map((p) => (
+            <PhotoTile key={p.id} id={p.open.document as string} day={p.at} />
+          ))}
         </div>
       )}
       {items.length > 0 && !waiting.length && items.every((i) => i.near) && (

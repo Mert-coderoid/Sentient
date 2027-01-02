@@ -41,12 +41,14 @@ LOOKED = "find.looked_at"
 EACH, MOST, WAIT_S, TEXT_CHARS, RRF = 20, 60, 45.0, 400, 10
 NEWS_DAYS, NEWS_EACH, LEFT_DAYS, LEFT_PROJECTS = 14, 30, 30, 8
 OPENED_CHARS = 200_000
-SAYS_WHERE = {"file", "meeting", "document", "note", "task", "commit", "session", "mail"}  # its original can be opened
+AROUND = 15  # messages before and after the one that was found
+SAYS_WHERE = {"file", "meeting", "document", "note", "task", "commit", "session", "mail", "phone"}  # its original can be opened
 BY_MEANING = {"file", "memory", "meeting", "document", "duty", "event", "note", "task", "photo"}  # these searches answer with the nearest, also when nothing fits
 TRANSLATE_S = 3.0  # for all languages together
+PHOTOS = 6  # of them in the search over everything
 LONG_ENOUGH = 40  # shorter words are the same by chance
 NEAR, FUSED, WORDINGS, LEARN_AT_ONCE, LEARN_MOST = 0.45, 60, 3, 4, 48  # what is closer than NEAR counts; FUSED as in the other searches by words and meaning
-AT_ONCE = {"session", "commit", "mail"}  # read where they are, in seconds: once for all wordings
+AT_ONCE = {"session", "commit", "mail", "photo"}  # read where they are, in seconds: once for all wordings
 MEANINGS = "CREATE TABLE IF NOT EXISTS find_meanings (hash TEXT PRIMARY KEY, model TEXT NOT NULL, vector BLOB NOT NULL)"
 
 
@@ -124,7 +126,7 @@ class Find:
         named = not ask.words and bool(ask.person)
         if named:  # only a person: the newest with them of each source in turn, or the one with the most entries hides the rest
             ask.words, ask.query = ask.person.split(), ask.person
-        wanted = [s for s in self.sources if (s in set(sources) if sources else s != "photo")]  # some photo is always closest, so photos only when asked for
+        wanted = [s for s in self.sources if s in set(sources) or not sources]
         on = [s for s in wanted if self._on(s)]
         out: dict[str, Any] = {"results": [], "searched": [], "unavailable": {}, "off": [s for s in wanted if s not in on]}
 
@@ -221,7 +223,7 @@ class Find:
 
     def _on(self, source: str) -> bool:
         cfg = self.app.config
-        return {"meeting": cfg.meeting_texts.enabled, "document": cfg.documents.enabled, "photo": cfg.photos.enabled, "phone": cfg.handset.enabled, "session": cfg.worklog.enabled,
+        return {"meeting": cfg.meeting_texts.enabled, "document": cfg.documents.enabled, "photo": cfg.photos.enabled and cfg.documents.enabled, "phone": cfg.handset.enabled, "session": cfg.worklog.enabled,
                 "note": cfg.worklog.enabled and bool(cfg.worklog.joplin_db), "task": cfg.worklog.enabled and bool(cfg.worklog.odoo_database), "commit": cfg.worklog.enabled,
                 "mail": cfg.signals.enabled and bool(cfg.signals.mail_account or cfg.signals.more_mail_accounts)}.get(source, True)
 
@@ -365,21 +367,25 @@ class Find:
         fields = await self.app.documents.fields(found)
         out = []
         for doc, text in found.items():
-            r = await self.app.store.fetchone("SELECT name, first_seen FROM documents WHERE id = ?", (doc,))
+            r = await self.app.store.fetchone("SELECT name, COALESCE(NULLIF(taken, ''), first_seen) AS first_seen FROM documents WHERE id = ?", (doc,))
             f = {k: v["value"] for k, v in fields[doc].items()}
             out.append(Item("document", f.get("type", ""), r["name"], text, f.get("day") or r["first_seen"],
                             person=" · ".join(f[k] for k in ("sender", "recipient", "product") if k in f), private=True, open={"document": doc}, id=doc))
         return out
 
     async def _photos(self, ask: Ask) -> list[Item]:
-        return [Item("photo", "", p["name"], "", p["day"], private=True, open={"photo": p["id"]}, id=p["id"])
-                for p in await self.app.photos.search(ask.query, since=ask.since, until=ask.until, limit=EACH)]
+        """By what they show; words on them are found as documents. Some photo is always closest, so only one that is close enough, and nobody knows who is on it."""
+        if ask.person or ask.project:
+            return []
+        photos = self.app.photos
+        return [Item("photo", p["shows"], "", "", p["taken"], private=True, open={"document": p["doc"]}, id=p["doc"])
+                for p in await photos.search([ask.query], since=ask.since, until=ask.until, least=photos.cfg.least_likeness, limit=PHOTOS)]
 
     async def _phone(self, ask: Ask) -> list[Item]:
         store = self.app.handset.store
         rows = await store.fetchall("SELECT m.id, m.who, m.text, m.at, m.mine, c.name, c.app FROM phone_messages m JOIN phone_chats c ON c.id = m.chat ORDER BY m.at DESC LIMIT 5000")
         return self._by_words(((f"{r['who']} {r['name']} {r['text']}", Item("phone", r["app"], "", r["text"], r["at"], person=r["who"] or r["name"], private=True, mine=bool(r["mine"]),
-                                                                         open={"path": "/handset"}, id=str(r["id"]))) for r in rows), ask)
+                                                                         open={"path": "/handset", "phone": r["id"]}, id=str(r["id"]))) for r in rows), ask)
 
     async def _sessions(self, ask: Ask) -> list[Item]:
         days = (date.today() - date.fromisoformat(ask.since)).days + 1 if ask.since else 0
@@ -520,7 +526,9 @@ class Find:
             return None if text is None else {"title": Path(file).name, "text": text}
         if doc := where.get("document"):
             one = await self.app.documents.one(str(doc))
-            return None if one is None else {"title": one["name"], "text": await self.app.documents.text(str(doc))}
+            return None if one is None else {"title": one["name"], "text": await self.app.documents.text(str(doc)), **({"picture": one["picture"]} if "picture" in one else {})}
+        if (message := where.get("phone")) and self._on("phone"):
+            return await self._conversation(int(message))
         cfg = self.app.config.worklog
         if (note := where.get("note")) and self._on("note"):
             n = next((n for n in await asyncio.to_thread(readers.joplin_notes, cfg.joplin_db, datetime.fromtimestamp(0, UTC)) if n.id == note), None)
@@ -540,6 +548,17 @@ class Find:
             found = await asyncio.to_thread(box.read, (str(mail[1]), int(mail[2]), int(mail[3]))) if box else None
             return None if found is None else {"title": found[0], "text": found[1]}
         return None
+
+    async def _conversation(self, message: int) -> dict | None:
+        """The messages around one, as the phone showed them."""
+        store = self.app.handset.store
+        r = await store.fetchone("SELECT m.chat, m.at, c.name, c.app FROM phone_messages m JOIN phone_chats c ON c.id = m.chat WHERE m.id = ?", (message,))
+        if r is None:
+            return None
+        before = await store.fetchall("SELECT who, text, at, mine FROM phone_messages WHERE chat = ? AND at <= ? ORDER BY at DESC, id DESC LIMIT ?", (r["chat"], r["at"], AROUND))
+        after = await store.fetchall("SELECT who, text, at, mine FROM phone_messages WHERE chat = ? AND at > ? ORDER BY at, id LIMIT ?", (r["chat"], r["at"], AROUND))
+        lines = [f"[{m['at'][:16]}] {'the user' if m['mine'] else m['who'] or r['name']}: {m['text']}" for m in [*reversed(before), *after]]
+        return {"title": f"{r['name']} ({r['app']})", "text": mask("\n".join(lines))}
 
     # ------------------------------------------------------------------ since the last look, and where things were left
     async def news(self, now: datetime | None = None) -> dict:

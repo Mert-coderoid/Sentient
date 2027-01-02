@@ -13,7 +13,7 @@ router = APIRouter(prefix="/api/photos", tags=["photos"], dependencies=AUTH)
 @router.get("")
 async def overview(request: Request):
     service = get_core(request).photos
-    return {"enabled": service.cfg.enabled, "google_photos": service.cfg.google_photos, "last": service.last}
+    return {"enabled": service.cfg.enabled, "last": service.last}
 
 
 @router.get("/{photo}")

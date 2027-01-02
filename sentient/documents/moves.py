@@ -38,7 +38,7 @@ class Moves:
 
     # ------------------------------------------------------------------ making a list
     def _root(self, path: Path) -> Path:
-        root = next((r for r in self.app.documents.roots() if path.is_relative_to(r)), None)
+        root = next((r for r in self.app.documents.folders() if path.is_relative_to(r)), None)
         if root is None:
             raise Refused(f"{path} lies outside the folders you gave me for documents.")
         return root

@@ -15,7 +15,7 @@ Durum: 01.01.2027. Yapılanların ayrıntısı ve doğrulama basamakları [KISIS
 7. Gerçek telefonda bir kez belge istemek, görev açmak ve komut onaylamak.
 8. Gelen bildirimleri puanlamak. Puan yokken fayda ölçülemez, başarı sayılmaz.
 9. Anthropic API anahtarını yenilemek.
-10. Telefonda sohbetten bir fotoğraf istemek ve „Google Fotoğraflar'da ara“ düğmesine bir kez basmak: bağlantının Google uygulamasında aramayı açtığı ancak böyle görülür.
+10. Telefonda KDE Connect'i açık tutmak ve ona dosya izni vermek: yeni fotoğraflar ancak telefon erişilebilirken gelir.
 
 ## Bir izin ya da karar bekleyenler
 
@@ -83,7 +83,8 @@ Yonga işi sekiz kat kısaltıyor ve bilgisayarı ısıtmıyor; çizim hızı d�
 | Öneri | Neden şimdi değil | Ne zaman yeniden bakılır |
 |---|---|---|
 | RTX'li bilgisayar | Oyun bilgisayarı, sürekli açık değil; mimari ona bağlanmaz, üzerine bir şey kurulmaz (karar, 01.01.2027). [Hazır betik](RTX_BILGISAYARI.md) duruyor | Kullanıcı isterse |
-| Immich | Google Fotoğraflar arama işini zaten yapıyor; bulunan fotoğraf paylaş menüsünden KDE Connect ile asistana geliyor | Google dışında bir arşiv istenirse |
+| Immich | Ayrı veritabanı, sunucu ve telefon uygulaması ister; resmin yazısını, garantisini ve ilişkisini belge altyapısı zaten çıkarıyor | Kişi yüzü tanıma gerekirse |
+| Syncthing | İki cihaza da kurulum ister; kurulu KDE Connect ve rsync aynı işi tek yönde yapıyor | KDE Connect bağlantısı yetersiz kalırsa |
 | Google Fotoğraflar API'si | Uygulamalar 2025'ten beri yalnız kendi yüklediklerini ya da kullanıcının tek tek seçtiklerini görebiliyor | Google erişimi açarsa |
 | Docling, LangExtract, factur-x | Elektronik veri kurulu `pypdf` ile okunuyor; kalan belgelerde sorun metni okumak değil türü bilmek | Tablolu belgelerde tutar yanlış çıkarsa |
 | Tür için benzer belgeye bakmak | 101 kesin belgede denendi: neredeyse kopyalar sayılmayınca 19 doğru, 24 yanlış | Örnek sayısı artarsa |
@@ -96,12 +97,11 @@ Yonga işi sekiz kat kısaltıyor ve bilgisayarı ısıtmıyor; çizim hızı d�
 | Modelin yazdığı SQL | `count_up` altı hazır hesap yapar; serbest SQL süzgeci ve gizlilik sınırlarını atlatabilir | Hazır hesapların yetmediği gerçek sorular birikirse |
 | „Diğer“ belgelere yerel modelle tür vermek | Türü kesin 20 belgede 15 doğru; „diğer“ için doğruluğu gösterecek etiket yok | Kullanıcı birkaç türü düzeltince |
 | Android paylaş menüsü | Yukarıdaki HTTPS kararına bağlı | Karardan sonra |
-| Anlamla görsel arama | Ek model ve işlemci yükü; önce görüntüdeki metin yeterli mi görülmeli | Görüntü klasörleri okununca |
 | Veri şeffaflığı ekranı | Asistan hangi kaynağı gördüğünü söyleyebiliyor, günlük harcama kaydı var | Kullanıcı ayrı ekran isterse |
 | Dinamik araç yükleme, token tahmini oranı | 15.000 sınırı gerçek sohbetlerde yetiyor | Sınıra takılan sohbet görülürse |
 
 **Ayrı özellik olarak yapılmayacaklar:** ekonomik bağlam oluşturma, kişisel değişikliklerin takibi. İkisi de tarihli ve kaynaklı aynı kayıtlardan çıkıyor; ayrı sistem aynı bilgiyi iki yerde tutardı.
 
-## Mahmut aşaması
+## Uygulama aşaması
 
-01.01.2027'de uygulamaya geçildi. Yapılanlar: tek sohbet, dışarı çıkan metnin süzgeci, belge yönetimi (kimlik, sürüm, tür, tarih, ilişki, koleksiyon, kopya, geri alınabilir taşıma). Sıradaki: gerçek kullanımda doğrulama.
+01.01.2027'de uygulamaya geçildi. Yapılanlar: tek sohbet, dışarı çıkan metnin süzgeci, belge yönetimi (kimlik, sürüm, tür, tarih, ilişki, koleksiyon, kopya, geri alınabilir taşıma). Sıradaki: gerçek kullanımda doğrulama. 02.01.2027'de fotoğraflar belge altyapısına, belgeler ve fotoğraflar görevlerin sabit okuma araçlarına girdi.

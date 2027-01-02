@@ -13,6 +13,8 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+from PIL import Image, ImageOps
+
 from sentient.files.extract import MAX_UNPACKED, extract_text, is_image
 
 # the parts of a file that hold its words
@@ -24,6 +26,7 @@ SOUND = {".mp3", ".m4a", ".wav", ".ogg", ".opus", ".flac", ".aac", ".mp4", ".mkv
 LANGUAGES = ("tur", "deu", "eng")
 FEW_WORDS, MAX_PAGES = 10, 10
 OCR_S, SOUND_S = 90, 1800
+EDGE, TURNED = 2600, 274  # a page at 200 dots an inch is smaller; the note in a file that says how a camera was held
 
 
 class Unreadable(ValueError):
@@ -57,7 +60,24 @@ def picture(path: Path) -> str:
     languages = "+".join(n for n in LANGUAGES if n in have)
     if not languages:
         raise Unreadable("tesseract has no language to read with.")
-    return _run(["tesseract", str(path), "-", "-l", languages, "--psm", "3"], OCR_S)
+    with tempfile.TemporaryDirectory() as folder:
+        return _run(["tesseract", str(upright(path, folder)), "-", "-l", languages, "--psm", "3"], OCR_S)
+
+
+def upright(path: Path, folder: str) -> Path:
+    """The picture as a person sees it. tesseract passes over the note that says it lies on its side, as most photos of a phone do,
+    and fails on very large ones."""
+    try:
+        with Image.open(path) as im:
+            if im.getexif().get(TURNED, 1) in (0, 1) and max(im.size) <= EDGE:
+                return path
+            im.draft("L", (EDGE, EDGE))
+            turned = ImageOps.exif_transpose(im).convert("L")
+        turned.thumbnail((EDGE, EDGE))
+        turned.save(out := Path(folder) / "upright.png")
+        return out
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        return path  # tesseract knows kinds that Pillow doesn't
 
 
 def scanned(path: Path) -> str:

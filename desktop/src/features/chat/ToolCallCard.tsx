@@ -19,7 +19,7 @@ import { UndoCard } from './UndoCard'
 import { openDocument } from '../documents/open'
 import { FileChip } from '../files/FileChip'
 import { FoundPhotos } from '../photos/Photos'
-import { asPhotos } from '../photos/photos'
+import { picturesOf } from '../photos/photos'
 import { IMAGE_FILE_RE, openOutputFile, outputPath } from './files'
 import { argsPreview, toolMeta, toolStatusLabel } from './toolMeta'
 
@@ -185,7 +185,7 @@ export function ToolCallCard({ tool, approval, onApprove, problem }: { tool: Too
       {tool.name.startsWith('mcp_') && <McpApp tool={tool} />}
       <MadeFile tool={tool} />
       <ShownDocument tool={tool} />
-      {tool.name === 'find_photos' && asPhotos(tool.result) && <FoundPhotos found={asPhotos(tool.result)!} />}
+      {tool.status === 'done' && <FoundPhotos photos={picturesOf(tool.name, tool.arguments, tool.result)} />}
     </div>
   )
 }

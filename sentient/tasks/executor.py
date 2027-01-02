@@ -47,6 +47,7 @@ from sentient.tasks import ask, checklist, continuity, email_inbox, limits, mcp_
 from sentient.tasks.jsonio import complete_json_object
 from sentient.tasks.prompts import (
     CORE_HELPER_PLUGINS,
+    CORE_SOURCE_PLUGINS,
     EXCLUDED_PLUGINS,
     EXECUTOR_KICKOFF,
     RESULT_GENERATOR_SYSTEM_PROMPT,
@@ -150,7 +151,7 @@ def select_tools(
     """Tool names for the plugins named in a plan (plugin ids, or tool names by mistake).
 
     Returns ``(tool_names, {plugin_id: [tool names]}, missing)``. Core helpers (memory,
-    time, files, skills) are added with read/write tools only. The tasks plugin is
+    time, files, skills) are added with read/write tools only, and the search over the user's own sources to read. The tasks plugin is
     never included, so a run cannot spawn more tasks.
     """
     plugins = {p.id: p for p in registry.plugins()}
@@ -179,9 +180,10 @@ def select_tools(
         if names:
             tool_map[pid] = names
     if include_core:
-        for pid in CORE_HELPER_PLUGINS:
-            if pid in plugins and pid not in tool_map:
-                names = [t.name for t in plugins[pid].tools if usable(t) and t.risk <= Risk.write]
+        for pid in (*CORE_HELPER_PLUGINS, *CORE_SOURCE_PLUGINS):
+            if pid in plugins and pid not in tool_map and not registry.is_hidden(pid):
+                most = Risk.read if pid in CORE_SOURCE_PLUGINS else Risk.write
+                names = [t.name for t in plugins[pid].tools if usable(t) and t.risk <= most]
                 if names:
                     tool_map[pid] = names
     tool_names = [n for names in tool_map.values() for n in names]
