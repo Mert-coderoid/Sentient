@@ -164,10 +164,13 @@ class Elsewhere:
             if source == PHONE and not await asyncio.to_thread(Path(base, folder).is_dir):
                 continue
             hashes = ["--hash-type", "sha256"] if source == DRIVE else []
-            for f in json.loads(await rclone("lsjson", "-R", "--files-only", "--no-mimetype", "--exclude", ".*", "--exclude", ".*/**", *hashes, f"{base}{folder}", most_s=LIST_S, env=env) or b"[]"):
+            found = json.loads(await rclone("lsjson", "-R", "--fast-list", "--files-only", "--no-mimetype", "--exclude", ".*", "--exclude", ".*/**", *hashes, f"{base}{folder}", most_s=LIST_S, env=env) or b"[]")
+            programs = {p.parent for f in found if (p := Path(f["Path"])).name.lower() in survey.PROGRAM and len(p.parts) > 1}  # the files of a program or a website are no papers
+            for f in found:
                 at = f"{folder}/{f['Path']}".strip("/")
                 path, parts = f"{source}:{at}", at.split("/")
                 if (Path(at).suffix.lower() not in survey.KINDS or not f["Size"] or {p.lower() for p in parts} & left_out or self.app.photos.left_out(at)
+                        or not programs.isdisjoint(Path(f["Path"]).parents)
                         or (source == DRIVE and parts[0] == self.cfg.archive_folder) or not allowed(self.cfg.rules, path)["read"]):
                     continue
                 out[path] = Item(f["Size"], int(datetime.fromisoformat(f["ModTime"]).timestamp()) * 1_000_000_000, (f.get("Hashes") or {}).get("sha256", ""))

@@ -70,6 +70,7 @@ function ConnectBody({ integration, close }: { integration: Integration; close: 
   const oauth = live.auth_type === 'oauth'
   const googleClientSaved = isGoogle(live.id) && fields.length > 0 && fields.every((f) => !f.required)
 
+  const [another, setAnother] = useState(false) // one Google client serves every Google app, so it is asked for once
   const [values, setValues] = useState<Record<string, string>>({})
   const [touched, setTouched] = useState(false)
   const [reveal, setReveal] = useState<Record<string, boolean>>({})
@@ -223,8 +224,13 @@ function ConnectBody({ integration, close }: { integration: Integration; close: 
     >
       {googleClientSaved && (
         <Alert tone="success" icon={<IconCircleCheckFilled />} title="Your Google client is already saved">
-          Leave the fields empty and continue to sign in with Google.
+          It is the same for every Google app. Continue to sign in with Google.
         </Alert>
+      )}
+      {googleClientSaved && !another && (
+        <Button variant="ghost" size="sm" onClick={() => setAnother(true)}>
+          Use another Google client
+        </Button>
       )}
 
       {hasGuide && (
@@ -256,7 +262,7 @@ function ConnectBody({ integration, close }: { integration: Integration; close: 
         </div>
       )}
 
-      {fields.length > 0 && (
+      {fields.length > 0 && (!googleClientSaved || another) && (
         <div className={cn('grid gap-3', fields.length > 1 && 'sm:grid-cols-2')}>
           {fields.map((f, i) => {
             const invalid = touched && missing.includes(f.key)

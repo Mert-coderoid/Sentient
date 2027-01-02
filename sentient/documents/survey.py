@@ -17,7 +17,7 @@ from sentient.folders.private import Rules
 
 KINDS = frozenset({".pdf", ".docx", ".txt", ".md", ".csv", ".eml", *OFFICE, *IMAGE_SUFFIXES})
 PROGRAM = frozenset({".git", ".hg", ".svn", "package.json", "pyproject.toml", "setup.py", "cargo.toml", "go.mod", "pom.xml", "build.gradle", "cmakelists.txt",
-                     "makefile", "__manifest__.py", "composer.json", "gemfile", ".venv", "node_modules", "pyvenv.cfg", "app.asar", "androidmanifest.xml"})
+                     "makefile", "__manifest__.py", "composer.json", "gemfile", ".venv", "node_modules", "manage.py", "requirements.txt", "pyvenv.cfg", "app.asar", "androidmanifest.xml"})
 BLOCK = 1 << 20
 
 

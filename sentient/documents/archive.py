@@ -75,7 +75,7 @@ class Archive:
 
     async def _there(self, env: dict[str, str]) -> dict[str, str]:
         try:
-            found = await rclone("lsjson", "-R", "--files-only", "--no-mimetype", "--hash-type", "sha256", f"{REMOTE}{self.cfg.archive_folder}/files", most_s=LIST_S, env=env)
+            found = await rclone("lsjson", "-R", "--fast-list", "--files-only", "--no-mimetype", "--hash-type", "sha256", f"{REMOTE}{self.cfg.archive_folder}/files", most_s=LIST_S, env=env)
         except Missing:
             return {}  # the first time
         return {f["Path"]: (f.get("Hashes") or {}).get("sha256", "") for f in json.loads(found or b"[]")}

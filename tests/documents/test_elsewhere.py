@@ -142,6 +142,13 @@ async def test_changed_moved_and_gone_in_drive(app):
     assert set(await places(app)) == {"drive:b.txt"}
 
 
+async def test_the_files_of_a_program_are_no_papers(app):
+    for name in ("shop/manage.py", "shop/static/theme/read.txt", "shop 2/letter.txt", "package.json", "letter.txt"):
+        write(app.drive / name, LETTER + name)
+    await app.documents.elsewhere.look("drive")
+    assert set(await places(app)) == {"drive:shop 2/letter.txt", "drive:letter.txt"}
+
+
 async def test_a_source_out_of_reach_loses_nothing_and_is_named(app, monkeypatch):
     write(app.phone / "Documents/letter.txt", LETTER)
     await app.documents.elsewhere.round()
