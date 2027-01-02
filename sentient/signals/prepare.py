@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from sentient.signals import vet
 from sentient.signals.readers import Everything
 from sentient.worklog.readers import Projects
 
@@ -68,6 +69,7 @@ async def prepare(app: Any, about: str, people: Iterable[str] = (), *, now: date
     duties = [dict(r) for r in await store.fetchall(
         f"SELECT * FROM signals WHERE closed_at IS NULL AND source != 'browser' AND kind NOT IN ('conflict', 'unfinished', 'agent_waiting') AND ({whose})"
         " ORDER BY COALESCE(since, first_seen) DESC", (out.project, out.project, *people))]
+    duties = [d for d in duties if not vet.doubt(d)]  # only what surely is open is worth saying
     duties.sort(key=lambda d: app.signals._worth(d, app.signals._now_local(now).date()), reverse=True)
     out.mine = [d for d in duties if d["owner"] == "me"]
     out.theirs = [d for d in duties if d["owner"] != "me"]

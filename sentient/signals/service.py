@@ -21,7 +21,7 @@ import os
 import re
 import time
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
@@ -32,7 +32,7 @@ import httpx
 
 from sentient.llm.limits import CallLimits
 from sentient.services import Service
-from sentient.signals import calendar, ledger, readers, talks, unsaid
+from sentient.signals import calendar, ledger, readers, talks, unsaid, vet
 from sentient.signals.behind import Behind
 from sentient.signals.idle import Idle, plugged_in
 from sentient.signals.judge import LocalModel, Message, ModelAway, NotJudged, copies, translate
@@ -67,7 +67,7 @@ SORT_ALONE = 6              # lines that wait: half of what one check-in is show
 JUDGED_PER_LOOK = 4         # 5 to 90 s each without a graphics card; what was begun is finished
 AWAY_EVERY_S, AWAY_QUESTION_MS = 60, 90_000  # booked before each question, so that a restart in the middle forgets no time
 QUEUE_DAYS = 14             # the pace of so many days says how long the rest will take
-SHARES = {"mail": 2, "phone": 2, "meetings": 1, "claude_code": 1, "links": 1, "memory": 1, "notes": 1, "talks": 1, "documents": 1}  # of the day's questions, while all have work
+SHARES = {"mail": 2, "phone": 2, "meetings": 1, "claude_code": 1, "links": 1, "checks": 3, "memory": 1, "notes": 1, "talks": 1, "documents": 1}  # of the day's questions, while all have work
 EVENT_DAYS = 30
 IN_TIME = "due_at >= substr(first_seen, 1, 10)"  # what was learned after its day could not be told in time
 FILE_DAYS = 180             # a conversation this old isn't read any more
@@ -81,6 +81,9 @@ KEPT_FREE = 6               # one in so many of the day's questions is kept for 
 # what the local model found in people's words, as opposed to what a source states by itself
 FOUND_KINDS = ("waiting_on_you", "promised", "waiting_on_them", "promised_to_you", "agent_waiting", "todo", "research", "conflict")
 LINKED_KINDS = tuple(k for k in FOUND_KINDS if k not in ("agent_waiting", "conflict"))
+UNSURE_BECAUSE = {vet.WHO: "it isn't clear that this side has to do it", vet.ANSWERED: "that side wrote about it since, it may be settled",
+                  vet.UNCHECKED: "not held against the later mails yet"}
+DOUBTED = 0.1               # below everything that surely is open
 PAGE_MATCHES = 12           # one local search by meaning each
 
 
@@ -156,6 +159,7 @@ class SignalService(Service):
         self._looking = asyncio.Lock()
         self._idle: Idle | None = None
         self._watching: asyncio.Task | None = None
+        self._mail_unread = False  # the last look didn't get to the mail: what it may have settled isn't known
         self._last: Found | None = None  # what the last look found: work while the user is away needs no new one
 
     @property
@@ -277,7 +281,7 @@ class SignalService(Service):
             for key, (how, proof) in found.over.items():
                 await ledger.close(self.app, key, how, proof, now, by="source")
             await self._understand(found, set(failed), now)
-            self._last = found
+            self._last, self._mail_unread = found, "mail" in failed
             await self._cover(found, now)
             await self._upkeep(now)
             told = (await self.prepare_next(now) or await self._work_begins(found, now) or await self.tell_next(now)) if self.app.config.proactivity.enabled else None
@@ -314,7 +318,7 @@ class SignalService(Service):
         mail_days = self.app.config.proactivity.followups.max_age_days
         for box in self.mailboxes():
             name = "mail" if box.account == cfg.mail_account else f"mail:{box.account}"
-            jobs[name] = (_mail, (name, self._client(projects), box, max(since(name, mail_days), back("mail", mail_days)), me, set(waiting["mail"])))
+            jobs[name] = (_mail, (name, self._client(projects), box, max(since(name, mail_days), back("mail", mail_days)), me, set(waiting["mail"]), now))
         if work.claude_code_dir:
             jobs["claude_code"] = (readers.coding, (projects, work.claude_code_dir, work.herdr, now, me, await self._open_keys("claude_code"), back("claude_code", 5)))
         if work.joplin_db:
@@ -505,7 +509,7 @@ class SignalService(Service):
             here = {c.key: c for c in found.conversations}
             lanes: dict[str, Callable] = {
                 "mail": lambda: book.read_next("mail", here), "phone": lambda: book.read_next("phone", here), "claude_code": lambda: book.read_next("claude_code", here),
-                "links": book.link, "memory": book.compare, "notes": book.pick_lines, "talks": book.read_talk}
+                "links": book.link, "checks": lambda: vet.vet_next(book, found.events), "memory": book.compare, "notes": book.pick_lines, "talks": book.read_talk}
             if self.app.config.meeting_texts.enabled and self.app.config.meeting_texts.points_days:
                 lanes["meetings"] = lambda: self._agreed(book, now)
             if self.app.config.documents.enabled:
@@ -838,11 +842,14 @@ class SignalService(Service):
             (PRIVATE_SOURCE, SHARED_SOURCE, _iso(now - SPOKEN_LATELY)))}
         rows = await store.fetchall("SELECT * FROM signals WHERE closed_at IS NULL AND next_check <= ?", (_iso(now),))
         today, ranked = self._now_local(now).date(), []
+        letters = [e for e in self._last.events if e.source == "mail"] if self._last else []
         for r in rows:
             stated = r["kind"] not in FOUND_KINDS
             put_off = bool(r["postponed_to"]) and r["postponed_to"] <= _iso(now)  # the user chose this moment
             if (r["key"] in unwanted and not put_off) or (stated and r["last_seen"] < _iso(now)):
                 continue
+            if vet.vetted(r) and not put_off and (self._mail_unread or vet.doubt(r) or vet.wanted(r, letters)):
+                continue  # not sure that it is open: silence costs less than a wrong word
             # what was done about it may be known already: look there first, unless its day is here
             if self.cfg.judge_model and r["kind"] in LINKED_KINDS and r["matched_at"] is None and (r["due_at"] or "9") > (today + timedelta(days=1)).isoformat():
                 continue
@@ -855,8 +862,11 @@ class SignalService(Service):
             this = (r["key"], r["mark"])
             if self._unsaid.get(this, 0) >= WORDING_TRIES:
                 continue
+            # one mail is one notice, however many things it asks for
+            beside = [d for v, d in ranked if d["key"] != r["key"] and r["source"] == "mail" and _matter(d["key"]) == _matter(r["key"])
+                      and (d["since"], d["owner"]) == (r["since"], r["owner"])][:2]
             try:
-                text, why = await self._words(r, now)
+                text, why = await self._words(r, now, beside)
             except (NotJudged, Unavailable) as exc:
                 log.warning("a notice could not be put into words: %s", exc)
                 self._tried(this, exc)
@@ -864,7 +874,8 @@ class SignalService(Service):
                 continue
             await pro.tell(key=r["key"], kind=f"signal_{r['kind']}", text=text, value=min(1.0, value), now=now, why=why,
                            source=PRIVATE_SOURCE if r["private"] else SHARED_SOURCE)
-            await store.execute("UPDATE signals SET told_mark = mark, told_at = ?, next_check = ?, postponed_to = NULL WHERE key = ?", (_iso(now), self._again(r, today), r["key"]))
+            for d in (r, *beside):
+                await store.execute("UPDATE signals SET told_mark = mark, told_at = ?, next_check = ?, postponed_to = NULL WHERE key = ?", (_iso(now), self._again(d, today), d["key"]))
             return r["key"]
         return await unsaid.weekly(self, now) or await self._ask_back(now)
 
@@ -911,6 +922,8 @@ class SignalService(Service):
     def _worth(r: Any, today: date) -> float:
         if r["kind"] not in FOUND_KINDS:
             return r["value"]
+        if vet.doubt(r) and not r["postponed_to"]:  # what the user put off themselves is worth what it was
+            return DOUBTED
         if r["due_at"] and r["owner"] == "me":
             return readers.nearness(date.fromisoformat(r["due_at"]), today)
         return 0.86 if r["owner"] == "me" and r["since"] and (today - date.fromisoformat(r["since"][:10])).days >= 5 else r["value"]
@@ -926,8 +939,9 @@ class SignalService(Service):
         zone = resolve_tz(self.app.config.assistant.timezone)
         return _iso(datetime(day.year, day.month, day.day, tzinfo=zone)) if day else None
 
-    async def _words(self, r: Any, now: datetime) -> tuple[str, str]:
-        """``(notice, reason)`` in the user's language. Other people's text goes in only rewritten and translated."""
+    async def _words(self, r: Any, now: datetime, beside: Sequence[Any] = ()) -> tuple[str, str]:
+        """``(notice, reason)`` in the user's language. Other people's text goes in only rewritten and translated.
+        ``beside``: what else the same mail asks for."""
         language, fields = self.app.config.assistant.language, json.loads(r["fields"])
         about = {"person": r["person"], "project": r["project"], "days": max(0, (now - datetime.fromisoformat(r["since"] or r["first_seen"])).days)}
         own_note = r["done_when"] == "report"
@@ -935,11 +949,12 @@ class SignalService(Service):
         if not self.cfg.judge_model and r["kind"] in ("due_task", "seen_before"):
             text = ""  # the user's own words: the rule's sentence is fine as it is
         if text:
-            [said] = await self._in_words([text], "" if own_note else r["quote"], now)
+            said, *more = await self._in_words([text, *(d["text"] for d in beside)], "" if own_note else "\n".join(d["quote"] for d in (r, *beside)), now)
             how = "note" if own_note else "chat" if fields.get("partly") and r["kind"] in ("waiting_on_you", "promised_to_you") else "tell"
             notice = say(language, f"{how}_{r['kind']}", task=said.rstrip(" ."), **about)
             if r["due_at"]:
                 notice += " " + say(language, "deadline", day=date.fromisoformat(r["due_at"]))
+            notice += "".join(" " + say(language, "same_mail", task=other.rstrip(" .")) for other in more)
         else:
             notice = r["text"].split("\n")[0]
         if fields.get("like") and (like := await self.app.store.fetchone(
@@ -1009,16 +1024,16 @@ class SignalService(Service):
                 "key": r["key"], "kind": r["kind"], "source": r["source"], "project": r["project"], "person": r["person"] if asked else None, "text": r["text"],
                 "who_acts": "the user" if r["owner"] == "me" else "somebody else", "since": (r["since"] or r["first_seen"])[:10],
                 "due_at": r["due_at"], "progress": [f"{e['at'][:10]} {e['stage']} ({e['source']})" for e in steps],
-                "value": self._worth(r, today), "mark": r["mark"], "time_has_come": bool(r["next_check"] and r["next_check"] <= _iso(now)),
+                "value": self._worth(r, today), "mark": r["mark"], "unsure": UNSURE_BECAUSE.get(vet.doubt(r)), "time_has_come": not vet.doubt(r) and bool(r["next_check"] and r["next_check"] <= _iso(now)),
             }.items() if v not in (None, "", [])})
         return out
 
     async def duties(self) -> list[dict]:
         """Everything open, private ones too: for the user's own window, never for a model."""
         rows = await self.app.store.fetchall(
-            "SELECT key, kind, source, project, person, text, private, owner, since, first_seen, last_seen, due_at, next_check, postponed_to, done_when, told_at"
+            "SELECT key, kind, source, project, person, text, private, owner, since, first_seen, last_seen, due_at, next_check, postponed_to, done_when, told_at, mark, fields"
             " FROM signals WHERE closed_at IS NULL ORDER BY COALESCE(due_at, next_check, '9999'), first_seen")
-        return [dict(r) | {"private": bool(r["private"])} for r in rows]
+        return [{k: v for k, v in dict(r).items() if k not in ("mark", "fields")} | {"private": bool(r["private"]), "unsure": vet.doubt(r)} for r in rows]
 
     async def close_duty(self, key: str, how: str = "done", *, only_shared: bool = False, asked: bool = False) -> bool:
         """The user says it is done, or not needed any more (``dropped``)."""

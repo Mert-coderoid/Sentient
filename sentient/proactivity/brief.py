@@ -32,6 +32,7 @@ import re
 from datetime import UTC, datetime, time, timedelta
 from typing import TYPE_CHECKING, Any
 
+from sentient.signals.texts import say
 from sentient.store.db import new_id
 from sentient.tools.base import Risk, ToolContext, ToolPlugin, tool
 from sentient.tools.builtin.time_tool import resolve_tz
@@ -49,6 +50,7 @@ KIND_SECTIONS = {MORNING: SECTIONS, EVENING: EVENING_SECTIONS}
 SECTION_LABELS = {"calendar": "Calendar", "email": "Email", "tasks": "Tasks", "weather": "Weather", "news": "News",
                   "done": "Done today", "sent": "Sent today", "files": "New files", "waiting": "Still waiting for you",
                   "tomorrow": "Tomorrow", "held": "Kept for this brief"}
+NOT_WAITING = ("conflict", "unfinished", "agent_waiting", "research")  # open, but nobody waits for it
 HELD = "held"  # not a section the user picks: suggestions that waited for this brief always show (#574)
 HELD_LIMIT = 5  # the rest wait for the next brief
 BASE_LIMITS = {"calendar": 3, "email": 3, "tasks": 3, "weather": 1, "news": 2,
@@ -513,7 +515,18 @@ class DailyBrief:
                                   "text": f"{name} runs at {nxt.astimezone(local.tzinfo).strftime('%H:%M')}",
                                   "link": f"/tasks/{t.get('task_id')}", "why": "Due today"}))
         due.sort(key=lambda x: x[0])
-        return self._waiting_tasks(tasks, "tasks") + [d for _, d in due], None
+        return await self._open_matters("tasks") + self._waiting_tasks(tasks, "tasks") + [d for _, d in due], None
+
+    async def _open_matters(self, section: str) -> list[dict]:
+        """How many people surely wait for the user, in one line. Only the number: a brief can reach a model elsewhere."""
+        today = datetime.now(UTC).isoformat()
+        mine = [d for d in await self.app.signals.duties() if d["owner"] == "me" and not d["unsure"] and d["kind"] not in NOT_WAITING
+                and (d["postponed_to"] or "") <= today] if self.app.config.signals.enabled else []
+        if not mine:
+            return []
+        language = self.app.config.assistant.language
+        return [{"id": item_id(section, "duties"), "section": section, "text": say(language, "brief_duties", count=len(mine)), "link": "/duties",
+                 "why": say(language, "brief_duties_why")}]
 
     # ------------------------------------------------------------------ evening sections
     @staticmethod
@@ -619,7 +632,7 @@ class DailyBrief:
         tasks = [  # a task that failed today is already under "Done today"
             t for t in await self._task_list() or [] if not (t.get("status") == "error" and self._runs_today(t, local))
         ]
-        items = self._waiting_tasks(tasks, "waiting")
+        items = await self._open_matters("waiting") + self._waiting_tasks(tasks, "waiting")
         rows = await self.app.store.fetchall(
             "SELECT notification_id, payload FROM proactive_suggestions WHERE status = 'pending' AND source != 'local'"
             " ORDER BY created_at DESC LIMIT 10"
@@ -731,11 +744,14 @@ class DailyBrief:
             i.setdefault("link", None)
             i["feedback"] = None
         shown = [s for s in [*order, HELD] if any(i["section"] == s for i in items)]
+        language = self.app.config.assistant.language
+        english = not language.lower().startswith("tr")
         return {
             "kind": kind,
             "day": local.date().isoformat(),
-            "title": TITLES[kind].format(day=local.strftime("%A")),
-            "sections": [{"id": s, "label": SECTION_LABELS[s], "feedback": None} for s in shown],
+            "title": TITLES[kind].format(day=local.strftime("%A")) if english else say(language, f"brief_{kind}", day=local.date()),
+            "sections": [{"id": s, "label": SECTION_LABELS[s] if english else say(language, f"brief_{s}"), "feedback": None} for s in shown],
+            "empty": EMPTY_TEXT[kind] if english else say(language, f"brief_empty_{kind}"),
             "items": items,
             "skipped": skipped,
         }
@@ -744,7 +760,7 @@ class DailyBrief:
     def as_text(brief: dict, *, links: bool = False) -> str:
         """The brief as short lines (notification message, chats, voice)."""
         if not brief.get("items"):
-            return EMPTY_TEXT.get(str(brief.get("kind") or MORNING), EMPTY_TEXT[MORNING])
+            return brief.get("empty") or EMPTY_TEXT.get(str(brief.get("kind") or MORNING), EMPTY_TEXT[MORNING])
         lines = []
         for s in brief.get("sections") or []:
             lines.append(f"**{s['label']}**")

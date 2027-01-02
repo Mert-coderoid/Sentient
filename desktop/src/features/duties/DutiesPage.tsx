@@ -28,6 +28,8 @@ export function DutiesPage() {
   const projects = projectsOf(all.data ?? [])
   const wanted = projects.includes(project) ? project : ALL // its last one may just have been closed
   const listed = (all.data ?? []).filter((d) => wanted === ALL || d.project === wanted)
+  const sure = listed.filter((d) => !d.unsure)
+  const unsure = listed.filter((d) => d.unsure)
   const toCheck = (closed.data ?? []).filter((c) => c.right === null && !c.open_again && !c.withdrawn)
 
   return (
@@ -64,8 +66,9 @@ export function DutiesPage() {
                 ))}
               </Part>
             )}
-            <Listed title="Yours to do" duties={listed.filter((d) => d.owner === 'me')} />
-            <Listed title="Others owe you" duties={listed.filter((d) => d.owner !== 'me')} />
+            <Listed title="Yours to do" duties={sure.filter((d) => d.owner === 'me')} />
+            <Listed title="Others owe you" duties={sure.filter((d) => d.owner !== 'me')} />
+            {unsure.length > 0 && <Listed title="Not sure about these" duties={unsure} />}
           </div>
         )}
       </div>
@@ -122,6 +125,12 @@ function Where({ source, project, person, hidden }: { source: string; project: s
   )
 }
 
+const UNSURE: Record<Exclude<Duty['unsure'], ''>, string> = {
+  who: "I'm not sure that this side has to do it.",
+  answered: 'They wrote about it since, so it may be settled.',
+  unchecked: "I haven't checked it against the later mails yet."
+}
+
 function DutyCard({ duty }: { duty: Duty }) {
   const queries = useQueryClient()
   const refresh = () => queries.invalidateQueries({ queryKey: ['duties'] })
@@ -159,6 +168,7 @@ function DutyCard({ duty }: { duty: Duty }) {
           </span>
         )}
       </p>
+      {duty.unsure && <p className="mt-1 text-xs text-fg-subtle">{UNSURE[duty.unsure]}</p>}
       <div className="mt-2.5 flex flex-wrap gap-2">
         <Button size="md" variant="secondary" disabled={answer.isPending} onClick={() => answer.mutate({ state: 'done' })}>
           Done

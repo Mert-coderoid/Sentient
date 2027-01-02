@@ -200,7 +200,7 @@ async def test_a_postponed_duty_comes_back_on_the_chosen_day(app):
     assert state["closed_as"] is None and state["postponed_to"][:10] == state["next_check"][:10] == day.isoformat()
     assert (await row(app, nid))["status"] == "replaced"
     now = datetime(day.year, day.month, day.day, 9, tzinfo=UTC)
-    app.signals._words = lambda r, now: told()
+    app.signals._words = lambda r, now, beside: told()
 
     async def told():
         return "Ann still waits", ""

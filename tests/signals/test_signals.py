@@ -39,9 +39,16 @@ def asks(quote: str, kind: str = "request", task: str = "Send Ann the plan", dea
     return {"quote": quote, "kind": kind, "task": task, "deadline": deadline}
 
 
+def letters(*conversations: Conversation) -> list[Event]:
+    return [Event(f"{c.key}:{n}", "mail", c.project, True, m.at, m.text, "told", c.address, m.mine, (c.address,))
+            for c in conversations if c.source == "mail" for n, m in enumerate(c.messages)]
+
+
 async def look(app, now=NOW, *, signals=(), over=None, **found) -> str | None:
     """One look at what the sources are said to hold."""
     everything = Found(signals=list(signals), over=over or {}, **found)
+    if not everything.events:  # the mails themselves, as the real reader gives them
+        everything.events = letters(*everything.conversations)
 
     async def read(_now):
         return everything, {}
@@ -832,8 +839,9 @@ async def test_mail_is_kept_while_its_source_is_silent_and_dropped_when_it_is_go
 def test_an_old_conversation_is_fetched_while_it_waits():
     box = Box([mail("Ann <ann@acme.test>", ME, "Offer", NOW - timedelta(days=25), "1")], {"1": "Can you send the plan?"})
     [thread] = box.threads(30)[0]
-    assert not readers._to_read(thread, ME, NOW.isoformat(), set())
-    assert readers._to_read(thread, ME, NOW.isoformat(), {readers._mail_key(thread)})
+    for waiting, read in ((set(), 0), ({readers._mail_key(thread)}, 1)):
+        found = readers.mail(lambda text: "", box, 30, "Mia", waiting, NOW)
+        assert (len(found.conversations), len(found.events)) == (read, 1)  # what it says can settle something either way
 
 
 async def test_a_model_that_is_away_costs_nothing_and_loses_nothing(app, local):

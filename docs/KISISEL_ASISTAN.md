@@ -54,6 +54,8 @@ Asistan `terminal_run` ile çalışır. Dar bir okuma listesi sormadan, ağsız 
 
 Kuralların ürettiği bildirim günde en çok 5'tir; çalışma başlangıcı bunun içinde en çok 2, toplantı hazırlığı günde en çok 4 kez gelir.
 
+Mailden çıkarılan bir iş, kullanıcıya söylenmeden önce maillerle bir kez daha karşılaştırılır (`signals/vet.py`). Yerel modele dar sorular sorulur: bu cümleye göre iş kimde, o taraf sonradan bu konuda ne yazdı? Emin olunamayan iş söylenmez; „Açık işler“ sayfasında „Emin olmadıklarım“ bölümünde durur. Kapatmak için iki ayrı sorunun aynı cevabı vermesi gerekir. Posta kutusu okunamıyorsa mail işleri söylenmez.
+
 ### Tek sohbet, bütün kaynaklar
 
 Ayrı özel sohbet yoktur. `find_everywhere` mail, mail eki, telefon mesajı, toplantı, belge, dosya, günlük, Joplin notu, Odoo görevi, Git kaydı, takvim, açık iş, kod oturumu, eski sohbet ve hafızada aynı anda arar; kelimeyle ya da yalnız kişi adıyla. Sonuçlar kısa parçalardır. `open_source` seçilenin aslını açar: mailde yazışmanın bütününü, eklerin metnini ve son mesajı kullanıcının mı yazdığını verir. Her bildirim olağan sohbette açılır; model `notice:<kimlik>` ile dayandığı maili ve işin bugün açık mı kapalı mı olduğunu okur.

@@ -1,0 +1,1 @@
+Before you are told about something found in your mail, it is checked against the whole conversation and later mails to the same people. What may already be answered, or isn't clearly yours to do, stays on the list as unsure and is not announced.

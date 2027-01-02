@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import html
 import re
+from difflib import SequenceMatcher
 
 _BREAK = re.compile(r"<(?:br|/p|/div|/tr|/li|/h\d|/table|/blockquote|hr)\b[^>]*>", re.IGNORECASE)
 _QUOTE_START = re.compile(r"<(?:blockquote\b|div[^>]+(?:gmail_quote|yahoo_quoted|divRplyFwdMsg|appendonsend))[^>]*>", re.IGNORECASE)
@@ -36,27 +37,70 @@ _MORE = re.compile(r"\s*(?:p\.?\s?s\.?|n\.?b\.?|not|nachtrag)\s*[:.]\s*\S", re.I
 _SENT_FROM = re.compile(r"\s*(?:sent from my|get outlook for|von meinem .{2,30}gesendet|gesendet von|.{2,30}(?:umdan|ımdan|imden|ümden) gönderildi)\b.*", re.IGNORECASE)
 _PICTURE = re.compile(r"\[(?:cid|image|bild|resim|logo)\b[^\]\n]*\]|<(?:cid|https?|mailto):[^>\n]*>", re.IGNORECASE)
 NAME_LINES, NAME_CHARS = 1, 60
+SAME_MAIL = 0.5            # so much of an earlier mail must stand in the quote before what differs counts as an answer
+SAME_START = 5             # words in a row: above the first of them stand only the quoted mail's sender and day
+SAME_END = 3               # words in a row: a greeting and a name are the last of a quoted mail
+COMPARED_WORDS = 4000
+CONTEXT_CHARS, ANSWERS_CHARS = 200, 3000
 
 
-def from_html(page: str) -> str:
-    """The words of an HTML mail, line by line as they are shown, up to the mail it quotes."""
-    if (quote := _QUOTE_START.search(page)) and re.search(r"\w", html.unescape(_NOT_TEXT.sub(" ", page[:quote.start()]))):
+def from_html(page: str, *, quoted: bool = False) -> str:
+    """The words of an HTML mail, line by line as they are shown, up to the mail it quotes, or with ``quoted`` all of them."""
+    if not quoted and (quote := _QUOTE_START.search(page)) and re.search(r"\w", html.unescape(_NOT_TEXT.sub(" ", page[:quote.start()]))):
         page = page[:quote.start()]
     page = _NOT_TEXT.sub(" ", _BREAK.sub("\n", re.sub(r"\s+", " ", page)))
     return "\n".join(" ".join(line.split()) for line in html.unescape(page).splitlines())
 
 
+def _lines(text: str) -> list[str]:
+    return _PICTURE.sub("", text.replace("\r\n", "\n").replace("\u200b", "").replace("\ufeff", "")).split("\n")
+
+
 def new_words(text: str, subject: str = "") -> str:
     """What the sender wrote in this mail. A mail passed on without a word of their own keeps what was passed on."""
-    lines = _PICTURE.sub("", text.replace("\r\n", "\n").replace("\u200b", "").replace("\ufeff", "")).split("\n")
-    own = _unquoted(lines)
+    lines = _lines(text)
+    own, _ = _unquoted(lines)
     if _FORWARD.match(subject) and len(" ".join(_unsigned(own)).split()) < len(" ".join(lines).split()):
         own = [line.lstrip("> ") for line in lines]  # the mail it passes on is what it is about
     kept = "\n".join(_unsigned(own)).strip() or "\n".join(own).strip() or text.strip()
     return re.sub(r"\n\s*\n\s*\n+", "\n\n", kept)
 
 
-def _unquoted(lines: list[str]) -> list[str]:
+def answers_within(text: str, earlier: list[str]) -> str:
+    """What the sender wrote between the lines of the mail they answer, each after the words it follows. Many people
+    answer that way, and nothing marks it: it is what the quoted mail says and the ``earlier`` ones don't."""
+    lines = _lines(text)
+    quoted = lines[_unquoted(lines)[1]:]
+    words = [(w, n) for n, line in enumerate(quoted) for w in re.findall(r"\w+", line.lower())][:COMPARED_WORDS]
+    best: tuple[int, list, int] = (0, [], 0)
+    for other in earlier if words else []:
+        known = re.findall(r"\w+", "\n".join(_lines(other)).lower())[:COMPARED_WORDS]
+        blocks = [b for b in SequenceMatcher(None, known, [w for w, _ in words], autojunk=False).get_matching_blocks() if b.size]
+        best = max(best, (sum(b.size for b in blocks), blocks, min(len(known), len(words))), key=lambda found: found[0])
+    same, blocks, whole = best
+    long = [b for b in blocks if b.size >= SAME_START]
+    if same < SAME_MAIL * whole or not long:
+        return ""  # it quotes a mail that isn't here: what is new in it can't be told
+    old = {i for b in blocks for i in range(b.b, b.b + b.size)}
+    end = max(b.b + b.size for b in blocks if b.size >= SAME_END)
+    new = {words[i][1] for i in range(long[0].b, end) if i not in old}
+    last = words[min(end, len(words) - 1)][1]
+    new |= {n for i, (_, n) in enumerate(words) if i not in old and n == last}  # written behind the last words
+    out: list[str] = []
+    for n in sorted(new):
+        line = quoted[n].strip()
+        if _HEADER.match(line) or _DIVIDER.fullmatch(line) or _WROTE.fullmatch(line) or not re.search(r"[^\W\d_]", line):
+            continue
+        before = next((quoted[i].strip() for i in range(n - 1, -1, -1) if re.search(r"\w", quoted[i])), "")
+        alone = not any(i in old for i, (_, at) in enumerate(words) if at == n)
+        if alone and before and n - 1 not in new:
+            out.append(f"> {before[-CONTEXT_CHARS:]}")
+        out.append(line)
+    return "\n".join(out)[:ANSWERS_CHARS]
+
+
+def _unquoted(lines: list[str]) -> tuple[list[str], int]:
+    """``(the lines that are no quote, where the quoted mail begins)``."""
     out: list[str] = []
     i = 0
     while i < len(lines):
@@ -74,7 +118,7 @@ def _unquoted(lines: list[str]) -> list[str]:
         if not _QUOTED.match(line):
             out.append(line)
         i += 1
-    return out
+    return out, i
 
 
 def _headers_start(lines: list[str], i: int) -> bool:

@@ -18,7 +18,7 @@ async def open_duties(ctx: ToolContext, days: int = 7) -> dict:
     """What is still open for the user: promises, tasks, things others owe them, contradicting notes, with their day and
     how far each has come, and their calendar of the next `days` (1 to 14). Use it for "what did I promise?", "what am I
     waiting for?", "what is left to do?" or "what do I have tomorrow?". No `calendar` in the result: it isn't connected.
-    `of` is how many there are in all. Whether one was settled since may stand in its source: look before you insist."""
+    `unsure`: it may be settled or nobody's duty, so list those apart and say so. `of` is how many there are in all. Whether one was settled since may stand in its source: look before you insist."""
     svc = _service(ctx)
     if svc is None:
         return {"error": "Noticing open duties is turned off in the settings."}

@@ -70,10 +70,11 @@ class Conversation:
     turns: bool = False  # the other side is a program that only speaks when answered: a new message means it was
     partly: bool = False  # the user's own answers can't be seen here, so that something is open is never certain
     busy: bool = False  # somebody is still writing: it is read once it is quiet
+    people: tuple[str, ...] = ()  # the addresses of the other side
 
     @property
     def mark(self) -> str:
-        return _hash(*(f"{m.at}{m.who}" for m in self.messages[-1:]))
+        return _hash(*(f"{m.at}{m.who}" for m in self.messages[-1:]), *([READING] if self.source == "mail" else []))
 
 
 @dataclass
@@ -110,7 +111,8 @@ class Event:
     text: str
     stage: str = ""     # when the source itself proves it: a commit is committed, nothing more
     address: str = ""   # the other side of a message
-    mine: bool = True   # done or written by the user
+    mine: bool = True   # done or written by the user, a letter also by a colleague
+    people: tuple[str, ...] = ()  # everybody of the other side who wrote it or got it
 
 
 @dataclass
@@ -176,9 +178,13 @@ _HEADERS = ("FROM TO CC SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES LIST-UNSU
 
 
 READ_MESSAGES = 6    # newest messages of a conversation that are read
+READING = 2          # raised when mails are read in a better way: recent conversations are then read once more
 _IMAP_DAY = "%d-%b-%Y"
 FIND_DAYS = 90
 FIND_BOXES, FIND_PIECE = 4, 100  # connections, and mails one of them looks through at a time; six were no faster
+WHOLE_CHARS, QUOTES_COMPARED = 40_000, 3  # of a mail with what it quotes, and earlier mails it is compared with
+FREE_MAIL = frozenset(("gmail", "googlemail", "outlook", "hotmail", "live", "yahoo", "icloud", "me", "proton", "protonmail", "aol", "zoho",
+                       "gmx", "web", "t-online", "freenet", "yandex", "fastmail", "mail"))  # one address there is one person
 READ_BYTES = 10_000_000  # the biggest mail opened for the user
 ONE_DAYS = 60         # how far back the conversation behind a notice is looked for
 FRESH_DAYS = 14      # a conversation that was silent for longer is not opened anew
@@ -212,8 +218,7 @@ class Mailbox:
         return box, str(entry.get("email") or server["login"]).lower()
 
     def threads(self, days: int, waiting: set[str] = frozenset()) -> tuple[list[dict], str]:
-        """``(conversations, own address)`` with every mail of the last days that isn't in the bin, junk or drafts. The
-        texts of old conversations are fetched only for those still ``waiting`` to be read."""
+        """``(conversations, own address)`` with every mail of the last days that isn't in the bin, junk or drafts."""
         with self._reading:
             return self._all_threads(days, waiting)
 
@@ -237,11 +242,8 @@ class Mailbox:
                             self.headers[(name, validity, int(uid[1]))] = _headers(pair[1], me)
             self.headers = {k: v for k, v in self.headers.items() if k in alive}
             threads = _threads(self.headers)
-            fresh = (datetime.now(UTC) - timedelta(days=FRESH_DAYS)).isoformat()
-            for t in threads:
-                if _to_read(t, me, fresh, waiting):
-                    for m in t["messages"][-READ_MESSAGES:]:
-                        self._text(box, m)
+            for m in [m for t in threads if not _left_out(t, me) or _only_copied(t, me) for m in _by_people(t)]:
+                self._text(box, m)  # of all of them: any may hold the answer to something open elsewhere
         except (OSError, imaplib.IMAP4.error, IndexError, ValueError) as exc:
             raise Unavailable(f"The mailbox stopped answering ({type(exc).__name__}).") from None
         finally:
@@ -375,7 +377,7 @@ class Mailbox:
         box.select(f'"{folder}"', readonly=True)
         data = box.uid("fetch", str(uid), "(BODY.PEEK[]<0.200000>)")[1]
         raw = next((p[1] for p in data if isinstance(p, tuple)), b"")
-        m["body"] = _body(raw)
+        m["body"], m["whole"] = _body(raw), _whole(raw)
 
 
     def whole(self, place: tuple[str, int, int], most: int) -> bytes | None:
@@ -405,10 +407,6 @@ def _may_hold_files(m: dict) -> bool:
 
 def _mail_key(thread: dict) -> str:
     return f"mail:{_hash(thread['thread_id'])}"
-
-
-def _to_read(thread: dict, me: str, fresh: str, waiting: set[str]) -> bool:
-    return (thread["messages"][-1]["date"] >= fresh or _mail_key(thread) in waiting) and not _left_out(thread, me)
 
 
 def _headers(raw: bytes, me: str) -> dict:
@@ -456,66 +454,146 @@ def _threads(headers: dict[tuple[str, int, int], dict]) -> list[dict]:
     return [{"thread_id": min(m["thread_id"] for m in g), "messages": sorted(g, key=lambda m: m["date"])} for g in groups.values()]
 
 
+def _plain(raw: bytes, *, quoted: bool) -> tuple[str, str]:
+    """``(subject, text)`` as it was sent, with or without the mail an HTML one quotes."""
+    message = email.message_from_bytes(raw, policy=email.policy.default)
+    part = message.get_body(preferencelist=("plain", "html"))
+    text = part.get_content() if part else ""
+    if part is not None and part.get_content_type() == "text/html":
+        text = mailtext.from_html(text, quoted=quoted)
+    return str(message.get("subject", "")), text
+
+
 def _body(raw: bytes) -> str:
     """The new text of a mail, without what it quotes and without the signature."""
-    message = email.message_from_bytes(raw, policy=email.policy.default)
     try:
-        part = message.get_body(preferencelist=("plain", "html"))
-        text = part.get_content() if part else ""
-        if part is not None and part.get_content_type() == "text/html":
-            text = mailtext.from_html(text)
-        return mailtext.new_words(text, str(message.get("subject", "")))[:8000]
+        subject, text = _plain(raw, quoted=False)
+        return mailtext.new_words(text, subject)[:8000]
     except (LookupError, ValueError, KeyError, AssertionError):
         return ""
+
+
+def _whole(raw: bytes) -> str:
+    """Everything a mail says, the mails it quotes too."""
+    try:
+        return _plain(raw, quoted=True)[1][:WHOLE_CHARS]
+    except (LookupError, ValueError, KeyError, AssertionError):
+        return ""
+
+
+def _words(m: dict, messages: list[dict]) -> str:
+    """What one mail of a conversation says, with the answers written between the lines of the mail it quotes."""
+    if "words" not in m:
+        body = (m.get("body") or "").strip()
+        earlier = [e["whole"] for e in messages if e["date"] < m["date"] and e.get("whole")][-QUOTES_COMPARED:]
+        answers = mailtext.answers_within(m["whole"], earlier) if earlier and m.get("whole") else ""
+        words = f"{body}\n\n{answers}".strip() if answers and answers not in body else body
+        if not earlier and m.get("whole"):
+            return words  # the mail it answers may still come into sight
+        m["words"] = words
+    return m["words"]
+
+
+def _robot(m: dict) -> str:
+    """Why nobody wrote this mail themselves; "" when somebody did."""
+    if followups.is_noreply(m["sender_email"]) or (m.get("headers") or {}).get("auto-submitted", "no").lower() not in ("", "no"):
+        return "automatic"
+    return "invitation" if followups.is_calendar(m) else "newsletter" if followups.is_bulk(m) else ""
+
+
+def _by_people(thread: dict) -> list[dict]:
+    """The mails of a conversation that somebody wrote. An absence note or an invitation in between makes no robot of the
+    others, and what the user answered is no newsletter, whatever its headers say."""
+    answered = any(m["from_me"] for m in thread["messages"])
+    return [m for m in thread["messages"] if not (why := _robot(m)) or (why == "newsletter" and answered)]
 
 
 def _left_out(thread: dict, me: str) -> str:
     """Why nobody waits in this conversation: a newsletter, a robot, an invitation, or the user is none of those who
     write or are written to. "" when it is between people."""
-    messages = thread["messages"]
-    for reason, found in (("newsletter", followups.is_bulk), ("automatic", lambda m: followups.is_noreply(m["sender_email"])),
-                          ("invitation", followups.is_calendar)):
-        if any(found(m) for m in messages):
-            return reason
+    messages = _by_people(thread)
+    if not messages:
+        return _robot(thread["messages"][-1])
     if not any(m["from_me"] for m in messages) and me not in followups.addresses(messages[-1]["to"]):
         return "not_to_the_user"
     return "" if any(not m["from_me"] or set(followups.addresses(m["to"])) - {me} for m in messages) else "to_oneself"
 
 
-def mail(client: Callable[[str], str], box: Mailbox, days: int, name: str, waiting: set[str] = frozenset()) -> Found:
+def _only_copied(thread: dict, me: str) -> bool:
+    """Others talk and the user is kept informed: nobody waits for them there, but it can show that something is settled."""
+    return _left_out(thread, me) == "not_to_the_user" and any(me in followups.addresses(f"{m['to']}, {m['cc']}") for m in _by_people(thread))
+
+
+def firm(address: str) -> str:
+    """The domain of a firm's address: who writes from it speaks for the same side. "" for a public mail provider."""
+    domain = address.rpartition("@")[2].lower()
+    return "" if domain.split(".")[0] in FREE_MAIL else domain
+
+
+def ours(address: str, me: str) -> bool:
+    """The user or a colleague."""
+    return address.lower() == me or (bool(firm(me)) and firm(address) == firm(me))
+
+
+def _letters(thread: dict, project: str, me: str) -> list[Event]:
+    """Every mail of a conversation: each may settle something, also what was asked in another one."""
+    out, messages = [], _by_people(thread)
+    for m in messages:
+        if text := _words(m, messages):
+            from_us = ours(m["sender_email"], me)
+            others = _others([m], me)
+            if others:  # among colleagues alone nobody else was told anything
+                out.append(Event(f"{_mail_key(thread)}:{_hash(m['message_id'])}", "mail", project, True, m["date"],
+                                 f"{m['subject']}\n{text}", "told", others[0], from_us, others))
+    return out
+
+
+def _others(messages: list[dict], me: str) -> tuple[str, ...]:
+    """Everybody of the other side, who wrote first."""
+    found = [a for m in messages for a in (m["sender_email"].lower(), *followups.addresses(f"{m['to']}, {m['cc']}"))]
+    return tuple(dict.fromkeys(a for a in found if a and not ours(a, me)))
+
+
+def mail(client: Callable[[str], str], box: Mailbox, days: int, name: str, waiting: set[str] = frozenset(), now: datetime | None = None) -> Found:
     """Recent conversations with people, and older ones ``waiting`` to be read. What is open in them is for the local model."""
     threads, me = box.threads(days, waiting)
     found, cover = Found(), Cover("conversation", days=days)
     found.coverage["mail"] = cover
+    fresh = (now - timedelta(days=FRESH_DAYS)).isoformat() if now else ""
     for thread in threads:
-        if reason := _left_out(thread, me):
+        said, reason = _by_people(thread), _left_out(thread, me)
+        # who writes says more than what they write about
+        project = client(" ".join(f"{m['from']} {m['to']}" for m in said)) or client(" ".join(m["subject"] for m in said))
+        if reason:
             cover.filtered[reason] += 1
+            if _only_copied(thread, me):
+                found.events += _letters(thread, project, me)
             continue
-        if "body" not in thread["messages"][-1]:
+        found.events += _letters(thread, project, me)
+        if said[-1]["date"] < fresh and _mail_key(thread) not in waiting:
             cover.filtered["silent_for_long"] += 1
             continue
-        read = [m for m in thread["messages"][-READ_MESSAGES:] if (m.get("body") or "").strip()]
-        if not read or read[-1] is not thread["messages"][-1]:
+        read = [m for m in said[-READ_MESSAGES:] if _words(m, said)]
+        if not read or read[-1] is not said[-1]:
             cover.failed += 1  # an empty mail, or one whose text can't be read
             continue
         cover.keys.add(_mail_key(thread))
-        other = next((m for m in reversed(thread["messages"]) if not m["from_me"]), None)
+        other = next((m for m in reversed(said) if not m["from_me"]), None)
         if other:
             person, address = followups._name_of(other["from"], other["sender_email"])[1], other["sender_email"]
         else:
             address, person = next(((a, followups._name_of(f"{n} <{a}>", a)[1]) for n, a in getaddresses([read[-1]["to"]])
                                     if a and a.lower() != me), ("", ""))
-        messages = [Message(name if m["from_me"] else followups._name_of(m["from"], m["sender_email"])[1], m["from_me"], m["date"],
-                            f"{m['subject']}\n{m['body'].strip()}" if i == 0 else m["body"].strip(), _receivers(m, me, name),
-                            *((m["message_id"], m.get("place")) if _may_hold_files(m) else ()))
-                    for i, m in enumerate(read)]
-        # who writes says more than what they write about
-        project = client(" ".join(f"{m['from']} {m['to']}" for m in thread["messages"])) or client(" ".join(m["subject"] for m in thread["messages"]))
-        found.conversations.append(Conversation(_mail_key(thread), "mail", project, True, messages, person, address.lower()))
-        last = thread["messages"][-1]
-        found.events.append(Event(f"{_mail_key(thread)}:{_hash(last['message_id'])}", "mail", project, True, last["date"],
-                                  f"{last['subject']}\n{last['body'].strip()[:1500]}", "told", address.lower(), last["from_me"]))
+        found.conversations.append(Conversation(_mail_key(thread), "mail", project, True, _messages(read, said, me, name), person, address.lower(),
+                                                people=_others(said, me)))
     return found
+
+
+def _messages(read: list[dict], said: list[dict], me: str, name: str) -> list[Message]:
+    return [Message(name if m["from_me"] else followups._name_of(m["from"], m["sender_email"])[1], m["from_me"], m["date"],
+                    f"{m['subject']}\n{_words(m, said)}" if i == 0 else _words(m, said), _receivers(m, me, name),
+                    *((m["message_id"], m.get("place")) if _may_hold_files(m) else ()), ours=ours(m["sender_email"], me))
+            for i, m in enumerate(read)]
 
 
 def one_mail(box: Mailbox, key: str, name: str) -> Conversation | None:
@@ -523,12 +601,9 @@ def one_mail(box: Mailbox, key: str, name: str) -> Conversation | None:
     thread, me = box.one(key)
     if thread is None:
         return None
-    read = [m for m in thread["messages"][-READ_MESSAGES:] if (m.get("body") or "").strip()]
-    messages = [Message(name if m["from_me"] else followups._name_of(m["from"], m["sender_email"])[1], m["from_me"], m["date"],
-                        f"{m['subject']}\n{m['body'].strip()}" if i == 0 else m["body"].strip(), _receivers(m, me, name),
-                        *((m["message_id"], m.get("place")) if _may_hold_files(m) else ()))
-                for i, m in enumerate(read)]
-    return Conversation(key, "mail", "", True, messages) if messages else None
+    said = _by_people(thread) or thread["messages"]
+    read = [m for m in said[-READ_MESSAGES:] if _words(m, said)]
+    return Conversation(key, "mail", "", True, _messages(read, said, me, name), people=_others(said, me)) if read else None
 
 
 def _receivers(m: dict, me: str, name: str) -> str:

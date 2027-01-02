@@ -348,7 +348,7 @@ class Ledger:
             kind = "promised" if duty.promise else "waiting_on_you"
         else:
             kind = "promised_to_you" if duty.promise else "waiting_on_them"
-        person = c.person if duty.said.mine else duty.said.who
+        person = (duty.said.to.split(", ")[0].split(" and ")[0] or c.person) if duty.said.mine and c.source == "mail" else c.person if duty.said.mine else duty.said.who
         fields = {"partly": True} | await self._like(key, f"{duty.task}\n{duty.quote}", duty.mine) if c.partly else None
         await self.open(key=key, kind=kind, source=c.source, project=c.project, private=c.private, text=clean(duty.task, 300),
                         quote=clean(duty.quote, 300), since=since, due=duty.deadline, person=person, address=c.address,

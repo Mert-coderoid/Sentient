@@ -96,7 +96,8 @@ def cal(app, chain, monkeypatch):
 async def duty(app, key: str, now: datetime, **more) -> None:
     row = {"key": key, "kind": "waiting_on_you", "source": "mail", "project": "garden", "text": f"Send the plan {key}", "private": 1, "value": 0.8, "mark": "1",
            "owner": "me", "person": "Ann", "address": "ann@garden.example", "quote": "please send it", "since": "2026-09-10T00:00:00+00:00",
-           "done_when": "reply", "first_seen": now.isoformat(), "last_seen": now.isoformat(), "next_check": (now + timedelta(days=9)).isoformat()} | more
+           "done_when": "reply", "first_seen": now.isoformat(), "last_seen": now.isoformat(), "next_check": (now + timedelta(days=9)).isoformat(),
+           "fields": json.dumps({"vetted": {"mark": "1", "upto": "", "doubt": ""}})} | more
     await app.store.execute(f"INSERT INTO signals({', '.join(row)}) VALUES({', '.join('?' * len(row))})", tuple(row.values()))
 
 

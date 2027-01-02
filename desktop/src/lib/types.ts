@@ -2528,6 +2528,8 @@ export interface Duty {
   first_seen: string
   due_at: string | null
   postponed_to: string | null
+  /** Why it may not be open at all; empty when nothing speaks against it. */
+  unsure: '' | 'who' | 'answered' | 'unchecked'
 }
 
 export type DutyAnswer = { state: 'done' | 'dropped' | 'open' } | { state: 'postponed'; days: number }

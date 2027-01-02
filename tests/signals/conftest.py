@@ -28,6 +28,9 @@ class LocalModels:
         self.pick = None    # picks the lines with this in them, instead of ``kinds``
         self.broken = "\0"  # a text it answers with nonsense
         self.translation = "Ann'e planı gönder."
+        self.promises: set[str] = set()
+        self.who = ""       # whose turn a sentence makes it, instead of what it was read as
+        self.answered: dict[str, str] = {}  # words of a later mail: what they answer with
         self.off = ""       # what gives no answer: "translator", or the name of a question
 
     def answer(self, request: httpx.Request) -> httpx.Response:
@@ -39,7 +42,13 @@ class LocalModels:
             return httpx.Response(503)
         if self.broken in self.texts[-1]:
             return httpx.Response(200, json={"message": {"content": "nonsense"}})
+        self.promises |= {o["quote"] for o in self.open if o["kind"] == "promise"} if fields[0] == "summary" else set()
+        marked = (re.findall(r">>>(.*?)<<<", self.texts[-1]) or [""])[0]
+        letter = self.texts[-1].partition("Later message")[2]
+        words = next((w for w in self.answered if w in letter), "")
         said = {
+            "subject": {"subject": "s", "who": self.who or ("writer" if marked in self.promises else "reader")},
+            "answered": {"answered": "yes" if words else "no", "quote": words},
             "summary": {"summary": "s", "open": self.open}, "quote": {"quote": self.settled, "says": self.says if self.settled else "none"},
             "lines": {"lines": self.kinds if self.pick is None else [
                 {"line": int(n), "kind": "decision"} for n, text in re.findall(r"(?m)^(\d+)\. (.*)$", self.texts[-1]) if self.pick in text]}, "relation": {"relation": self.relation}, "added": {"added": "", "proven": self.proven},
