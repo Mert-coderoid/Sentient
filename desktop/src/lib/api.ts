@@ -835,6 +835,8 @@ export const api = {
   handset: {
     overview: () => http.get<Handset>('/api/handset'),
     chat: (id: string) => http.get<{ messages: HandsetMessage[] }>(`/api/handset/chats/${id}`),
+    linkWhatsApp: (earlier: boolean) => http.post<{ ok: boolean }>('/api/handset/whatsapp', { earlier }),
+    unlinkWhatsApp: () => http.delete<{ ok: boolean }>('/api/handset/whatsapp'),
     settle: (call: number, answer: 'returned' | 'no_need' | null) => http.post<{ ok: boolean }>(`/api/handset/calls/${call}`, { answer })
   },
 

@@ -842,7 +842,7 @@ def phone(chats: list[dict], me: str, now: datetime) -> Found:
             continue
         cover.keys.add(key)
         found.conversations.append(Conversation(
-            key, "phone", "", True, messages, chat["name"], key, partly=True, busy=now - datetime.fromisoformat(messages[-1].at) < PHONE_QUIET))
+            key, "phone", "", True, messages, chat["name"], key, partly=not chat.get("whole"), busy=now - datetime.fromisoformat(messages[-1].at) < PHONE_QUIET))
         found.events += [Event(f"{key}:{m['id']}", "phone", "", True, m["at"], m["text"], address=key, mine=False)
                          for m, said in zip([m for m in chat["messages"] if m["at"] >= first], messages, strict=True) if not said.mine]
     return found

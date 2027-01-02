@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+WHATSAPP = "com.whatsapp"
+
 
 @dataclass(frozen=True)
 class Showing:
@@ -32,7 +34,7 @@ class Call:
 
 @dataclass(frozen=True)
 class Sms:
-    """A short message of the phone's own store: sent ones too, and those that came while nobody listened."""
+    """A message of the phone's own store, or of WhatsApp's linked device: sent ones too, and those that came while nobody listened."""
 
     thread: int
     id: int
@@ -40,6 +42,9 @@ class Sms:
     text: str
     at: float    # seconds
     mine: bool
+    app: str = ""   # '' for a short message
+    key: str = ""   # the app's own number for it, instead of ``thread`` and ``id``
+    name: str = ""  # what the app calls the other person
 
 
 @dataclass(frozen=True)

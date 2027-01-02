@@ -1,0 +1,1 @@
+Sentient can read along in WhatsApp as a linked device that only reads: chats with one person, your own answers too, also while the chat is open on your phone. Groups are never kept, nothing is ever sent, and it is off until you link it on the Phone page.

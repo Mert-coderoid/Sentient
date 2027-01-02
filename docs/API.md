@@ -4623,6 +4623,10 @@ For the user's own screen: no tool and no MCP token gets here. Everything stays 
   name, app, late, seen_at, settled_at, settled_as, wrote_at}], gaps: [{since, till, why, came_later}], dropped: {reason: count}}`. `late`: it was
   showing already when the phone came into reach. `why`: `away` (the phone) or `off` (this computer or Sentient).
 - `GET /api/handset/chats/{id}` → `{messages: [{id, who, text, at, late}]}`, the last 300, oldest first.
+- `whatsapp` in the overview is null when reading WhatsApp isn't switched on, otherwise `{state: "off" | "code" | "connecting" | "connected", code,
+  problem}`; `code` is what the phone scans, shown as a QR code.
+- `POST /api/handset/whatsapp` `{earlier}` → `{ok}` begins linking as a device that only reads, or 409 when it isn't switched on. `earlier`: also take the
+  messages of the last `keep_days` days. `DELETE /api/handset/whatsapp` → `{ok}` logs the device out and forgets its keys.
 - `POST /api/handset/calls/{id}` `{answer: "returned" | "no_need" | null}` → `{ok}`; `null` opens it again.
 
 ## 28. Cards and MCP Apps in the chat (owner: core, #190)

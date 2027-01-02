@@ -2591,6 +2591,7 @@ export interface Handset {
   calls: HandsetCall[]
   gaps: HandsetGap[]
   dropped: Record<string, number>
+  whatsapp: { state: 'off' | 'code' | 'connecting' | 'connected'; code: string | null; problem: string | null } | null // null: not switched on
 }
 
 export interface NoticeMail {

@@ -1705,6 +1705,11 @@ class HandsetConfig(BaseModel):
         "phone's own store, for as many days as they are kept: your own ones too, and those that came while the phone was out of reach. "
         "Their senders get the names of your contacts. Chats of RCS and of messengers aren't in that store. Takes effect when Sentient starts.",
     )
+    whatsapp: bool = Field(
+        False, description="Let you link WhatsApp on the Phone page, as a device that only reads: chats with one person, your own answers "
+        "too. Groups are never kept and nothing is ever sent. This isn't an official way in: WhatsApp can restrict or block a number "
+        "that is used like that.",
+    )
     keep_days: int = Field(90, ge=1, le=3650, description="Forget messages and calls after so many days.")
     duties: bool = Field(
         False, description="Let the local model of signals look for open requests and promises in chats with one person (never in "

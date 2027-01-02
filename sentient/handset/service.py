@@ -21,9 +21,19 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from sentient import paths
-from sentient.handset import contacts, sift
+from sentient.handset import contacts, linked, sift
 from sentient.handset.contacts import digits as _digits
-from sentient.handset.events import Call, Gone, NoPhone, Other, Reach, Shared, Showing, Sms
+from sentient.handset.events import (
+    WHATSAPP,
+    Call,
+    Gone,
+    NoPhone,
+    Other,
+    Reach,
+    Shared,
+    Showing,
+    Sms,
+)
 from sentient.services import Service
 from sentient.store.db import Store
 from sentient.worklog import readers
@@ -42,6 +52,8 @@ STILL_OPEN = timedelta(days=14)
 CLEARED = timedelta(minutes=1)     # taken away and shown again this soon is the same notification
 ANSWERED_WITHIN = timedelta(hours=1)  # a short message this soon after one about a password may be the password
 SMS_FROM = "handset.sms_from"  # when the phone's own store was first read
+WHATSAPP_FROM = "handset.whatsapp_from"
+LINKED = "handset.whatsapp"  # yes, or why it ended
 LETTER_MESSAGES = 30
 TAIL = 30                          # messenger notifications hold at most the last 25 messages
 RETRY_S = 30
@@ -118,6 +130,7 @@ class HandsetService(Service):
         self.problem: str | None = None
         self.heard_at: str | None = None
         self._names: dict[str, str] = {}  # end of the number -> name
+        self.whatsapp = linked.Linked(self.take, lambda: asyncio.to_thread(readers.learn_secrets, self.app.config.worklog.secret_files))
 
     @property
     def cfg(self) -> Any:
@@ -130,6 +143,8 @@ class HandsetService(Service):
         await self.open()
         if self.app.enable_background:
             self._loops.append(asyncio.create_task(self._run(), name="handset:listen"))
+            if self.cfg.whatsapp and await self.store.get_meta(LINKED) == "yes":
+                self._listen_to_whatsapp(linked=True, days=self.cfg.keep_days)
 
     async def open(self, now: datetime | None = None) -> None:
         now, file = now or datetime.now(UTC), self.store.path
@@ -150,6 +165,7 @@ class HandsetService(Service):
         await self.beat(now)
 
     async def stop(self) -> None:
+        await self.whatsapp.stop()
         await super().stop()
         if self._open:
             self._open = False
@@ -181,6 +197,28 @@ class HandsetService(Service):
             await self.take(Reach(False))
             await asyncio.sleep(RETRY_S)
 
+    # ------------------------------------------------------------------ WhatsApp's linked device
+    def _listen_to_whatsapp(self, linked: bool, days: int) -> None:
+        self.whatsapp.start(linked, days, self._whatsapp_ended, self._whatsapp_joined)
+
+    async def _whatsapp_joined(self) -> None:
+        await self.store.set_meta(LINKED, "yes")
+
+    async def _whatsapp_ended(self, why: str) -> None:
+        """Nothing is tried again by itself after that, not even by the next start."""
+        await self.store.set_meta(LINKED, why)
+
+    async def link_whatsapp(self, earlier: bool) -> None:
+        if not (self._open and self.cfg.whatsapp and linked.available()):
+            raise LookupError("Reading WhatsApp isn't switched on.")
+        if self.whatsapp.state == "off":
+            again = await self.store.get_meta(LINKED) not in (None, "logged_out", "expired") and linked.folder().exists()
+            self._listen_to_whatsapp(linked=again, days=self.cfg.keep_days if earlier or again else 0)
+
+    async def unlink_whatsapp(self) -> None:
+        await self.whatsapp.unlink()
+        await self.store.execute("DELETE FROM meta WHERE key = ?", (LINKED,))
+
     # ------------------------------------------------------------------ what comes in
     async def take(self, event: Showing | Gone | Call | Reach | Shared | Sms | Other, now: datetime | None = None) -> None:
         now = now or datetime.now(UTC)
@@ -207,6 +245,8 @@ class HandsetService(Service):
             self.heard_at = _iso(now)
             if not event.chat and (m := _MISSED.search(f"{event.title}\n{event.text}")):
                 await self._missed_note(event, m[0], now)
+            elif event.app == WHATSAPP and self.cfg.whatsapp and (event.group or self.whatsapp.listening):
+                pass  # the linked device tells it with the real time, and groups aren't read
             elif event.app in self.cfg.message_apps:
                 await self._note(event, now)
 
@@ -301,8 +341,8 @@ class HandsetService(Service):
         """Names that more than one number has: they don't tell who it is."""
         return {name for name, n in Counter(contacts.bare(label).casefold() for label in self._names.values()).items() if n > 1}
 
-    def _store_chat(self, address: str) -> str:
-        return hashlib.sha256(f"{self.cfg.sms_app}\naddress {address}".encode()).hexdigest()[:24]
+    def _store_chat(self, address: str, app: str = "") -> str:
+        return hashlib.sha256(f"{app or self.cfg.sms_app}\naddress {address}".encode()).hexdigest()[:24]
 
     async def _sms_chat(self, title: str, note: Showing) -> str:
         """The conversation a notification of the SMS app belongs to. It knows only the name: when that leaves it open whose it is, the
@@ -315,24 +355,29 @@ class HandsetService(Service):
                   if contacts.bare(r["name"]).casefold() == name or r["address"] == address_of(title)}
         return self._store_chat(found.pop()) if len(found) == 1 else chat_id(note)
 
-    async def _told(self, chat: str, name: str, text: str, at: datetime) -> int | None:
+    async def _told(self, app: str, chat: str, name: str, text: str, at: datetime) -> int | None:
         """The message of a notification that came before the store's own: in the same conversation, or in one that was left open."""
         rows = await self.store.fetchall(
             "SELECT m.id, m.chat, c.name FROM phone_messages m JOIN phone_chats c ON c.id = m.chat WHERE m.sms = 0 AND m.text = ? AND m.at >= ? AND m.at <= CASE WHEN m.late THEN ? ELSE ? END"
             " AND (c.id = ? OR c.app = ? AND c.is_group = 0 AND c.address = '') ORDER BY c.id != ?, m.at, m.id",
-            (text, _iso(at - SAME_SMS), _iso(at + SAME_CALL_LATE), _iso(at + SAME_SMS), chat, self.cfg.sms_app, chat))
+            (text, _iso(at - SAME_SMS), _iso(at + SAME_CALL_LATE), _iso(at + SAME_SMS), chat, app, chat))
         return next((r["id"] for r in rows if r["chat"] == chat or contacts.bare(name)[:120].casefold() == r["name"].casefold()), None)
 
     async def _sms(self, sms: Sms, now: datetime) -> None:
-        """Keep a message of the phone's own store. They come in any order, and all of them again after every break."""
-        at = datetime.fromtimestamp(sms.at, UTC)
-        number = f"{sms.thread}:{sms.id}:{int(sms.at)}"
+        """Keep a message that came with its real time and its writer. They come in any order, and all of them again after every break."""
+        at, app = datetime.fromtimestamp(sms.at, UTC), sms.app or self.cfg.sms_app
+        number = f"{app}:{sms.key}" if sms.key else f"{sms.thread}:{sms.id}:{int(sms.at)}"
         if at < now - timedelta(days=self.cfg.keep_days) or await self.store.fetchone("SELECT 1 FROM phone_sms WHERE id = ?", (number,)):
             return
-        if not await self.store.get_meta(SMS_FROM):
-            await self.store.set_meta(SMS_FROM, _iso(now))
+        first = WHATSAPP_FROM if sms.app else SMS_FROM
+        if not await self.store.get_meta(first):
+            await self.store.set_meta(first, _iso(now))
         address = address_of(sms.number)
-        name, chat = self._names.get(address) or sift.plain(sms.number).strip(), self._store_chat(address)
+        chat = self._store_chat(address, app)
+        name = self._names.get(address) or sift.plain(sms.name).strip()
+        if not name and sms.app and (row := await self.store.fetchone("SELECT name FROM phone_chats WHERE id = ?", (chat,))):
+            name = row["name"]  # the user's own message doesn't say what the other is called
+        name = name or sift.plain(sms.number).strip()
         asked = await self.store.fetchone("SELECT 1 FROM phone_sms WHERE chat = ? AND password = 1 AND at <= ? AND at >= ?", (chat, _iso(at), _iso(at - ANSWERED_WITHIN)))
         password = sift.tells_password(sms.text)
         why = sift.why_not(name, sms.text, after_password=bool(asked))
@@ -342,7 +387,7 @@ class HandsetService(Service):
                 if sift.why_not(name, r["text"], after_password=True):
                     await self.store.execute("DELETE FROM phone_messages WHERE id = ?", (r["id"],))
         text = sift.keep(sms.text)
-        told = None if sms.mine else await self._told(chat, name, text, at)  # its notification was there first
+        told = None if sms.mine else await self._told(app, chat, name, text, at)  # its notification was there first
         if why:
             await self._drop(number, sms.text, why, now)
             if told:  # the notification alone didn't show that it answers a question about a password
@@ -351,7 +396,7 @@ class HandsetService(Service):
         if not text.strip():
             return  # a picture alone
         await self.store.execute("INSERT INTO phone_chats (id, app, name, is_group, address) VALUES (?, ?, ?, 0, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, address = excluded.address",
-                                 (chat, self.cfg.sms_app, name[:120], address))
+                                 (chat, app, name[:120], address))
         if told:
             await self.store.execute("UPDATE phone_messages SET sms = 1, at = ?, late = 0, chat = ?, who = ? WHERE id = ?", (_iso(at), chat, name[:120], told))
         else:
@@ -427,7 +472,7 @@ class HandsetService(Service):
     async def overview(self) -> dict:
         if not self._open:
             return {"enabled": False, "here": False, "problem": None, "heard_at": None, "notified_at": None, "sms": False, "keep_days": self.cfg.keep_days,
-                    "chats": [], "calls": [], "gaps": [], "dropped": {}}
+                    "chats": [], "calls": [], "gaps": [], "dropped": {}, "whatsapp": None}
         chats = await self.store.fetchall(
             "SELECT c.id, c.app, c.name, c.is_group, COUNT(*) AS n, MAX(m.at) AS last FROM phone_chats c JOIN phone_messages m ON m.chat = c.id "
             "GROUP BY c.id ORDER BY last DESC, MAX(m.id) DESC LIMIT 200")
@@ -445,7 +490,14 @@ class HandsetService(Service):
             "notified_at": await self.store.get_meta("handset.notification"), "sms": bool(self.cfg.sms_app), "keep_days": self.cfg.keep_days,
             "chats": [{"id": c["id"], "app": c["app"], "name": c["name"], "group": bool(c["is_group"]), "messages": c["n"], "last": lasts[c["id"]]} for c in chats],
             "calls": await self._calls(), "gaps": gaps, "dropped": {r["why"]: r["n"] for r in dropped},
+            "whatsapp": await self._whatsapp_now(),
         }
+
+    async def _whatsapp_now(self) -> dict | None:
+        if not self.cfg.whatsapp:
+            return None
+        ended = None if self.whatsapp.state != "off" else await self.store.get_meta(LINKED)
+        return {"state": self.whatsapp.state, "code": self.whatsapp.code, "problem": linked.STOPPED.get(ended or "")}
 
     async def _last_heard(self) -> str | None:
         row = await self.store.fetchone("SELECT MAX(at) AS at FROM (SELECT at FROM phone_messages UNION ALL SELECT at FROM phone_calls)")
@@ -467,12 +519,12 @@ class HandsetService(Service):
         history: it can be searched, but it is no news and asks for nothing."""
         if not self._open:
             raise readers.Unavailable("The phone's messages can't be read right now.")
-        first = await self.store.get_meta(SMS_FROM) or ""
+        firsts = {self.cfg.sms_app: await self.store.get_meta(SMS_FROM) or "", WHATSAPP: await self.store.get_meta(WHATSAPP_FROM) or ""}
         rows = await self.store.fetchall(
-            "SELECT c.id, c.app, c.name, c.is_group FROM phone_chats c WHERE EXISTS (SELECT 1 FROM phone_messages m WHERE m.chat = c.id AND m.at >= ? AND (m.sms = 0 OR m.at >= ?))",
-            (_iso(since), first))
-        return [{"id": r["id"], "app": r["app"], "name": r["name"], "group": bool(r["is_group"]),
-                 "messages": [] if r["is_group"] else [m for m in (await self.chat(r["id"]))[-LETTER_MESSAGES:] if r["app"] != self.cfg.sms_app or m["at"] >= first]} for r in rows]
+            "SELECT c.id, c.app, c.name, c.is_group FROM phone_chats c WHERE EXISTS (SELECT 1 FROM phone_messages m WHERE m.chat = c.id AND m.at >= ? AND (m.sms = 0 OR m.at >= CASE c.app WHEN ? THEN ? ELSE ? END))",
+            (_iso(since), WHATSAPP, firsts[WHATSAPP], firsts[self.cfg.sms_app]))
+        return [{"id": r["id"], "app": r["app"], "name": r["name"], "group": bool(r["is_group"]), "whole": r["app"] == WHATSAPP and self.whatsapp.listening,
+                 "messages": [] if r["is_group"] else [m for m in (await self.chat(r["id"]))[-LETTER_MESSAGES:] if m["at"] >= firsts.get(r["app"], "")]} for r in rows]
 
     async def chat(self, chat: str) -> list[dict]:
         if not self._open:
