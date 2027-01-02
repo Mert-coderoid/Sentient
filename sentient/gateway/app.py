@@ -44,6 +44,17 @@ DROPPED_NOTE = "Stopped. Your queued message wasn't sent."
 UI_DIST = Path(__file__).resolve().parents[2] / "desktop" / "out" / "renderer"
 
 
+class Interface(StaticFiles):
+    """The built interface. Files under assets/ carry their content in their name; the rest is asked for anew each time,
+    or a browser may go on opening the version before an update."""
+
+    def file_response(self, full_path, stat_result, scope, status_code=200):
+        response = super().file_response(full_path, stat_result, scope, status_code)
+        kept = Path(full_path).parent.name == "assets"
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable" if kept else "no-cache"
+        return response
+
+
 def create_app(sentient: SentientApp | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -245,6 +256,6 @@ def create_app(sentient: SentientApp | None = None) -> FastAPI:
             # turns keep running to completion so nothing is lost; they just stop sending
 
     if UI_DIST.exists():
-        app.mount("/", StaticFiles(directory=str(UI_DIST), html=True), name="ui")
+        app.mount("/", Interface(directory=str(UI_DIST), html=True), name="ui")
 
     return app
