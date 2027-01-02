@@ -1652,6 +1652,18 @@ class DocumentsConfig(BaseModel):
     look_minutes: int = Field(15, ge=5, le=1440, description="How often to look for new and moved files. Unchanged files aren't opened again.")
 
 
+class PhotosConfig(BaseModel):
+    """Your photos (owner: photos), found by what they show. No picture goes to a model elsewhere."""
+
+    enabled: bool = Field(False, description="Search the photos in the folders below by what they show. Needs the free program rclip. Takes effect when Sentient starts.")
+    folders: list[str] = Field(default_factory=list, description="Folders with your photos, each with everything in it. Photos are only looked at.")
+    leave_out: list[str] = Field(default_factory=list, description="Folders and files left out, as patterns like those of a .gitignore, for example *Stickers*.")
+    program: str = Field("rclip", description="Where rclip is, when it isn't found by its name.")
+    google_photos: bool = Field(False, description="Show a button that opens the same search in Google Photos. Sentient never sees what Google finds.")
+    least_likeness: float = Field(0.0, ge=0, le=1, description="Photos that fit a question less than this are left out. 0 shows the closest, whatever they are.")
+    look_minutes: int = Field(60, ge=5, le=1440, description="How often to look for new photos while you are away from the computer.")
+
+
 class HandsetConfig(BaseModel):
     """What your phone announces, through KDE Connect (owner: handset), kept on this computer for you alone."""
 
@@ -1800,6 +1812,7 @@ class SentientConfig(BaseModel):
     signals: SignalsConfig = Field(default_factory=SignalsConfig)
     meeting_texts: MeetingTextsConfig = Field(default_factory=MeetingTextsConfig)
     documents: DocumentsConfig = Field(default_factory=DocumentsConfig)
+    photos: PhotosConfig = Field(default_factory=PhotosConfig)
     handset: HandsetConfig = Field(default_factory=HandsetConfig)
     meetings: MeetingsConfig = Field(default_factory=MeetingsConfig)
     ui: UIConfig = Field(default_factory=UIConfig)

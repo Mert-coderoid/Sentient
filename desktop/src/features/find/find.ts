@@ -1,7 +1,7 @@
 import type { FoundItem, FoundSource } from '@/lib/types'
 
 /** Asked apart: reading every session and every mail takes seconds, the rest answers at once. */
-export const GROUPS: FoundSource[][] = [['file', 'memory', 'duty', 'event', 'calendar', 'chat', 'meeting', 'phone', 'document', 'note', 'task'], ['session', 'commit'], ['mail']]
+export const GROUPS: FoundSource[][] = [['file', 'memory', 'duty', 'event', 'calendar', 'chat', 'meeting', 'phone', 'document', 'note', 'task'], ['session', 'commit'], ['mail'], ['photo']]
 
 /** The answers that are there so far as one list, best first; of two equally good ones the newer. */
 export function merged(lists: Array<FoundItem[] | undefined>): FoundItem[] {

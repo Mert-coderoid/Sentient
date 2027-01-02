@@ -180,6 +180,17 @@ Ayarda adı verilen klasörlerdeki (`documents.folders`) faturalar, sözleşmele
 
 Kod projeleri (içinde `.git`, `package.json` gibi bir dosya olan klasörler) ve toplantı metinleri bu bölüme girmez.
 
+### Fotoğraflar
+
+İki kaynak vardır, ikisi de `find_photos` aracıyla ve „Bul“ sayfasından aranır (`photos.py`, `photos` ayarları).
+
+1. **Google Fotoğraflar:** Google hiçbir programa bütün kütüphanede arama izni vermez. Bu yüzden Sentient yalnız `photos.google.com/search/…` adresini üretir; düğmeye kullanıcı basar, aramayı Google'ın kendi uygulaması ya da sayfası yapar. Sentient Google'a istek göndermez, oturum bilgisi tutmaz ve ne bulunduğunu görmez.
+2. **Bu bilgisayardaki fotoğraflar:** hazır program [rclip](https://github.com/yurijmikhalevich/rclip) resmin içeriğine bakar. Yalnız İngilizce anlar; soru, sohbet modelinin verdiği karşılıkla ya da bu bilgisayardaki çeviriyle sorulur. Yeni resimlere yalnız bilgisayar başında kimse yokken bakılır. Birebir ve küçültülmüş kopya bir kez görünür. Adı kimlik ya da parola anlatan dosya çıkmaz.
+
+Resim hiçbir modele gitmez: sohbetteki model yalnız kaç fotoğraf bulunduğunu ve günlerini görür. Resimler, içlerindeki konum bilgisi atılarak yalnız kullanıcının ekranında gösterilir. Her soruda en yakın bir fotoğraf çıkacağı için ortak arama fotoğraflara yalnız istenince bakar. Kişi adı, yer adı ve resmin üstündeki yazıyla arama yoktur; Google Fotoğraflar düğmesi bunları Google'a bırakır.
+
+Ölçüm (02.01.2027): insanların Türkçe tarif ettiği 1.000 açık fotoğrafta, 120 soruda doğru fotoğraf ilk beşte: rclip ve yerel çeviri yüzde 87,5, çevirisiz rclip yüzde 14, SigLIP2 (fp16, Türkçe) yüzde 78. Bu ölçüm açık veriyledir; kullanıcının kendi fotoğraflarındaki doğruluğu kullanıcı puanlamadı.
+
 ### Telefon bildirimleri ve cevapsız aramalar
 
 Telefonun bildirimleri KDE Connect üzerinden okunur ve „Telefon“ sayfasında görünür (`handset` ayarları). Kayıt toplantı metinleri gibi ayrı bir dosyadadır (`~/.sentient/private/phone.db`), yedeğe girmez ve 90 gün sonra silinir. Saatli kontrol ve MCP bu dosyayı okumaz, sohbet yalnız sorunca ortak aramayla okur; telefona hiçbir şey yazılmaz. `handset.duties` açıkken birebir yazışmaları yalnız yerel model okur. Gruplar okunmaz.

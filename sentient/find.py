@@ -42,7 +42,7 @@ EACH, MOST, WAIT_S, TEXT_CHARS, RRF = 20, 60, 45.0, 400, 10
 NEWS_DAYS, NEWS_EACH, LEFT_DAYS, LEFT_PROJECTS = 14, 30, 30, 8
 OPENED_CHARS = 200_000
 SAYS_WHERE = {"file", "meeting", "document", "note", "task", "commit", "session", "mail"}  # its original can be opened
-BY_MEANING = {"file", "memory", "meeting", "document", "duty", "event", "note", "task"}  # these searches answer with the nearest, also when nothing fits
+BY_MEANING = {"file", "memory", "meeting", "document", "duty", "event", "note", "task", "photo"}  # these searches answer with the nearest, also when nothing fits
 TRANSLATE_S = 3.0  # for all languages together
 LONG_ENOUGH = 40  # shorter words are the same by chance
 NEAR, FUSED, WORDINGS, LEARN_AT_ONCE, LEARN_MOST = 0.45, 60, 3, 4, 48  # what is closer than NEAR counts; FUSED as in the other searches by words and meaning
@@ -108,6 +108,7 @@ class Find:
             "file": self._files, "memory": self._memories, "duty": self._duties, "event": self._events, "calendar": self._calendar,
             "chat": self._chats, "meeting": self._meetings, "phone": self._phone, "session": self._sessions, "mail": self._mails,
             "document": self._documents, "note": self._notes, "task": self._tasks, "commit": self._commits,
+            "photo": self._photos,
         }
         self._said_in: OrderedDict[tuple[str, str], str] = OrderedDict()  # (question, language) -> its translation, "" when there is none
 
@@ -123,7 +124,7 @@ class Find:
         named = not ask.words and bool(ask.person)
         if named:  # only a person: the newest with them of each source in turn, or the one with the most entries hides the rest
             ask.words, ask.query = ask.person.split(), ask.person
-        wanted = [s for s in self.sources if not sources or s in set(sources)]
+        wanted = [s for s in self.sources if (s in set(sources) if sources else s != "photo")]  # some photo is always closest, so photos only when asked for
         on = [s for s in wanted if self._on(s)]
         out: dict[str, Any] = {"results": [], "searched": [], "unavailable": {}, "off": [s for s in wanted if s not in on]}
 
@@ -220,7 +221,7 @@ class Find:
 
     def _on(self, source: str) -> bool:
         cfg = self.app.config
-        return {"meeting": cfg.meeting_texts.enabled, "document": cfg.documents.enabled, "phone": cfg.handset.enabled, "session": cfg.worklog.enabled,
+        return {"meeting": cfg.meeting_texts.enabled, "document": cfg.documents.enabled, "photo": cfg.photos.enabled, "phone": cfg.handset.enabled, "session": cfg.worklog.enabled,
                 "note": cfg.worklog.enabled and bool(cfg.worklog.joplin_db), "task": cfg.worklog.enabled and bool(cfg.worklog.odoo_database), "commit": cfg.worklog.enabled,
                 "mail": cfg.signals.enabled and bool(cfg.signals.mail_account or cfg.signals.more_mail_accounts)}.get(source, True)
 
@@ -369,6 +370,10 @@ class Find:
             out.append(Item("document", f.get("type", ""), r["name"], text, f.get("day") or r["first_seen"],
                             person=" · ".join(f[k] for k in ("sender", "recipient", "product") if k in f), private=True, open={"document": doc}, id=doc))
         return out
+
+    async def _photos(self, ask: Ask) -> list[Item]:
+        return [Item("photo", "", p["name"], "", p["day"], private=True, open={"photo": p["id"]}, id=p["id"])
+                for p in await self.app.photos.search(ask.query, since=ask.since, until=ask.until, limit=EACH)]
 
     async def _phone(self, ask: Ask) -> list[Item]:
         store = self.app.handset.store

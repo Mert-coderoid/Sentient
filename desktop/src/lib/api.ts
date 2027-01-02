@@ -846,6 +846,12 @@ export const api = {
     link: (link: number, what: 'agree' | 'untie') => http.post<{ ok: boolean }>(`/api/documents/links/${link}/${what}`)
   },
 
+  /** The user's photos: pictures for this screen only. */
+  photos: {
+    overview: () => http.get<{ enabled: boolean; google_photos: boolean }>('/api/photos'),
+    picture: (id: string, big = false) => http.blob('GET', `/api/photos/${enc(id)}${big ? '?big=true' : ''}`)
+  },
+
   /** Texts of the user's meetings: read on this computer, for this screen only. */
   meetingTexts: {
     list: () => http.get<MeetingTextList>('/api/meeting-texts'),

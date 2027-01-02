@@ -11,6 +11,8 @@ import { useMeetingTexts } from '@/features/meeting-texts/MeetingTextsPage'
 import { api, errorMessage } from '@/lib/api'
 import type { FindAsk, FoundItem, FoundSource, LeftOff } from '@/lib/types'
 import { formatDateTime, formatDay } from '@/lib/utils'
+import { GooglePhotosButton, PhotoTile } from '@/features/photos/Photos'
+import { googleLink } from '@/features/photos/photos'
 import { groupsFor, merged } from './find'
 
 const ALL = '__all'
@@ -19,7 +21,7 @@ const NEWS = 6
 const SOURCES: Record<FoundSource, string> = {
   file: 'Journals and notes', memory: 'Memory', duty: 'Open matters', event: 'What happened', calendar: 'Calendar', chat: 'Chat', meeting: 'Meeting',
   phone: 'Phone', session: 'Coding session', mail: 'Mail', document: 'Document',
-  note: 'Joplin note', task: 'Odoo task', commit: 'Git commit'
+  note: 'Joplin note', task: 'Odoo task', commit: 'Git commit', photo: 'Photo'
 }
 const KINDS: Record<string, string> = { open: 'Still open', closed: 'Closed', done: 'Done', dropped: 'Dropped' }
 
@@ -108,7 +110,11 @@ function Results({ ask, source }: { ask: FindAsk; source: string }) {
   const answers = useQueries({
     queries: groups.map((sources) => ({ queryKey: ['find', ask, sources], queryFn: () => api.find.search({ ...ask, sources }), retry: false, gcTime: 0, staleTime: 60_000 }))
   })
-  const items = merged(answers.map((a) => a.data?.results))
+  const all = merged(answers.map((a) => a.data?.results))
+  const items = all.filter((i) => i.source !== 'photo')
+  const photos = all.filter((i) => i.source === 'photo')
+  const photo = useQuery({ queryKey: ['photos'], queryFn: () => api.photos.overview(), staleTime: 300_000 })
+  const google = photo.data?.google_photos && (!source || source === 'photo')
   const waiting = groups.filter((_, i) => answers[i].isLoading)
   const failed = [
     ...answers.flatMap((a) => Object.keys(a.data?.unavailable ?? {}) as FoundSource[]),
@@ -127,6 +133,18 @@ function Results({ ask, source }: { ask: FindAsk; source: string }) {
           <span>Couldn't be read, so it may hold more:</span> <Names sources={failed} />
         </p>
       )}
+      {(photos.length > 0 || google) && (
+        <div className="space-y-2.5">
+          {photos.length > 0 && (
+            <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
+              {photos.slice(0, source ? 20 : 6).map((p) => (
+                <PhotoTile key={p.id} id={p.open.photo as string} day={p.at} />
+              ))}
+            </div>
+          )}
+          {google && <GooglePhotosButton url={googleLink(ask.query)} />}
+        </div>
+      )}
       {items.length > 0 && !waiting.length && items.every((i) => i.near) && (
         <p className="text-sm text-fg-muted">Your words are in none of these. They are only the closest in meaning.</p>
       )}
@@ -139,7 +157,7 @@ function Results({ ask, source }: { ask: FindAsk; source: string }) {
         </Button>
       )}
       {!items.length && waiting.length > 0 && [0, 1, 2].map((i) => <Skeleton key={i} className="h-20 w-full rounded-xl" />)}
-      {!items.length && !waiting.length && <EmptyState icon={<IconSearch />} title="Nothing found" description="Try fewer or other words, or a longer time." />}
+      {!all.length && !waiting.length && <EmptyState icon={<IconSearch />} title="Nothing found" description="Try fewer or other words, or a longer time." />}
       {off.length > 0 && !waiting.length && (
         <p className="text-xs text-fg-subtle">
           <span>Turned off in the settings:</span> <Names sources={off} />

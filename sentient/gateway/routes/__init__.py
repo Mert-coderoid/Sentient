@@ -3,6 +3,7 @@
 core, models, notifications, phone : core (composition root owner)
 notices                     : signals package
 documents                   : documents package
+photos                      : photos
 mcp                         : core (the MCP server's status and token endpoints, #443)
 cards                       : core (cards and MCP App widgets in the chat, #190)
 tasks                       : tasks package
@@ -50,6 +51,7 @@ from sentient.gateway.routes import (
     notifications,
     openai_api,
     phone,
+    photos,
     proactivity,
     reminders,
     sandbox,
@@ -72,6 +74,7 @@ ROUTERS = [
     phone.router,
     notices.router,
     documents.router,
+    photos.router,
     tasks.router,
     integrations.router,
     memory.router,

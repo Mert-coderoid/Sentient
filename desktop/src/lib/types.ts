@@ -2465,7 +2465,7 @@ export interface HandsetMessage {
   mine?: boolean | null // the user wrote it; only short messages tell
 }
 
-export type FoundSource = 'file' | 'memory' | 'duty' | 'event' | 'calendar' | 'chat' | 'meeting' | 'phone' | 'session' | 'mail' | 'document' | 'note' | 'task' | 'commit'
+export type FoundSource = 'file' | 'memory' | 'duty' | 'event' | 'calendar' | 'chat' | 'meeting' | 'phone' | 'session' | 'mail' | 'document' | 'note' | 'task' | 'commit' | 'photo'
 
 /** One result of the search over everything, or one thing that is new. `open`: how to get to the original. */
 export interface FoundItem {

@@ -5285,5 +5285,12 @@
  "The phone has never passed on a notification, so messages of WhatsApp can't be seen. Allow KDE Connect to read notifications in the phone's settings.": "Telefon henüz hiç bildirim iletmedi, bu yüzden WhatsApp mesajları görülemiyor. Telefonun ayarlarında KDE Connect'e bildirim erişimi ver.",
  "The phone passes on notifications, but none of the chosen apps had one yet.": "Telefon bildirimleri iletiyor, ancak seçtiğin uygulamalardan henüz bildirim gelmedi.",
  "Calls you make can't be seen from here. A missed call is settled by itself only when the phone says that you answered a later one.": "Senin başlattığın aramalar buradan görülemiyor. Cevapsız arama, ancak telefon sonraki aramayı açtığını bildirirse kendiliğinden kapanır.",
- "You: ": "Sen: "
+ "You: ": "Sen: ",
+ "Search in Google Photos": "Google Fotoğraflar'da ara",
+ "Open the photo": "Fotoğrafı aç",
+ "That photo isn't there any more.": "Bu fotoğraf artık yerinde değil.",
+ "Searching your photos": "Fotoğrafların aranıyor",
+ "Searched your photos": "Fotoğrafların arandı",
+ "Would search your photos": "Fotoğraflarını arardı",
+ "Your photos": "Fotoğrafların"
 }

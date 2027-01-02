@@ -66,6 +66,7 @@ from sentient.migrate.memory_import import MemoryImports
 from sentient.nodes import NodeService
 from sentient.notifications import NotificationService
 from sentient.ntfy import NtfyService
+from sentient.photos import PhotoService
 from sentient.presence import Presence
 from sentient.proactivity import ProactiveEngine
 from sentient.reminders import ReminderService
@@ -159,6 +160,7 @@ class SentientApp:
         self.backups = BackupService(self)
         self.folders = FolderService(self)  # folders and Obsidian vaults as searchable notes (#176)
         self.documents = DocumentService(self)  # the user's own files, known by what they hold
+        self.photos = PhotoService(self)  # the user's own photos, found by what they show
         self.meeting_texts = MeetingTextService(self)  # texts of meetings, searched on this computer; a chat gets what the user asks for
         self.handset = HandsetService(self)  # messages and missed calls of the phone, read on this computer; a chat gets what the user asks for
         self.worklog = WorkLogService(self)  # commits, coding sessions and dated notes, read when asked
@@ -183,7 +185,7 @@ class SentientApp:
         return [
             self.notifications, self.integrations, self.snapshots, self.subagents, self.sandbox, self.terminal, self.browser, self.nodes,
             self.tasks, self.reminders, self.proactivity, self.evolution, self.user_model, self.dreaming, self.voice, self.channels,
-            self.backups, self.folders, self.meetings, self.meeting_texts, self.documents, self.handset, self.worklog, self.ntfy, self.signals,
+            self.backups, self.folders, self.meetings, self.meeting_texts, self.documents, self.photos, self.handset, self.worklog, self.ntfy, self.signals,
             self.incognito,
         ]
 
