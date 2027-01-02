@@ -23,6 +23,7 @@ async def app(config, isolated_home, tmp_path):
         (tmp_path / name).write_text(text)
     config.terminal.enabled, config.terminal.allowed_folders = True, [str(work)]
     config.terminal.hidden_folders = [str(tmp_path / "keys")]
+    config.sandbox.backend = "process"  # a container sees none of these folders anyway, so where Docker runs the fence wouldn't be tried
     app = await SentientApp(config, llm=FakeProvider(), db_path=isolated_home / "f.db", enable_background=False).start()
     paths.files_dir().mkdir(parents=True, exist_ok=True)
     (paths.files_dir() / "out.txt").write_text("a saved result")
