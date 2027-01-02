@@ -1,7 +1,8 @@
 """The user's documents, known by what they hold: where each lies and lay, its versions and copies, what it says about
 itself, and what it is tied to.
 
-The files stay where they are and are only read; ``moves`` is the one place that touches them, and only after a yes. Words are
+A file may lie on this computer, on the phone or in Google Drive (:mod:`sentient.documents.elsewhere`): a document is one, and its
+places are many. The files stay where they are and are only read; ``moves`` is the one place that touches them, and only after a yes. Words are
 kept apart (private/documents.db), masked, and never for passwords and identity papers. Pictures are papers
 too: what one shows, when it was taken and which other file is the same picture comes from :mod:`sentient.photos`. Nothing here asks a paid model: rules
 read most of it, the model on this computer reads letters, bills and contracts once, as part of the day's local questions.
@@ -20,7 +21,8 @@ from pathlib import Path
 from typing import Any
 
 from sentient import paths
-from sentient.documents import details, einvoice, survey
+from sentient.documents import archive, details, einvoice, survey
+from sentient.documents.elsewhere import Elsewhere, allowed, source_of
 from sentient.documents.links import Links
 from sentient.documents.moves import Moves
 from sentient.files.extract import IMAGE_SUFFIXES
@@ -70,6 +72,7 @@ class DocumentService(Service):
         super().__init__(app)
         self.words = Store(paths.home() / "private" / "documents.db")
         self.links, self.moves = Links(app), Moves(app)
+        self.elsewhere, self.archive = Elsewhere(app), archive.Archive(app)
         self._looking = asyncio.Lock()
         self._open = False
         self.last: dict[str, Any] = {}
@@ -91,8 +94,10 @@ class DocumentService(Service):
 
         await self.app.store.db.executescript(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
         for table, column, kind in (("documents", "rules", "INTEGER NOT NULL DEFAULT 0"), ("things", "form", "TEXT NOT NULL DEFAULT ''"), ("document_fields", "hash", "TEXT NOT NULL DEFAULT ''"),
-                                    ("documents", "taken", "TEXT NOT NULL DEFAULT ''"), ("documents", "shows", "TEXT NOT NULL DEFAULT ''")):
+                                    ("documents", "taken", "TEXT NOT NULL DEFAULT ''"), ("documents", "shows", "TEXT NOT NULL DEFAULT ''"),
+                                    ("document_places", "source", "TEXT NOT NULL DEFAULT ''")):
             await self.app.store.ensure_column(table, column, kind)
+        await self.app.store.db.execute(archive.TABLE)
         await self.links.older_ties()
         await self.app.store.db.commit()
         for plugin in (DocumentsPlugin, TidyPlugin):
@@ -110,7 +115,10 @@ class DocumentService(Service):
         await self._read_again()
         self._open = True
         await self.moves.recover()
+        await asyncio.to_thread(self.elsewhere.clear)
         if self.app.enable_background:
+            if self.elsewhere.on() or self.cfg.archive:
+                self.run_every(self.cfg.elsewhere_minutes * 60, self.elsewhere.round, name="elsewhere", initial_delay=180)
             self.run_every(self.cfg.look_minutes * 60, self.look, name="look", initial_delay=60)
 
     async def stop(self) -> None:
@@ -126,7 +134,29 @@ class DocumentService(Service):
         out, photos = survey.walk(self.folders(), cfg.leave_out, most, rules), survey.walk(self.app.photos.roots(), cfg.leave_out, most)
         out.files = {p: s for p, s in photos.files.items() if Path(p).suffix.lower() in IMAGE_SUFFIXES and not self.app.photos.left_out(p)} | out.files
         out.unread += photos.unread
+        if any(rule.read is not None for rule in cfg.rules):
+            out.files = {p: s for p, s in out.files.items() if allowed(cfg.rules, p)["read"]}
         return out
+
+    async def held(self, *what: str) -> set[str]:
+        """Documents that a rule holds back from one of these. One of its places is enough: a copy elsewhere doesn't set it free."""
+        rules = self.cfg.rules
+        if not any(getattr(rule, w) is False for rule in rules for w in what):
+            return set()
+        return {r["doc"] for r in await self.app.store.fetchall("SELECT doc, path FROM document_places") if not all(allowed(rules, r["path"])[w] for w in what)}
+
+    async def not_all_there(self) -> dict[str, dict]:
+        """For an answer: which sources may hold more than is known here."""
+        return {"may_be_missing": stale} if self.elsewhere.on() and (stale := await self.elsewhere.stale()) else {}
+
+    async def _by_rules(self) -> None:
+        """A rule made later counts for what is known already, and one taken back lets it be read again."""
+        held = await self.held("read", "index")
+        for r in await self.app.store.fetchall("SELECT id, name, kind, hash, shows, state, why FROM documents WHERE state != 'kept_out' OR why = 'rule'"):
+            if r["id"] in held and r["state"] != "kept_out":
+                await self._read(r)
+            elif r["id"] not in held and r["why"] == "rule":
+                await self.app.store.execute("UPDATE documents SET state = 'new', why = '', read_hash = '' WHERE id = ?", (r["id"],))
 
     async def look(self) -> dict[str, Any]:
         """Find what is new, moved, changed or gone, and read the words of what is new."""
@@ -134,6 +164,7 @@ class DocumentService(Service):
             return {}
         async with self._looking:
             began, store = time.monotonic(), self.app.store
+            await self._by_rules()
             meetings = self.app.config.meeting_texts
             rules = Rules(meetings.folder_names, meetings.file_words, meetings.leave_out) if meetings.enabled else None
             roots = self.roots()
@@ -182,8 +213,8 @@ class DocumentService(Service):
                 await db.execute("UPDATE documents SET name = ?, kind = ?, hash = ? WHERE id = ?", (name, Path(name).suffix.lower(), s.hash, doc))
             await db.execute("INSERT OR IGNORE INTO document_versions(doc, hash, size, seen_at) VALUES(?,?,?,?)", (doc, s.hash, seen.size, at))
             await db.execute("INSERT INTO document_history(doc, at, what, detail) VALUES(?,?,?,?)", (doc, at, s.what, f"{s.was} → {s.path}" if s.was and s.was != s.path else s.path))
-            await db.execute("INSERT OR REPLACE INTO document_places(path, doc, hash, size, mtime_ns, inode, seen_at) VALUES(?,?,?,?,?,?,?)",
-                             (s.path, doc, s.hash, seen.size, seen.mtime_ns, seen.inode, at))
+            await db.execute("INSERT OR REPLACE INTO document_places(path, doc, hash, size, mtime_ns, inode, seen_at, source) VALUES(?,?,?,?,?,?,?,?)",
+                             (s.path, doc, s.hash, seen.size, seen.mtime_ns, seen.inode, at, source_of(s.path)))
         for path in fresh.keys() - {s.path for s in steps}:  # touched, but the same content
             seen = listing.files[path]
             await db.execute("UPDATE document_places SET size = ?, mtime_ns = ?, inode = ? WHERE path = ?", (seen.size, seen.mtime_ns, seen.inode, path))
@@ -194,15 +225,47 @@ class DocumentService(Service):
                 await db.execute("INSERT INTO document_history(doc, at, what, detail) VALUES(?,?,'gone',?)", (before[path], at, path))
         await db.commit()
 
+    # ------------------------------------------------------------------ files that lie elsewhere
+    async def settle_there(self, source: str, fresh: dict[str, str], there: dict[str, Any], gone: set[str]) -> dict[str, str]:
+        """Give files of another source (``{path: hash}``) their place among the documents; ``{path: document}``. ``gone`` loses those that only moved."""
+        rows = await self.app.store.fetchall("SELECT path, doc, hash, inode FROM document_places")
+        ever = {r["hash"]: r["doc"] for r in await self.app.store.fetchall("SELECT hash, doc FROM document_versions ORDER BY seen_at")}
+        new = {p: (digest, -1) for p, digest in fresh.items()}  # no file has this inode
+        steps = survey.settle({r["path"]: survey.Place(r["path"], r["doc"], r["hash"], r["inode"]) for r in rows}, gone, new, ever)
+        moved = {s.was for s in steps} & gone
+        await self._write(steps, moved, new, survey.Listing({p: survey.Seen(there[p].size, there[p].mtime_ns, 0) for p in fresh}))
+        gone -= moved
+        return {r["path"]: r["doc"] for r in await self.app.store.fetchall("SELECT path, doc FROM document_places WHERE source = ?", (source,)) if r["path"] in fresh}
+
+    async def unread_there(self, source: str) -> set[str]:
+        """Places of documents that lie only there and weren't read to the end: Sentient was stopped, or a rule was taken back."""
+        return {r["path"] for r in await self.app.store.fetchall(
+            "SELECT p.path FROM document_places p JOIN documents d ON d.id = p.doc WHERE p.source = ? AND d.read_hash != d.hash AND p.hash = d.hash"
+            " AND NOT EXISTS (SELECT 1 FROM document_places h WHERE h.doc = d.id AND h.source = '')", (source,))}
+
+    async def forget_places(self, gone: set[str]) -> None:
+        if gone:
+            await self._write([], gone, {}, survey.Listing())
+
+    async def read_copies(self, here: dict[str, tuple[str, Path]]) -> None:
+        """Read files brought from elsewhere, while the copies are here."""
+        for doc, (_, copy) in here.items():
+            r = await self.app.store.fetchone("SELECT id, name, kind, hash, read_hash, asked_at, shows, first_seen FROM documents WHERE id = ?", (doc,))
+            if r["read_hash"] != r["hash"]:
+                await self._read(dict(r) | {"path": str(copy)})
+        await self._embed()
+
     # ------------------------------------------------------------------ their words
     async def _pictures(self, began: float) -> None:
         """When each new picture was taken, how it looks and what kind it is: so that bills are read before holidays, and identity papers never."""
-        away = self.app.signals.user_away
+        away, held = self.app.signals.user_away, await self.held("index")
         for r in await self.app.store.fetchall(
-                f"SELECT d.id, d.name, d.hash, p.path, p.mtime_ns FROM documents d JOIN document_places p ON p.doc = d.id AND p.hash = d.hash WHERE d.kind IN ({PICTURES}) AND d.taken = '' GROUP BY d.id"
+                f"SELECT d.id, d.name, d.hash, p.path, p.mtime_ns FROM documents d JOIN document_places p ON p.doc = d.id AND p.hash = d.hash WHERE p.source = '' AND d.kind IN ({PICTURES}) AND d.taken = '' GROUP BY d.id"
                 " ORDER BY d.asked_at IS NULL, p.mtime_ns DESC LIMIT ?", (10 * PICTURES_PER_LOOK if away else BUSY_NEW,)):
             if time.monotonic() - began > READ_S / 2 or self.app.stopped:
                 break
+            if r["id"] in held:
+                continue
             try:
                 await self.app.photos.keep(r, await asyncio.to_thread(Path(r["path"]).read_bytes))
             except OSError:
@@ -213,13 +276,15 @@ class DocumentService(Service):
         await self._pictures(began)
         away, wait = self.app.signals.user_away, (datetime.now(UTC) - timedelta(days=UNSORTED_DAYS)).isoformat()
         rows = await self.app.store.fetchall(
-            "SELECT d.id, d.name, d.kind, d.hash, d.asked_at, d.shows, d.first_seen, (SELECT path FROM document_places p WHERE p.doc = d.id AND p.hash = d.hash LIMIT 1) AS path FROM documents d"
-            f" WHERE d.read_hash != d.hash ORDER BY d.asked_at IS NULL, d.kind IN ({PICTURES}), d.shows != 'paper', COALESCE(NULLIF(d.taken, ''), d.first_seen) DESC LIMIT ?", (100_000,))
+            "SELECT d.id, d.name, d.kind, d.hash, d.asked_at, d.shows, d.first_seen, (SELECT path FROM document_places p WHERE p.doc = d.id AND p.hash = d.hash AND p.source = '' LIMIT 1) AS path FROM documents d"
+            f" WHERE d.read_hash != d.hash AND EXISTS (SELECT 1 FROM document_places p WHERE p.doc = d.id AND p.source = '') ORDER BY d.asked_at IS NULL, d.kind IN ({PICTURES}), d.shows != 'paper', COALESCE(NULLIF(d.taken, ''), d.first_seen) DESC LIMIT ?", (100_000,))
         photos = [r for r in rows if r["kind"] in IMAGE_SUFFIXES]
         rows = [r for r in rows if r["kind"] not in IMAGE_SUFFIXES][:READ_PER_LOOK if away else BUSY_FILES]
         by_rclip = self.app.photos.roots() if self.app.photos.program() else []
         rows += [r for r in photos if r["asked_at"] or r["shows"] or r["first_seen"] < wait or not any(Path(r["path"] or "/").is_relative_to(f) for f in by_rclip)][:max(0, (PICTURES_PER_LOOK if away else BUSY_FILES) - len(rows))]
         done = 0
+        for r in await self.app.store.fetchall("SELECT id, name, kind, hash, shows FROM documents WHERE shows = 'identity' AND state != 'kept_out' AND read_hash = hash"):
+            await self._read(r)  # what it shows was learned after its words
         for r in rows:
             if r["path"] is None:
                 continue
@@ -228,7 +293,7 @@ class DocumentService(Service):
             await self._read(r)
             done += 1
         for r in await self.app.store.fetchall(
-                "SELECT d.id, d.name, d.kind, d.hash, d.asked_at, d.shows, d.first_seen, (SELECT path FROM document_places p WHERE p.doc = d.id AND p.hash = d.hash LIMIT 1) AS path FROM documents d"
+                "SELECT d.id, d.name, d.kind, d.hash, d.asked_at, d.shows, d.first_seen, (SELECT path FROM document_places p WHERE p.doc = d.id AND p.hash = d.hash ORDER BY source LIMIT 1) AS path FROM documents d"
                 " WHERE d.state = 'read' AND d.read_hash = d.hash AND d.rules < ? ORDER BY d.first_seen DESC LIMIT ?", (RULES, READ_PER_LOOK)):
             if time.monotonic() - began > READ_S or self.app.stopped:
                 break
@@ -247,7 +312,7 @@ class DocumentService(Service):
 
     async def _read(self, r: Any) -> None:
         picture = r["kind"] in IMAGE_SUFFIXES
-        text, why, state = "", "identity" if r["shows"] == "identity" else details.keep_out(r["name"], ""), "kept_out"
+        text, why, state = "", "rule" if r["id"] in await self.held("read", "index") else "identity" if r["shows"] == "identity" else details.keep_out(r["name"], ""), "kept_out"
         if not why:
             known = await self.words.fetchone("SELECT text FROM texts WHERE hash = ? AND (most >= ? OR length(text) < most - 100)", (r["hash"], MOST_CHARS))
             if known:
@@ -273,6 +338,7 @@ class DocumentService(Service):
         if state != "read":
             await self._drop_words(r["hash"])
             if state == "kept_out":  # one that only can't be read says nothing against what was known
+                await self.app.photos.forget(r["id"], r["hash"])
                 for origin in ("guess", "source", "model"):
                     await self._keep(r["id"], [], origin)
                 await self._ties(r["id"])
@@ -282,6 +348,9 @@ class DocumentService(Service):
 
     async def _facts(self, r: Any, text: str) -> None:
         """What rules find in the words, and what the file says in data made for programs, which goes first."""
+        if r["kind"] == ".pdf" and source_of(r["path"]):  # not here now: what its data for programs said stays, and it isn't brought again for a new rule
+            await self.app.store.execute("UPDATE documents SET rules = ? WHERE id = ?", (RULES, r["id"]))
+            return
         found = {f.name: f for f in details.by_rule(r["name"], text)}
         if r["kind"] in IMAGE_SUFFIXES and r["shows"] not in WITH_FIELDS and found["type"].origin == "guess":
             found = {}  # a chat about a bill is no bill
@@ -299,16 +368,16 @@ class DocumentService(Service):
         await self.app.store.execute("UPDATE documents SET rules = ? WHERE id = ?", (RULES, r["id"]))
         for origin in ("guess", "source"):
             await self._keep(r["id"], [f for f in fields if f.origin == origin], origin, r["hash"])
-        await self._ties(r["id"], text, r["path"])
+        await self._ties(r["id"], text)
 
-    async def _ties(self, doc: str, text: str = "", path: str = "") -> None:
+    async def _ties(self, doc: str, text: str = "") -> None:
         """What is known about it now, and only that, says what it is tied to. Every change of a field ends here."""
-        r = await self.app.store.fetchone("SELECT name, (SELECT path FROM document_places p WHERE p.doc = d.id ORDER BY length(path) LIMIT 1) AS path FROM documents d WHERE id = ?", (doc,))
+        r = await self.app.store.fetchone("SELECT name, (SELECT path FROM document_places p WHERE p.doc = d.id ORDER BY source, length(path) LIMIT 1) AS path FROM documents d WHERE id = ?", (doc,))
         fields = (await self.fields([doc]))[doc]
         await self.links.by_fields(doc, fields)
         await self.links.by_number(doc)
         parties = "\n".join(f["value"] for k in ("recipient", "sender") if (f := fields.get(k)) and f["origin"] in ("source", "user"))
-        await self.links.to_project(doc, f"{r['name']}\n{(text or await self.text(doc))[:20_000]}", path or r["path"] or "", parties)
+        await self.links.to_project(doc, f"{r['name']}\n{(text or await self.text(doc))[:20_000]}", r["path"] or "", parties)
 
     async def _keep_words(self, digest: str, name: str, text: str) -> None:
         if await self.words.fetchone("SELECT 1 FROM pieces WHERE hash = ?", (digest,)):
@@ -430,7 +499,7 @@ class DocumentService(Service):
             return None
         return {
             "id": doc, "name": r["name"], "state": r["state"], "why": r["why"], "first_seen": r["first_seen"], "fields": (await self.fields([doc]))[doc],
-            "places": [p["path"] for p in await self.app.store.fetchall("SELECT path FROM document_places WHERE doc = ? ORDER BY path", (doc,))],
+            "places": [p["path"] for p in await self.app.store.fetchall("SELECT path FROM document_places WHERE doc = ? ORDER BY source, path", (doc,))],
             "versions": (await self.app.store.fetchone("SELECT COUNT(*) AS n FROM document_versions WHERE doc = ?", (doc,)))["n"],
             "history": [dict(h) for h in await self.app.store.fetchall("SELECT at, what, detail FROM document_history WHERE doc = ? ORDER BY id DESC LIMIT 12", (doc,))],
             "links": await self.links.of(f"document:{doc}"), **({"picture": p} if (p := await self.app.photos.about(doc)) else {}), **({"only_the_beginning_was_read": True} if await self._cut(r["read_hash"]) else {}),
@@ -472,7 +541,7 @@ class DocumentService(Service):
         """Documents by what is known about them, the newest first. This is what a collection keeps: the wish, not the files."""
         rows = {r["id"]: dict(r) for r in await self.app.store.fetchall(
             "SELECT d.id, d.name, d.kind, d.state, COALESCE(NULLIF(d.taken, ''), d.first_seen) AS first_seen, (SELECT COUNT(*) FROM document_places p WHERE p.doc = d.id) AS places,"
-            " (SELECT path FROM document_places p WHERE p.doc = d.id ORDER BY length(path) LIMIT 1) AS path FROM documents d") if r["places"]}
+            " (SELECT path FROM document_places p WHERE p.doc = d.id ORDER BY source, length(path) LIMIT 1) AS path FROM documents d") if r["places"]}
         fields = await self.fields(rows)
         order = {h["doc"]: n for n, h in enumerate(await self.search(words, words.split(), 60))} if words.strip() else {}
         tied = await self.links.documents_about(about) if about.strip() else set()
@@ -511,7 +580,8 @@ class DocumentService(Service):
             "states": {r["state"]: r["n"] for r in await store.fetchall("SELECT state, COUNT(*) AS n FROM documents d WHERE EXISTS (SELECT 1 FROM document_places p WHERE p.doc = d.id) GROUP BY 1")},
             "types": {r["value"]: r["n"] for r in await store.fetchall(
                 "SELECT value, COUNT(*) AS n FROM document_fields f WHERE name = 'type' AND ended_at IS NULL AND EXISTS (SELECT 1 FROM document_places p WHERE p.doc = f.doc) GROUP BY 1 ORDER BY 2 DESC")},
-            "copies": dict(await store.fetchone("SELECT COUNT(*) AS n, COALESCE(SUM(extra), 0) AS bytes FROM (SELECT (COUNT(*) - 1) * MAX(p.size) AS extra FROM document_places p JOIN documents d ON d.id = p.doc AND d.kind NOT IN (" + PICTURES + ") GROUP BY p.hash HAVING COUNT(*) > 1)")),
+            "copies": dict(await store.fetchone("SELECT COUNT(*) AS n, COALESCE(SUM(extra), 0) AS bytes FROM (SELECT (COUNT(*) - 1) * MAX(p.size) AS extra FROM document_places p JOIN documents d ON d.id = p.doc AND p.source = '' AND d.kind NOT IN (" + PICTURES + ") GROUP BY p.hash HAVING COUNT(*) > 1)")),
+            "elsewhere": await self.elsewhere.state(), "archive": await self.archive.overview() if self._open else {},
             "to_read_closely": await self.waiting(), "collections": await self.collections(),
             "plans": await self.moves.recent(), "suggestions": await self.links.suggestions(),
         }

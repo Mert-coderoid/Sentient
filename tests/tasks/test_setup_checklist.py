@@ -4,6 +4,7 @@ way the user chose (skip quietly, tell me, try again later), "ask me first", and
 from __future__ import annotations
 
 from datetime import timedelta
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -289,6 +290,7 @@ async def test_an_app_that_is_not_connected_is_a_missing_source_but_its_own_even
         return connected.get(pid, True)
 
     app.integrations.is_connected = is_connected  # type: ignore[method-assign]
+    app.integrations._plugins["mailer"] = SimpleNamespace(id="mailer", triggers=[{"event": "new_email", "label": "New email"}])
     sched = {"type": "triggered", "source": "mailer", "event": "new_email", "filter": {}}
     task_id = await _routine(app, if_missing="skip", schedule=sched, source={"kind": "app", "target": "mailer"})
     assert (await app.tasks.get(task_id))["setup"]["source"] == {"kind": "app", "target": "mailer", "label": "Mailer"}

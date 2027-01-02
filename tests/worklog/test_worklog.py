@@ -194,7 +194,7 @@ def test_joplin_tells_a_finished_todo_from_an_open_one_and_lends_its_own_ocr(tmp
         con.execute("INSERT INTO resources VALUES ('r', 'Shovel 12.50', 0), ('x', 'not in this note any more', 0)")
         con.execute("INSERT INTO note_resources VALUES ('n3', 'r', 1), ('n3', 'x', 0)")
     items = {n["title"]: n for n in readers.joplin(projects, db, ["home"], NOW - timedelta(hours=1), 5)[0]}
-    assert (items["Seeds"]["todo"], items["Seeds"]["due"]) == ("open", (NOW + timedelta(days=1)).date().isoformat()) and items["Fence"]["todo"] == "done"
+    assert (items["Seeds"]["todo"], items["Seeds"]["due"]) == ("open", (NOW + timedelta(days=1)).astimezone().date().isoformat()) and items["Fence"]["todo"] == "done"
     assert "todo" not in items["Receipt"]
     [receipt] = [n for n in readers.joplin_notes(db, NOW - timedelta(hours=1)) if n.title == "Receipt"]
     assert receipt.pictures == "Shovel 12.50" and receipt.id == "n3"

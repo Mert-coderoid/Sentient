@@ -401,9 +401,9 @@ SWARM_WORKER_SYSTEM_PROMPT = (
 EXECUTOR_KICKOFF = "Begin executing the plan. Follow your instructions meticulously."
 
 RETRY_NOTE = (
-    "The previous attempt at this run stopped with this problem: {error}\n"
+    "The user asked for this run to be tried again. The previous attempt stopped with this problem: {error}\n"
     "Everything above this message already happened. Retry from where it stopped: do not repeat steps whose "
-    "tool results are already shown and succeeded, try a different approach for the step that failed, finish "
+    "tool results are already shown and succeeded, carry out the step that failed or was cut off again, finish "
     "the remaining steps, then give your final answer."
 )
 

@@ -128,6 +128,7 @@ from sentient.tools.registry import ToolRegistry
 from sentient.tools.rules import (
     API_SOURCE,
     ASK,
+    COMMAND,
     EVENT_ROLE,
     FAILED_EVENT,
     HAND_OFF,
@@ -1450,7 +1451,8 @@ class Agent:
                     result.needs_ok.update(
                         approval=True, risk=waiting.risk.name, label=label,
                         choices=grant_rules.choices(waiting.tool, waiting.risk, purchase=purchase, task=True),
-                        question=approval_question(label, shown, target, waiting.level),
+                        question=approval_question(label, shown, target, waiting.level)
+                        + (f" Before this it read content from {ctx.untrusted}, which somebody else may have written." if waiting.level == COMMAND and ctx.untrusted else ""),
                     )
             for group in self._groups(plans):
                 if interrupted():  # between calls: the ones that ran keep their results, the rest are made again
@@ -1775,11 +1777,11 @@ class Agent:
                 tool, plan.risk, tc.arguments, ctx
             ):
                 plan.needs_approval = False
-        elif rule == "ask" or await opens_home(tool, tc.arguments, ctx, plan.risk):
+        elif rule == "ask" or (command := self._asks_for_command(tool, plan.risk, ctx)) or await opens_home(tool, tc.arguments, ctx, plan.risk):
             # an "ask" rule, or a call that opens the home (ADR 0028), which asks in tasks too whatever the rules say
             label = self.approvals.label(tool, self.registry)
             if rule != "ask":
-                plan.level = OPENS_HOME  # the hold and the task's question say why it asks
+                plan.level = COMMAND if command else OPENS_HOME  # the hold and the task's question say why it asks
             said = plan.level if chat_rule != "ask" else "ask"  # how the hold explains itself: the rule that asks
             if await self.approvals.granted(tool, plan.risk, tc.arguments, ctx):
                 pass  # the user allowed it for this task or for a while (#139)
@@ -2025,6 +2027,11 @@ class Agent:
         if chat_rules is None or not session_id:
             return None
         return await chat_rules.chat_rule(tool, session_id)
+
+    def _asks_for_command(self, tool: Tool, risk: Risk, ctx: ToolContext) -> bool:
+        """A command in a task that may pause: the terminal would refuse it there, so the user is asked instead."""
+        terminal = getattr(self.app, "terminal", None) if self.app is not None else None
+        return terminal is not None and bool(ctx.extra.get(CAN_PAUSE_KEY)) and terminal.needs_yes(tool.name, risk, ctx)
 
     async def _pending_guess(
         self, tool: Tool, tc: ToolCall, ctx: ToolContext, rule: str | None, chat_rule: str | None, plan: _CallPlan,

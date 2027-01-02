@@ -650,6 +650,7 @@ async def test_a_file_stays_where_it_is_when_the_other_folder_is_on_another_disk
     plan = await app.documents.moves.plan("x", [{"doc": (await ids(app))["a.txt"], "folder": "away/2026/bills"}])
     done = await app.documents.moves.carry_out(plan["plan"])
     assert done["failed"] == 1 and (home / "a.txt").read_text() == BILL and not any(other_disk.iterdir())
+    assert "another disk" in done["moves"][0]["error"]
 
 
 def test_carrying_out_asks_the_user_and_planning_does_not():
@@ -755,3 +756,15 @@ async def test_a_file_sent_from_the_phone_is_read_first_and_told(app, home, monk
     assert told[0]["text"] == f"Gönderdiğin dosyayı okudum: fatura, gönderen Stadtwerke Beispielheim GmbH. Tutar: 73.50 EUR. Son gün {SOON:%d.%m.%Y}."
     await app.documents.read_next(Book(SAYS | {"task_quote": ""}))
     assert len(told) == 1  # the other one was only lying there
+
+
+async def test_a_list_a_task_carried_out_is_found_and_taken_back_from_a_chat(app, home):
+    (home / "a.txt").write_text(BILL)
+    await app.documents.look()
+    made = await tools.documents_plan.fn(app.agent.tool_context(None, "task"), title="Tidy", files=[{"doc": (await ids(app))["a.txt"], "folder": "in"}])
+    await tools.documents_carry_out.fn(app.agent.tool_context(None, "task"), plan=made["plan"])
+    assert (home / "in/a.txt").exists()
+    [found] = (await ask(app, tools.documents_plan, earlier=True))["lists"]
+    assert (found["plan"], found["state"], len(found["moves"])) == (made["plan"], "done", 1)
+    await ask(app, tools.documents_carry_out, plan=found["plan"], take_back=True)
+    assert (home / "a.txt").exists() and not (home / "in/a.txt").exists()

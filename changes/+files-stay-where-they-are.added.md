@@ -1,0 +1,1 @@
+Files on your phone and in Google Drive are found, read and tied together without being copied to your computer, rules say what may be read, searched, sent to a model or copied to Google, and an archive in Google Drive keeps every version (off by default).

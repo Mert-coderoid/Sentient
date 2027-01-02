@@ -3,8 +3,9 @@ which other file is the same picture, and a look at it by a model on this comput
 
 A picture is read, dated, tied and opened like every other document. Here is only what a picture needs besides its words. What it
 shows is found by rclip (https://github.com/yurijmikhalevich/rclip), a program the user installs, which keeps its own index, never
-changes a picture and sends nothing anywhere. New pictures come from the phone over KDE Connect with rsync: added, never replaced
-or deleted. No picture and no place leaves this computer."""
+changes a picture and sends nothing anywhere. Of a picture that lies only on the phone or in Google Drive
+(:mod:`sentient.documents.elsewhere`) a small preview stays here, which rclip and the local model look at. No picture and no place
+leaves this computer."""
 
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ import httpx
 from PIL import Image, ImageChops, ImageOps
 
 from sentient import paths
+from sentient.documents.details import keep_out
 from sentient.files.extract import IMAGE_SUFFIXES
 from sentient.outgoing.secret_text import mask
 from sentient.services import Service
@@ -41,8 +43,9 @@ log = logging.getLogger(__name__)
 TABLE = """
 CREATE TABLE IF NOT EXISTS pictures (hash TEXT PRIMARY KEY, by_camera INTEGER NOT NULL, lat REAL, lon REAL, look BLOB NOT NULL);
 """
-SEARCH_S, INDEX_S, FETCH_S, TRANSLATE_S = 40, 3600, 1800, 8
+SEARCH_S, INDEX_S, TRANSLATE_S = 40, 3600, 8
 ASKED, EVERY = 90, 1_000_000  # rclip's answers looked at; all when only some pictures count
+SEEN_AT = "CASE WHEN p.source = '' THEN p.path ELSE ? || d.hash || '.jpg' END"  # the file, or the preview of one that lies elsewhere
 MARKS = ",".join(f"'{s}'" for s in sorted(IMAGE_SUFFIXES))
 THUMB, BIG, SEEN = 360, 1600, 896
 IFD, GPS, TAKEN = 0x8769, 0x8825, 36867
@@ -160,6 +163,15 @@ class PhotoService(Service):
     def roots(self) -> list[Path]:
         return [p.resolve() for f in self.cfg.folders if (p := Path(f).expanduser()).is_dir()] if self.cfg.enabled else []
 
+    @staticmethod
+    def previews() -> Path:
+        return paths.home() / "previews"
+
+    def looked_at(self) -> list[Path]:
+        """What rclip looks through: the user's folders, and the previews of pictures that lie elsewhere."""
+        here = self.previews()
+        return [*self.roots(), *([here] if self.cfg.enabled and here.is_dir() else [])]
+
     def left_out(self, path: str) -> bool:
         return any(fnmatch(part, pattern) for pattern in self.cfg.leave_out for part in Path(path).parts)
 
@@ -175,27 +187,13 @@ class PhotoService(Service):
             self.run_every(self.cfg.look_minutes * 60, self.round, name="round", initial_delay=240)
 
     async def round(self) -> None:
-        """Fetch what is new on the phone at any time; look at it while the user is away."""
-        fetched = 0
-        if self.cfg.from_phone:
-            try:
-                fetched = await self.fetch()
-            except Unavailable as exc:
-                self.last["phone"] = str(exc)
+        """Look at what is new while the user is away."""
         if self.app.signals.user_away:
             await self.index()
-        if fetched or self._new:
+        if self._new:
             await self.app.documents.look()
 
-    # ------------------------------------------------------------------ from the phone
-    async def _said(self, *command: str, most_s: float = 30) -> str:
-        if (program := shutil.which(command[0])) is None:
-            raise Unavailable(f"{command[0]} isn't installed.")
-        out, code = await self._out([program, *command[1:]], most_s)
-        if code:
-            raise Unavailable(f"{command[0]} stopped with {code}.")
-        return out.decode("utf-8", "replace").strip()
-
+    # ------------------------------------------------------------------ rclip
     @staticmethod
     async def _out(command: list[str], most_s: float, **more: Any) -> tuple[bytes, int]:
         proc = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, **more)
@@ -210,34 +208,6 @@ class PhotoService(Service):
             raise
         return out, proc.returncode or 0
 
-    async def fetch(self) -> int:
-        """Copy the phone's pictures that aren't here yet. Nothing here is replaced, and what the phone deletes stays."""
-        device = self.app.config.handset.device
-        if not device or device not in (await self._said("kdeconnect-cli", "-a", "--id-only")).split():
-            raise Unavailable("The phone isn't in reach.")
-        await self._said("kdeconnect-cli", "-d", device, "--mount")
-        mounted = Path(await self._said("kdeconnect-cli", "-d", device, "--get-mount-point") or "/nowhere")
-        store = mounted / "storage/emulated/0"
-        for _ in range(20):
-            if await asyncio.to_thread(store.is_dir):
-                break
-            await asyncio.sleep(0.5)
-        else:
-            raise Unavailable("The phone doesn't let its files be read.")
-        kinds = [f"--include=*{s}" for end in sorted(IMAGE_SUFFIXES) for s in (end, end.upper())]
-        new = 0
-        for folder in self.cfg.phone_folders:
-            if not await asyncio.to_thread((store / folder).is_dir):
-                continue
-            into = Path(self.cfg.phone_into).expanduser() / folder
-            await asyncio.to_thread(into.mkdir, 0o700, True, True)
-            said = await self._said("rsync", "-rt", "--ignore-existing", "--no-links", "--prune-empty-dirs", "--out-format=%n", "--exclude=.*", "--include=*/", *kinds, "--exclude=*",
-                                    f"{store / folder}/", f"{into}/", most_s=FETCH_S)
-            new += sum(Path(line).suffix.lower() in IMAGE_SUFFIXES for line in said.splitlines())
-        self.last |= {"phone": "", "phone_at": datetime.now(UTC).isoformat(), "from_phone": new}
-        return new
-
-    # ------------------------------------------------------------------ rclip
     async def _run(self, root: Path, *args: str, most_s: float) -> bytes:
         program = self.program()
         if program is None:
@@ -251,11 +221,11 @@ class PhotoService(Service):
             raise Unavailable(f"The program that looks at photos stopped with {code}.")
         return out
 
-    async def index(self) -> dict[str, Any]:
+    async def index(self, *folders: Path) -> dict[str, Any]:
         """Let rclip look at what is new. Pictures it knows are not opened again."""
         async with self._busy:
             began = time.monotonic()
-            for root in self.roots():
+            for root in folders or self.looked_at():
                 await self._run(root, "--index-only", most_s=INDEX_S)
             self._new = True
             self.last |= {"at": datetime.now(UTC).isoformat(), "seconds": round(time.monotonic() - began, 1)}
@@ -263,14 +233,14 @@ class PhotoService(Service):
 
     async def _hits(self, asked: str, most: int) -> list[tuple[float, str]]:
         out = []
-        for root in self.roots():
+        for root in self.looked_at():
             out += [(float(h["score"]), h["filepath"]) for h in json.loads(await self._run(root, "--no-indexing", "--json", "--top", str(most), "--", asked, most_s=SEARCH_S) or b"[]")]
         return out
 
     async def sort(self) -> int:
         """Say of each new picture what kind it is. Without rclip none is sorted, and all are read all the same."""
         store = self.app.store
-        rows = await store.fetchall(f"SELECT p.path, p.doc FROM document_places p JOIN documents d ON d.id = p.doc WHERE d.kind IN ({MARKS}) AND d.shows = ''") if self.roots() else []
+        rows = await store.fetchall(f"SELECT {SEEN_AT} AS path, p.doc FROM document_places p JOIN documents d ON d.id = p.doc WHERE d.kind IN ({MARKS}) AND d.shows = ''", (self._preview_of(""),)) if self.looked_at() else []
         if self._new:
             self._unknown.clear()
         rows = [r for r in rows if r["path"] not in self._unknown]
@@ -307,8 +277,8 @@ class PhotoService(Service):
         queries = [q for q in (plain(q) for q in queries) if q]
         # one that wasn't read yet counts once it is known to be no identity paper
         rows = {r["path"]: dict(r) for r in await self.app.store.fetchall(
-            f"SELECT p.path, d.id, d.hash, d.taken, d.shows FROM documents d JOIN document_places p ON p.doc = d.id AND p.hash = d.hash WHERE d.kind IN ({MARKS}) AND d.shows != 'identity'"
-            " AND (d.state IN ('read', 'picture') OR d.state IN ('new', 'unreadable') AND d.shows != '') AND d.taken >= ? AND d.taken <= ?", (since, until or "9999"))}
+            f"SELECT {SEEN_AT} AS path, d.id, d.hash, d.taken, d.shows FROM documents d JOIN document_places p ON p.doc = d.id AND p.hash = d.hash WHERE d.kind IN ({MARKS}) AND d.shows != 'identity'"
+            " AND (d.state IN ('read', 'picture') OR d.state IN ('new', 'unreadable') AND d.shows != '') AND d.taken >= ? AND d.taken <= ?", (self._preview_of(""), since, until or "9999"))}
         if near:
             here = where(near)
             there = {r["hash"] for r in await self.words.fetchall("SELECT hash, lat, lon FROM pictures WHERE lat IS NOT NULL") if km(here, (r["lat"], r["lon"])) <= NEAR_KM}
@@ -359,12 +329,12 @@ class PhotoService(Service):
             return
         now = []
         for other in near:
-            o = await self.app.store.fetchone("SELECT d.id, d.state, p.path FROM documents d JOIN document_places p ON p.doc = d.id AND p.hash = d.hash WHERE d.hash = ? AND d.id != ? LIMIT 1", (other["hash"], r["id"]))
-            if o is None or o["state"] not in ("read", "picture"):
+            o = await self.app.store.fetchone("SELECT id, state FROM documents WHERE hash = ? AND id != ? LIMIT 1", (other["hash"], r["id"]))
+            if o is None or o["state"] not in ("read", "picture") or (file := await self.file(o["id"])) is None:
                 continue
             theirs = await self.app.documents.text(o["id"])
             with suppress(OSError, ValueError, Image.DecompressionBombError):
-                if (not (text or theirs) or same_words(text, theirs)) and await asyncio.to_thread(same_parts, Path(r["path"]), Path(o["path"])):
+                if (not (text or theirs) or same_words(text, theirs)) and await asyncio.to_thread(same_parts, Path(r["path"]), file):
                     now.append((f"document:{o['id']}", "same_picture", "source", "the same picture in another file", f"look:{o['id']}"))
         await self.app.documents.links.rests_on(f"document:{r['id']}", "look:", now)
 
@@ -383,12 +353,62 @@ class PhotoService(Service):
                                   "place_is_known": bool(p) and p["lat"] is not None, "same_picture": await self.same(doc)}.items() if v}
 
     async def file(self, doc: str) -> Path | None:
-        """Where the picture lies now, when it is one and lies in the user's folders."""
-        for r in await self.app.store.fetchall("SELECT path FROM document_places WHERE doc = ? ORDER BY length(path)", (doc,)):
+        """Where the picture lies now, when it is one and lies in the user's folders, else its preview."""
+        for r in await self.app.store.fetchall("SELECT path FROM document_places WHERE doc = ? AND source = '' ORDER BY length(path)", (doc,)):
             path = Path(r["path"])
             if path.suffix.lower() in IMAGE_SUFFIXES and not path.is_symlink() and path.is_file() and any(path.resolve().is_relative_to(root) for root in self.app.documents.roots()):
                 return path
-        return None
+        r = await self.app.store.fetchone("SELECT hash FROM documents WHERE id = ? AND state != 'kept_out' AND EXISTS (SELECT 1 FROM document_places p WHERE p.doc = documents.id)", (doc,))
+        return path if r and (path := Path(self._preview_of(r["hash"]))).is_file() else None
+
+    # ------------------------------------------------------------------ pictures that lie elsewhere
+    def _preview_of(self, digest: str) -> str:
+        return f"{self.previews()}/{digest}.jpg" if digest else f"{self.previews()}/"
+
+    async def without_preview(self, source: str) -> set[str]:
+        """Places of pictures there that can't be seen here: neither the file nor a preview of it is on this computer."""
+        rows = await self.app.store.fetchall(f"SELECT p.path, d.hash FROM document_places p JOIN documents d ON d.id = p.doc WHERE p.source = ? AND d.kind IN ({MARKS}) AND d.state != 'kept_out'"
+                                             " AND NOT EXISTS (SELECT 1 FROM document_places h WHERE h.doc = d.id AND h.source = '')", (source,))
+        made = {p.stem for p in self.previews().iterdir()} if self.cfg.enabled and self.previews().is_dir() else set()
+        return {r["path"] for r in rows if r["hash"] not in made} if self.cfg.enabled else set()
+
+    async def keep_previews(self, copies: dict[str, Path]) -> None:
+        """What their files say, a small picture of each, and what they show, before their words are read: an identity paper is known by its look."""
+        made, held = 0, await self.app.documents.held("read", "index")
+        for doc, copy in copies.items():
+            r = await self.app.store.fetchone("SELECT d.id, d.name, d.hash, d.taken, MAX(p.mtime_ns) AS mtime_ns, MIN(p.source) AS nearest FROM documents d JOIN document_places p ON p.doc = d.id WHERE d.id = ?", (doc,))
+            if doc in held or keep_out(r["name"], ""):
+                continue
+            if not r["taken"]:
+                await self.keep(r, await asyncio.to_thread(copy.read_bytes))
+            if r["nearest"] and self.cfg.enabled:
+                self.previews().mkdir(mode=0o700, parents=True, exist_ok=True)
+                into = Path(self._preview_of(r["hash"]))
+                try:
+                    await asyncio.to_thread(into.write_bytes, await asyncio.to_thread(small, copy, SEEN))
+                    made += 1
+                except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+                    into.with_suffix(".none").touch()  # broken: it isn't brought again for this
+        if made and self.program():
+            with suppress(Unavailable):
+                await self.index(self.previews())
+                await self.sort()
+
+    async def forget(self, doc: str, digest: str) -> None:
+        """Of what is kept out no look stays either."""
+        Path(self._preview_of(digest)).unlink(missing_ok=True)
+        await self.words.execute("DELETE FROM pictures WHERE hash = ?", (digest,))
+        await self.app.store.execute("UPDATE documents SET taken = CASE WHEN why = 'rule' THEN '' ELSE taken END WHERE id = ?", (doc,))
+
+    async def tidy_previews(self) -> int:
+        """Previews of pictures that don't lie elsewhere any more."""
+        if not self.previews().is_dir():
+            return 0
+        wanted = {r["hash"] for r in await self.app.store.fetchall("SELECT d.hash FROM documents d WHERE d.state != 'kept_out' AND EXISTS (SELECT 1 FROM document_places p WHERE p.doc = d.id AND p.source != '')")}
+        old = [p for p in self.previews().iterdir() if p.stem not in wanted]
+        for p in old:
+            p.unlink(missing_ok=True)
+        return len(old)
 
     async def picture(self, doc: str, big: bool = False) -> bytes | None:
         if (path := await self.file(doc)) is None:
@@ -460,6 +480,8 @@ async def find_photos(ctx: ToolContext, shows: str = "", english: str = "", near
     except Unavailable as exc:
         return {"error": str(exc)}
     docs = service.app.documents
+    held = await docs.held("to_claude")
+    found = [f for f in found if f["doc"] not in held]
     photos = [{k: v for k, v in {"id": f["doc"], "day": f["taken"], "kind": f["shows"], "likeness": f["score"], "words": " ".join((await docs.text(f["doc"])).split())[:200],
                                  "also_as": f["same"]}.items() if v} for f in found]
     return {"photos": photos, **({"place_known_of": await service.placed()} if near else {})}
@@ -474,8 +496,8 @@ async def about_picture(ctx: ToolContext, id: str, question: str) -> dict:
     if service is None:
         return NOT_ASKED
     r = await service.app.store.fetchone("SELECT state FROM documents WHERE id = ?", (id.strip(),))
-    if r is None or r["state"] == "kept_out":
-        return {"error": "There is no such picture, or it is an identity paper, which no model looks at."}
+    if r is None or r["state"] == "kept_out" or id.strip() in await service.app.documents.held("to_claude"):
+        return {"error": "There is no such picture, or it is one that no model may look at, like an identity paper."}
     try:
         return {"seems_to_show": await service.look_at(id.strip(), question), "by": "a small model on the user's computer"}
     except Unavailable as exc:

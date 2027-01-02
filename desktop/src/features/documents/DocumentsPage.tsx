@@ -5,8 +5,8 @@ import { useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { Badge, Button, Card, EmptyState, Input, PageHeader, Select, Skeleton } from '@/components/ui'
 import { api, errorMessage } from '@/lib/api'
-import type { FilePlan, KnownDocument } from '@/lib/types'
-import { formatDay } from '@/lib/utils'
+import type { DocumentOverview, FilePlan, KnownDocument } from '@/lib/types'
+import { formatBytes, formatDateTime, formatDay } from '@/lib/utils'
 import { openDocument } from './open'
 
 const ALL = '__all'
@@ -54,6 +54,7 @@ export function DocumentsPage() {
                 ))}
               </Part>
             )}
+            <Elsewhere elsewhere={d.elsewhere ?? {}} archive={d.archive} />
             {d.suggestions.length > 0 && (
               <Part title="Do these belong together?">
                 {d.suggestions.slice(0, 5).map((s) => (
@@ -133,6 +134,36 @@ function Part({ title, children }: { title: string; children: ReactNode }) {
   )
 }
 
+function Elsewhere({ elsewhere, archive }: Pick<DocumentOverview, 'elsewhere' | 'archive'>) {
+  const sources = Object.entries(elsewhere)
+  if (!sources.length && !archive?.on && !archive?.ready) return null
+  return (
+    <Part title="On your phone and in Google Drive">
+      {sources.map(([source, now]) => (
+        <Card key={source} className="space-y-0.5 p-3 text-xs text-fg-muted">
+          <span className="block text-sm font-medium text-fg">{source === 'phone' ? 'Phone' : 'Google Drive'}</span>
+          <span className="block">{now.files_known} files are known. They stay there.</span>
+          {!!now.waiting && <span className="block">{now.waiting} files there weren't read yet.</span>}
+          <span className="block">{now.seen_at ? <>Last seen {formatDateTime(now.seen_at)}</> : 'Never seen yet.'}</span>
+          {now.why && <span className="block">{now.why}</span>}
+        </Card>
+      ))}
+      {(archive?.on || archive?.ready > 0) && (
+        <Card className="space-y-0.5 p-3 text-xs text-fg-muted">
+          <span className="block text-sm font-medium text-fg">Archive in Google Drive</span>
+          <span className="block">{archive.on ? 'New files that your rules allow are copied there.' : 'Turned off. Nothing is copied.'}</span>
+          <span className="block">{archive.sent} files were copied.</span>
+          {archive.ready > 0 && (
+            <span className="block">
+              {archive.ready} files would go, {formatBytes(archive.bytes)}
+            </span>
+          )}
+        </Card>
+      )}
+    </Part>
+  )
+}
+
 function DocumentCard({ one }: { one: KnownDocument }) {
   const about = [one.sender, one.product, one.amount].filter(Boolean).join(' · ')
   return (
@@ -141,6 +172,8 @@ function DocumentCard({ one }: { one: KnownDocument }) {
         <span className="flex flex-wrap items-center gap-2 text-2xs text-fg-subtle">
           <Badge>{DOCUMENT_TYPES[one.type ?? 'other'] ?? 'Other document'}</Badge>
           {one.day && <span>{formatDay(one.day)}</span>}
+          {one.path.startsWith('phone:') && <Badge>On the phone</Badge>}
+          {one.path.startsWith('drive:') && <Badge>In Google Drive</Badge>}
           {one.places > 1 && <span>{one.places} copies</span>}
         </span>
         <span className="mt-1 block break-words text-sm font-medium text-fg" translate="no">

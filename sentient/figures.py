@@ -148,11 +148,13 @@ class Figures:
         rows = await self.app.store.fetchall(
             "SELECT d.id, d.name, d.read_hash FROM documents d JOIN document_fields f ON f.doc = d.id AND f.name = 'type' AND f.ended_at IS NULL"
             " WHERE d.state = 'read' AND f.value = 'invoice' ORDER BY d.id")
+        held = await docs.held("to_claude")
+        kept, rows = sum(r["id"] in held for r in rows), [r for r in rows if r["id"] not in held]
         fields = await docs.fields(r["id"] for r in rows)
         papers = [Paper(r["id"], r["name"], r["read_hash"], fold(await docs.text(r["id"])), fields[r["id"]]) for r in rows]
         billed: dict[str, Decimal] = defaultdict(Decimal)
         unproven: dict[str, Decimal] = defaultdict(Decimal)
-        left: dict[str, int] = defaultdict(int)
+        left: dict[str, int] = defaultdict(int, kept_back_by_the_users_rules=kept)
         lines, unclear = [], []
         for bill in same_bills(papers):
             if (only and not only & {p.id for p in bill}) or (words and not any(all(w in p.all_words for w in words) for p in bill)):
@@ -247,11 +249,11 @@ class Figures:
         return {"open": len(every), "groups": rows, "covers": "what was noticed in the connected sources; something settled by phone or in person may still stand here"}
 
     async def warranties(self, until: str) -> dict:
-        found = await self.app.documents.listed(warranty_until=until, limit=LINES)
+        found, held = await self.app.documents.listed(warranty_until=until, limit=LINES), await self.app.documents.held("to_claude")
         unknown = await self.app.store.fetchone(
             "SELECT COUNT(*) AS n FROM documents d JOIN document_fields t ON t.doc = d.id AND t.name = 'type' AND t.ended_at IS NULL AND t.value IN ('invoice', 'order', 'warranty')"
             " WHERE d.state = 'read' AND NOT EXISTS (SELECT 1 FROM document_fields w WHERE w.doc = d.id AND w.name = 'warranty_until' AND w.ended_at IS NULL AND w.value != '')")
-        return {"of": found["of"], "documents": [{k: d[k] for k in ("id", "name", "product", "sender", "day", "warranty_until") if d.get(k)} for d in found["documents"]],
+        return {"of": found["of"], "documents": [{k: d[k] for k in ("id", "name", "product", "sender", "day", "warranty_until") if d.get(k)} for d in found["documents"] if d["id"] not in held],
                 "bills_and_orders_that_name_no_warranty": unknown["n"], "covers": "only papers that state a warranty; the legal one of two years is not in it"}
 
     # ------------------------------------------------------------------ the past
@@ -263,11 +265,11 @@ class Figures:
             said = fold(" ".join(str(t or "") for t in texts))
             return all(w in said for w in words)
 
-        duties = []
+        duties, kept = [], {f"document:{d}" for d in await self.app.documents.held("to_claude")}
         for r in await self.app.store.fetchall(
                 "SELECT * FROM signals WHERE kind NOT IN ('conflict', 'seen_before') AND (private = 0 AND source != 'browser' OR source IN ('mail', 'phone', 'meeting', 'document'))"):
             began, over = _local(r["since"] or r["first_seen"]).isoformat(), _local(r["closed_at"]).isoformat() if r["closed_at"] else ""
-            if began <= day and (not over or over > day) and fits(r["text"], r["project"], r["person"]):
+            if began <= day and (not over or over > day) and r["key"] not in kept and fits(r["text"], r["project"], r["person"]):
                 learned = _local(r["first_seen"]).isoformat()
                 duties.append({k: v for k, v in {
                     "text": r["text"][:CHARS], "project": r["project"], "person": r["person"], "source": r["source"], "since": began, "who_acts": "the user" if r["owner"] == "me" else "somebody else",

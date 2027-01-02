@@ -15,12 +15,15 @@ Durum: 01.01.2027. Yapılanların ayrıntısı ve doğrulama basamakları [KISIS
 7. Gerçek telefonda bir kez belge istemek, görev açmak ve komut onaylamak.
 8. Gelen bildirimleri puanlamak. Puan yokken fayda ölçülemez, başarı sayılmaz.
 9. Anthropic API anahtarını yenilemek.
-10. Telefonda KDE Connect'i açık tutmak ve ona dosya izni vermek: yeni fotoğraflar ancak telefon erişilebilirken gelir.
+10. Telefonda KDE Connect'i açık tutmak ve ona dosya izni vermek: yeni fotoğraflar ancak telefon erişilebilirken okunur.
+11. Google Drive'ı bağlamak: kendi Google projesinde bir istemci açmak ve onu „In production“ durumuna almak. „Testing“ durumunda bağlantı 7 günde bir kopar.
 
 ## Bir izin ya da karar bekleyenler
 
 | İş | Hazır olan | Eksik olan |
 |---|---|---|
+| Google Drive'ı okumak | Yerinde okuma, tek kayıt, dört izin; gerçek rclone ve yerel bir klasörle denendi | Hesabın bağlanması (11. adım); gerçek Drive'da denenmedi |
+| Google Drive'a arşiv | Kural, eleme, sürüm, çakışma ve geri kontrol; kapalı | Hangi klasörlerin gideceği, önizlemeden sonra onay |
 | NotebookLM | Hazır araçlar incelendi | Google'a veri göndermek ayrı karar; kalite ve hız ancak oturum açılınca ölçülür |
 | Dosya taşıma ve adlandırma | Önizleme, geri alma | Her liste için ayrı onay |
 | Yedeğin ikinci yeri | `telefona-yedek`: şifreli kopya, geri okuma ve deneme geri yüklemesi; zamanlayıcı hazır ve kapalı | Parola ve açılması (2. adım) |

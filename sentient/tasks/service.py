@@ -891,6 +891,8 @@ class TaskService(Service):
             else:
                 await self._set(task_id, {"status": "error", "error": "Could not calculate next run time for recurring task."})
         elif kind == "triggered":
+            if reason := await self._never_triggered(schedule):
+                raise TaskConflict(reason)
             await self._set(task_id, {"status": "active", "enabled": True, "next_execution_at": None, "error": None})
         else:
             run_at = parse_run_at(schedule)
@@ -903,6 +905,17 @@ class TaskService(Service):
                 await self._start_run(task, next_execution_at=None)
         await self._resolve_plan_notifications(task_id, "approved")
         return await self.get_and_publish(task_id)
+
+    async def _never_triggered(self, schedule: dict) -> str:
+        """Why nothing would ever start a task that waits for this event, or ""."""
+        source, event = str(schedule.get("source") or "").strip().lower(), str(schedule.get("event") or "")
+        known = {p.id: {t["event"] for t in await self.app.integrations._triggers(p)} for p in self.app.integrations.plugins()}
+        known = {k: v for k, v in known.items() if v or k == "webhook"}
+        if source not in known:
+            return f"Nothing tells Sentient about \"{source or 'this'}\", so this task would never run. It can start at a time, or when one of these reports something: {', '.join(sorted(known))}."
+        if event and source != "webhook" and event not in known[source] | {"cancelled_event"}:
+            return f"{source} doesn't report \"{event}\", so this task would never run. It reports: {', '.join(sorted(known[source]))}."
+        return ""
 
     async def decline(self, task_id: str) -> dict:
         await self._require(task_id)
@@ -1058,9 +1071,12 @@ class TaskService(Service):
         if run["status"] not in BUSY:
             raise TaskConflict("This run is not in progress.")
         t = self._runs.get(run_id)
+        last = await executor.last_step(self, run_id)
         if t is not None and not t.done():
             self._cancel_requested.add(run_id)
             t.cancel()
+            if last and last["type"] == "tool_call" and run["status"] != "waiting_for_user":  # told to stop, but it may be past that
+                note += " The step it was on was told to stop, but may still have been carried out. Look before you retry."
         if await self.repo.finish_run(run_id, "cancelled", error=None, now=self.now_iso(), from_statuses=BUSY):
             if run["status"] == "waiting_for_user":
                 # the question is withdrawn; a retry sees that the user cancelled instead of answering
@@ -1961,8 +1977,11 @@ class TaskService(Service):
         # user's approval (#159, #443)
         if (auto_approve or not cfg.tasks.require_plan_approval) and not email_inbox.is_email_task(task) \
                 and not mcp_tasks.is_mcp_task(task):
-            await self.approve(task_id)
-            return
+            try:
+                await self.approve(task_id)
+                return
+            except TaskConflict as exc:  # it would never run: the user sees why, and can change it
+                await self._set(task_id, {"error": str(exc)})
         await self.publish(task_id)
         short = display_name[:50] + ("..." if len(display_name) > 50 else "")
         message = f"I've created a new plan for you: '{short}'"
@@ -2266,6 +2285,8 @@ class TaskService(Service):
             and (needs := await self._settle_checks(task_id, run_id, loop_result.text or ""))
         ):
             status, error = "completed_with_errors", needs
+        elif status == "completed" and loop_result is not None and executor.breaks_off(loop_result.text or ""):
+            status, error = "completed_with_errors", executor.ONLY_ANNOUNCED
         await self._finish_run(task_id, run_id, status, error=error, loop_result=loop_result, aggregated=aggregated)
 
     # ------------------------------------------------------------------ a missing source (#161)

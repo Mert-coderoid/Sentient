@@ -999,6 +999,8 @@ class SignalService(Service):
             "SELECT * FROM signals WHERE closed_at IS NULL AND (private = 0 AND source NOT IN ('mail', 'browser') OR ? AND source IN ('mail', 'phone', 'meeting', 'document'))"
             " AND (done_when != 'source' OR last_seen >= ?)", (int(asked), _iso(now - timedelta(days=2))))
         today = self._now_local(now).date()
+        held = {f"document:{d}" for d in await self.app.documents.held("to_claude")}
+        rows = [r for r in rows if r["key"] not in held]
         out = []
         for r in sorted(rows, key=lambda r: (self._worth(r, today), r["since"] or r["first_seen"]), reverse=True)[:limit]:
             steps = await self.app.store.fetchall(

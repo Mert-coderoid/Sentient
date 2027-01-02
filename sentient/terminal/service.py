@@ -258,6 +258,10 @@ class TerminalService(Service):
                 "not run. Run it from a chat instead, or the user can add it to the commands that never need "
                 f"asking in {guard.SETTINGS}.")
 
+    def needs_yes(self, tool: str, risk: Risk, ctx: ToolContext) -> bool:
+        """Whether a call of a task run is a command that only the user's yes lets run. What is refused anyway isn't asked about."""
+        return tool == TOOL_NAME and risk >= Risk.exec and not is_unprompted(ctx) and self._unattended_refusal(Check(""), ctx) is not None
+
     # ------------------------------------------------------------------ running
     async def _shown(self, text: str) -> str:
         """Output as the model may read it. What can't be checked isn't shown."""
@@ -273,9 +277,9 @@ class TerminalService(Service):
         started = time.perf_counter()
         chk = self.check(command, cwd, ctx, purpose, effect)
         shell = self.shell()
-        refusal = chk.error or self._unattended_refusal(chk, ctx)
-        if not refusal and not chk.allow_listed and self.app.config.terminal.always_ask and not said_yes(
-                ctx, TOOL_NAME, {"command": command, "cwd": cwd, "purpose": purpose, "effect": effect}):
+        yes = not chk.error and not chk.allow_listed and said_yes(ctx, TOOL_NAME, {"command": command, "cwd": cwd, "purpose": purpose, "effect": effect})
+        refusal = chk.error or (None if yes else self._unattended_refusal(chk, ctx))
+        if not refusal and not chk.allow_listed and self.app.config.terminal.always_ask and not yes:
             refusal = "The user didn't say yes to this command, so it was not run."
         if not refusal and shell is None:
             refusal = "No command shell was found on this computer, so the command could not run."

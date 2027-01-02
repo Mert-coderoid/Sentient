@@ -381,9 +381,9 @@ def test_nothing_else_in_the_code_asks_for_the_phone():
             if re.search(r"(?<!sentient)\.handset\b|\bphone\.db\b|import HandsetService", p.read_text(encoding="utf-8"))}
     # find.py searches for the user's own screen and chat; tests/test_find.py holds that nothing else reaches it
     # gateway/trusted.py only wants the name of the paired phone, to send it a sign-in code
-    assert asks == {"app.py", "find.py", "gateway/routes/handset.py", "gateway/trusted.py", "handset/service.py", "photos.py", "signals/service.py"}
-    # photos.py only wants to know which phone to fetch pictures from
-    assert ".handset.device" in (pictures := (root / "photos.py").read_text(encoding="utf-8")) and pictures.count(".handset") == 1
+    assert asks == {"app.py", "documents/elsewhere.py", "find.py", "gateway/routes/handset.py", "gateway/trusted.py", "handset/service.py", "signals/service.py"}
+    # documents/elsewhere.py only wants to know which phone to read files from
+    assert ".handset.device" in (pictures := (root / "documents/elsewhere.py").read_text(encoding="utf-8")) and pictures.count(".handset") == 1
     assert ".handset.device" in (door := (root / "gateway/trusted.py").read_text(encoding="utf-8")) and door.count(".handset") == 1
     # signals/service.py hands chats to the model on this computer, as something private, and only when asked to
     assert ".handset.letters" in (duty := (root / "signals/service.py").read_text(encoding="utf-8")) and duty.count(".handset") == 3

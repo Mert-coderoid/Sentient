@@ -23,7 +23,6 @@ from sentient.photos import KINDS, about_picture, facts, find_photos, km, plain,
 from sentient.signals import attachments
 from sentient.tasks.executor import select_tools
 from sentient.tools.rules import brings_untrusted
-from sentient.worklog.readers import Unavailable
 from tests.conftest import FakeProvider
 
 RCLIP = """#!{python}
@@ -264,31 +263,6 @@ async def test_only_the_users_screen_sees_a_picture_without_what_its_file_holds(
     outside = str(picture(tmp_path / "outside.jpg", "red"))
     await app.store.execute("UPDATE document_places SET path = ? WHERE doc = ?", (outside, (await ids(app))["IMG-20260704-WA0001.jpg"]))
     assert web.get(f"/api/photos/{(await ids(app))['outside.jpg']}", headers=mine).status_code == 404
-
-
-async def test_new_pictures_come_from_the_phone_and_nothing_here_is_replaced(app, tmp_path, monkeypatch):
-    phone, here = tmp_path / "mount/storage/emulated/0", app.folder / "x8"
-    picture(phone / "DCIM/Camera/new.jpg", "green")
-    picture(phone / "DCIM/Camera/old.jpg", "green")
-    picture(phone / "DCIM/.thumbnails/t.jpg", "green")
-    (phone / "DCIM/clip.mp4").write_bytes(b"film")
-    kept = picture(here / "DCIM/Camera/old.jpg", "red").read_bytes()
-    picture(here / "DCIM/Camera/deleted on the phone.jpg", "red")
-    bin_ = tmp_path / "bin"
-    bin_.mkdir()
-    (bin_ / "kdeconnect-cli").write_text(f'#!/bin/sh\ncase "$*" in *--id-only*) echo "$PHONES";; *--get-mount-point*) echo {tmp_path}/mount;; esac\n')
-    (bin_ / "kdeconnect-cli").chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_}:{os.environ['PATH']}")
-    app.config.handset.device, app.config.photos.phone_into = "pixel", str(here)
-    monkeypatch.setenv("PHONES", "")
-    with pytest.raises(Unavailable):
-        await app.photos.fetch()
-    monkeypatch.setenv("PHONES", "pixel")
-    if not __import__("shutil").which("rsync"):
-        pytest.skip("rsync isn't installed")
-    assert await app.photos.fetch() == 1 and await app.photos.fetch() == 0
-    assert sorted(p.name for p in here.rglob("*") if p.is_file()) == ["deleted on the phone.jpg", "new.jpg", "old.jpg"]
-    assert (here / "DCIM/Camera/old.jpg").read_bytes() == kept
 
 
 def test_the_day_comes_from_the_camera_then_the_name_then_the_file(tmp_path):

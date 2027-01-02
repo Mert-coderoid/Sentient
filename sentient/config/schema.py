@@ -1639,6 +1639,16 @@ class MeetingTextsConfig(BaseModel):
     )
 
 
+class FileRule(BaseModel):
+    """What may be done with files that lie somewhere. Each of the four stands for itself, and one left out keeps what an earlier rule said."""
+
+    where: str = Field(..., min_length=1, description="A pattern for the whole place, for example ~/Documents/Health/*, phone:Pictures/Screenshots/*, drive:* or *passport*.")
+    read: bool | None = Field(None, description="May be opened on this computer. Without it the file is left out entirely, its name too.")
+    index: bool | None = Field(None, description="Its words and what is known about it may be kept on this computer, to be found again.")
+    to_google: bool | None = Field(None, description="May be copied to your Google Drive. What looks secret, private or unclear is held back all the same.")
+    to_claude: bool | None = Field(None, description="Its words may go to a model elsewhere when your own question needs them.")
+
+
 class DocumentsConfig(BaseModel):
     """Your own files (owner: documents): bills, contracts, warranties, letters. Read on this computer; a chat sees one only when you ask."""
 
@@ -1650,6 +1660,15 @@ class DocumentsConfig(BaseModel):
     leave_out: list[str] = Field(default_factory=list, description="Folders and files with these names are never looked at.")
     max_file_mb: float = Field(60, gt=0, le=500, description="Larger files are passed over.")
     look_minutes: int = Field(15, ge=5, le=1440, description="How often to look for new and moved files. Unchanged files aren't opened again.")
+    rules: list[FileRule] = Field(default_factory=list, description="What may be done with which files; the last rule that fits counts. Without one a file is read and kept here, its "
+                                                                    "words go to a model only for your own question, and nothing is copied to Google.")
+    phone: bool = Field(False, description="Know the files on your phone as well, over KDE Connect while it is in reach. Each new one is read once and not kept: only its words, what is known "
+                                           "about it and a small preview of a picture stay here. Nothing on the phone is changed.")
+    phone_folders: list[str] = Field(default_factory=lambda: ["DCIM", "Pictures", "Download", "Documents"], description="Folders of the phone that are looked at.")
+    drive: bool = Field(False, description="Know the files in your Google Drive as well, once Google Drive is connected. Each new one is read once and not kept. Needs the free program rclone.")
+    elsewhere_minutes: int = Field(60, ge=15, le=1440, description="How often to look for new files on the phone and in Google Drive.")
+    archive: bool = Field(False, description="Copy files that a rule allows to your Google Drive, each new version beside the old one. Nothing is ever deleted there.")
+    archive_folder: str = Field("Sentient Archive", min_length=1, description="The folder in Google Drive for these copies.")
 
 
 class PhotosConfig(BaseModel):
@@ -1663,9 +1682,6 @@ class PhotosConfig(BaseModel):
     least_likeness: float = Field(0.27, ge=0, le=1, description="In the search over everything, photos that fit a question less than this are left out.")
     look_minutes: int = Field(60, ge=5, le=1440, description="How often to look for new photos. What they show is worked out while you are away from the computer.")
     eyes: str = Field("gemma3:4b", description="Ollama's name of the model on this computer that looks at a single picture when a question needs it. Empty: none does.")
-    from_phone: bool = Field(False, description="Copy new pictures from your phone over KDE Connect while it is in reach. Nothing on the phone is changed, and nothing here is replaced or deleted.")
-    phone_folders: list[str] = Field(default_factory=lambda: ["DCIM", "Pictures", "Download"], description="Folders on the phone whose pictures are copied.")
-    phone_into: str = Field("~/Pictures/Phone", description="Where the phone's pictures are copied to. It should lie in one of the folders above.")
 
 
 class HandsetConfig(BaseModel):

@@ -63,10 +63,11 @@ async def find_everywhere(ctx: ToolContext, words: str = "", person: str = "", s
         found = await find.search(words, since=since, until=until, person=person, sources=sources or (), also=also or (), local=True)
     except ValueError:
         return {"error": "Days must be written like 2027-01-31."}
-    projects = (ctx.extra or {})["app"].worklog.projects()
+    app = (ctx.extra or {})["app"]
+    projects, held = app.worklog.projects(), await app.documents.held("to_claude")
     shown, kept = [], 0
     for item in found["results"]:
-        if _kept_back(projects, item):
+        if _kept_back(projects, item) or item["open"].get("document") in held or str(item["id"]).removeprefix("document:") in held:
             kept += 1
             continue
         shown.append({k: v for k, v in {
@@ -75,7 +76,7 @@ async def find_everywhere(ctx: ToolContext, words: str = "", person: str = "", s
             "by_the_user": item["mine"] or None, "title": item["title"][:160], "text": item["text"][:TEXT_CHARS], "only_similar": item["near"] or None,
             "same_words_also_in": sorted({s["source"] for s in item["same_in"]})}.items() if v})
     return {"results": shown[:SHOWN], "more": max(0, len(shown) - SHOWN), "searched": found["searched"], "unavailable": found["unavailable"], "off": found["off"],
-            **({"kept_back": kept} if kept else {})}
+            **({"kept_back": kept} if kept else {}), **(await app.documents.not_all_there() if {"document", "photo"} & set(found["searched"]) else {})}
 
 
 @tool("open_source", risk=Risk.read, untrusted_output=True)
@@ -101,6 +102,8 @@ async def open_source(ctx: ToolContext, ref: str, near: str = "", offset: int = 
             key = await asyncio.to_thread(box.key_of, (mail[1], int(mail[2]), int(mail[3]))) if box else ""
             if key and (messages := await app.signals.behind.conversation(key)):
                 return _fitted({"source": "mail", "conversation_complete": True, **written(messages)}, part)
+        if where.get("document") in await app.documents.held("to_claude"):
+            return {"error": "The user's rules keep this file on their computer. documents_show gives them a button to open it."}
         found = await find.original(where)
     except Unavailable as exc:
         return {"error": str(exc)}

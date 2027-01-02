@@ -48,9 +48,10 @@ async def documents_list(ctx: ToolContext, type: str = "", about: str = "", word
                 date.fromisoformat(wanted[name])
     except ValueError:
         return {"error": "Days must be written like 2027-01-31."}
-    found = await docs.listed(**wanted, limit=max(1, min(int(limit), 50)))
+    found, held = await docs.listed(**wanted, limit=max(1, min(int(limit), 50))), await docs.held("to_claude")
+    kept, found["documents"] = sum(d["id"] in held for d in found["documents"]), [d for d in found["documents"] if d["id"] not in held]
     shown = [{k: v for k in _LIST if (v := d.get(k)) and not (k == "state" and v == "read")} | ({"places": d["places"]} if d["places"] > 1 else {}) for d in found["documents"]]
-    return {"of": found["of"], "documents": shown, "not_read_closely_yet": await docs.waiting()}
+    return {"of": found["of"], "documents": shown, "not_read_closely_yet": await docs.waiting(), **({"kept_back_by_the_users_rules": kept} if kept else {}), **await docs.not_all_there()}
 
 
 @tool("documents_show", risk=Risk.read, untrusted_output=True)
@@ -65,6 +66,10 @@ async def documents_show(ctx: ToolContext, id: str, near: str = "", offset: int 
     one = await docs.one(id.strip())
     if one is None:
         return GONE
+    held = await docs.held("to_claude")
+    if one["id"] in held:
+        return {"document": {"id": one["id"], "name": "Kept on this computer"} if one["places"] else None, "kept_back": "The user's rules keep this file on their computer. They can open it with the button."}
+    one["links"] = [link for link in one["links"] if link["to"].removeprefix("document:") not in held]
     text, part = await docs.text(one["id"]), max(2000, (ctx.result_limit or 12000) - 4000)
     start = max(0, int(offset))
     if near.strip() and not start:
@@ -76,6 +81,11 @@ async def documents_show(ctx: ToolContext, id: str, near: str = "", offset: int 
     if start + part < len(text):
         out["next_offset"] = start + part
     return out
+
+
+async def _links(docs: Any, doc: str) -> list[dict]:
+    held = await docs.held("to_claude")
+    return [link for link in await docs.links.of(f"document:{doc}") if link["to"].removeprefix("document:") not in held]
 
 
 @tool("documents_tie", risk=Risk.write, internal=True)
@@ -97,7 +107,7 @@ async def documents_tie(ctx: ToolContext, id: str, to: str, name: str = "", rela
     if not node:
         return {"error": "I don't know that. Give `to` and `name`, or a node that exists."}
     made = await docs.links.tie(f"document:{id.strip()}", node, relation.strip()[:40] or "about", "user", "the user said so")
-    return {"tied": made, "already_there": not made, "links": await docs.links.of(f"document:{id.strip()}")}
+    return {"tied": made, "already_there": not made, "links": await _links(docs, id.strip())}
 
 
 @tool("documents_correct", risk=Risk.write, internal=True)
@@ -135,19 +145,29 @@ async def documents_collection(ctx: ToolContext, name: str, type: str = "", abou
     return {"saved": name.strip(), "holds_now": (await docs.listed(**wanted, limit=1))["of"]}
 
 
+async def _told(docs: Any, plan: dict, most: int = 40) -> dict:
+    """A list as a model may see it: without the names of files the user's rules keep here."""
+    held, moves = await docs.held("to_claude"), plan.get("moves", [])
+    shown = [m for m in moves if m["document"] not in held]
+    return plan | {"moves": shown[:most]} | ({"kept_back_by_the_users_rules": len(moves) - len(shown)} if len(shown) < len(moves) else {})
+
+
 @tool("documents_plan", risk=Risk.write, internal=True)
-async def documents_plan(ctx: ToolContext, title: str = "", folder: str = "", scheme: str = "", files: list[dict] | None = None) -> dict:
+async def documents_plan(ctx: ToolContext, title: str = "", folder: str = "", scheme: str = "", files: list[dict] | None = None, earlier: bool = False) -> dict:
     """Make a list of moves and new names for the user to look at. No file is touched. Either a whole `folder` with a `scheme`: type_year
     (kind/year), sender (sender/year), year (year/kind), names (only better names); or `files`: [{"doc": id, "folder": "Rechnungen/2026",
-    "name": "new name"}], each part optional. Show the user the list and what was left out, then ask whether to carry it out."""
+    "name": "new name"}], each part optional. With `earlier` alone: the lists made lately, also by a task, with what was moved and the `plan` to
+    take one back with documents_carry_out; look there when the user wants files back. Show the user the list and what was left out, then ask whether to carry it out."""
     docs = _docs(ctx)
     if docs is None:
         return NOT_ASKED
+    if earlier:
+        return {"lists": [await _told(docs, p, 5) for p in await docs.moves.recent()]}
     language = docs.app.config.assistant.language
     try:
         if files:
-            return await docs.moves.plan(title, [f for f in files if isinstance(f, dict)])
-        return await docs.moves.by_scheme(folder, scheme or "type_year", {t: say(language, f"document_type_{t}") for t in details.TYPES})
+            return await _told(docs, await docs.moves.plan(title, [f for f in files if isinstance(f, dict)]))
+        return await _told(docs, await docs.moves.by_scheme(folder, scheme or "type_year", {t: say(language, f"document_type_{t}") for t in details.TYPES}))
     except Refused as exc:
         return {"error": str(exc)}
 
@@ -171,7 +191,7 @@ async def documents_carry_out(ctx: ToolContext, plan: str, take_back: bool = Fal
     if docs is None:
         return NOT_ASKED
     try:
-        return await (docs.moves.take_back(plan) if take_back else docs.moves.carry_out(plan))
+        return await _told(docs, await (docs.moves.take_back(plan) if take_back else docs.moves.carry_out(plan)))
     except Refused as exc:
         return {"error": str(exc)}
 
@@ -195,5 +215,5 @@ class TidyPlugin(ToolPlugin):
     category = "core"
     icon = "IconFolder"
     selection_hint = ("tidy up, organise, sort, move, rename, downloads folder, folder structure, klasör, indirilenler, düzenle, düzenlemek, taşı, yeniden adlandır, "
-                      "öneri, aufräumen, ordnen, sortieren, verschieben, umbenennen, Ordner")
+                      "öneri, undo, take back, put files back, geri al, geri koy, eski yerine, rückgängig, aufräumen, ordnen, sortieren, verschieben, umbenennen, Ordner")
     tools = [documents_plan, documents_carry_out]

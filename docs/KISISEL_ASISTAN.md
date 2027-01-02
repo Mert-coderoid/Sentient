@@ -178,6 +178,17 @@ Ayarda adı verilen klasörlerdeki (`documents.folders`) faturalar, sözleşmele
 6. **Taşıma:** önce liste çıkar, hiçbir dosya değişmez. Onaydan sonra taşınır; üzerine yazılmaz, silinmez. Arada değişen dosya yerinde kalır. Liste tek istekle geri alınır.
 7. **Telefondan:** paylaş menüsünden KDE Connect ile gönderilen dosya İndirilenler'e düşer, öncelikle okunur ve ne olduğu bildirilir.
 
+### Dosyaların yeri: telefon, bilgisayar, Google Drive (karar, 02.01.2027)
+
+Google Drive merkezi bulut arşividir. Telefon ve bilgisayar kendi dosyalarını tutar; Sentient hepsini tanır ama hiçbirini gereksiz yere kopyalamaz.
+
+1. **Yerinde okuma:** `documents.phone` açıkken telefondaki dosyalar KDE Connect üzerinden, `documents.drive` açıkken Drive'dakiler hazır program [rclone](https://rclone.org/drive/) ile listelenir. Yeni dosya bir kez geçici klasöre alınır, okunur ve silinir. Burada yalnız yazısı, bilgileri, bağları ve resmin küçük önizlemesi kalır. Değişmeyen dosya yeniden alınmaz.
+2. **Tek kayıt:** aynı içerik telefonda, bilgisayarda ve Drive'da duruyorsa tek belgedir, bütün yerleri görünür. Bir yerden silinmesi yalnız o yeri düşürür, hiçbir yerde dosya silmez.
+3. **Ulaşılamayan kaynak boş sayılmaz:** kayıtlar kalır, arama cevabı hangi kaynağın eksik olduğunu ve son görülme zamanını söyler (`may_be_missing`). 20'den çok dosya bilinirken boş görünen kaynak da boş kabul edilmez.
+4. **Dört ayrı izin (`documents.rules`):** `read` (listelenir), `index` (okunur ve aranır), `to_google` (arşive kopyalanır), `to_claude` (soru sorulunca sözleri dış modele gidebilir). Uyan son kural geçerlidir. `to_google` varsayılan olarak hayırdır.
+5. **Arşiv (`documents.archive`, varsayılan kapalı):** yalnız kuralın izin verdiği, okunmuş ve şüphesiz dosya gider. Okunmamış, yazısı az, şifre ya da kimlik içeren dosya, bir projeye bağlı belge ve kâğıt fotoğrafı olmayan resim gitmez. Yalnız bu bilgisayardaki dosyalar arşivlenir; telefondan doğrudan Drive'a gönderme yoktur. Yeni sürüm gelince eskisi „older versions“ altına alınır. Google'daki kopya orada değiştirilmişse üzerine yazılmaz, bildirilir.
+6. **Arşiv yedek değildir:** yanlış değişen dosya da arşive gider; Google hesabı kaybolursa arşiv de gider. Yedek ayrı durur.
+
 Kod projeleri (içinde `.git`, `package.json` gibi bir dosya olan klasörler) ve toplantı metinleri bu bölüme girmez.
 
 ### Fotoğraflar
@@ -188,7 +199,7 @@ Fotoğraf ve ekran görüntüsü ayrı bir arama değildir, belgedir. `photos.fo
 2. **Yazısı:** bu bilgisayarda okunur (tesseract). Yan tutulmuş telefon fotoğrafı önce düzeltilir: 40 gerçek kâğıt fotoğrafında bu yapılmadan 17'si hiç okunamıyordu, sonra hepsi okundu. Fatura, tarih, garanti, seri numarası kuralla çıkarılır. Yerel model yalnız başlığı türünü kesin söyleyen resmi, en son sırada okur.
 3. **Gün, yer, kopya:** gün fotoğraf makinesinden, yoksa addan, yoksa dosyadan gelir. Yer koordinattır ve yalnız bu bilgisayarda süzmede kullanılır; WhatsApp yeri sildiği için az resimde vardır. Küçültülmüş kopya `same_picture` bağı alır: genel görünüm, her küçük bölge ve üstündeki yazı uymalıdır. Birebir kopya zaten tek belgedir.
 4. **Bakmak:** `about_picture` tek bir resmi Ollama'daki küçük modele sorar (`photos.eyes`, günde en çok 60). Sözü „görünen“dir, kanıt değildir.
-5. **Telefondan gelmek:** `photos.from_phone` açıkken yeni resimler KDE Connect'in dosya bağlantısından `rsync --ignore-existing` ile kopyalanır. Telefonda hiçbir şey değişmez, burada hiçbir şey ezilmez ya da silinmez. WhatsApp'ın kendi klasörü listede değildir, çünkü grup resimlerini de içerir.
+5. **Telefondaki resimler:** telefonda kalır, bilgisayara kopyalanmaz. Yeni resim bir kez okunur, burada yalnız 896 piksellik önizlemesi kalır (`documents.phone`). WhatsApp'ın kendi klasörü listede değildir, çünkü grup resimlerini de içerir.
 
 Resmin kendisi ve yeri hiçbir dış modele gitmez. Üstündeki yazı, diğer belgeler gibi, yalnız kullanıcı sorunca ve süzgeçten geçerek gider. Kimlik ve şifre resimleri dışarıda kalır: rclip kimlik derse, adı ya da kısa yazısı bunu söylerse hiçbir şey saklanmaz. rclip'in henüz bakmadığı yeni fotoğraf en çok üç gün okunmadan bekler. Saatli kontrol resimlere bakmaz.
 

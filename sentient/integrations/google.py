@@ -40,7 +40,7 @@ BASE_SCOPES = ["openid", "email"]
 SCOPES: dict[str, list[str]] = {
     "gmail": ["https://www.googleapis.com/auth/gmail.modify", "https://www.googleapis.com/auth/gmail.send"],
     "gcalendar": ["https://www.googleapis.com/auth/calendar"],
-    "gdrive": ["https://www.googleapis.com/auth/drive"],
+    "gdrive": ["https://www.googleapis.com/auth/drive.readonly", "https://www.googleapis.com/auth/drive.file"],  # reads all, changes only what it made itself
     "gdocs": ["https://www.googleapis.com/auth/documents", "https://www.googleapis.com/auth/drive.file"],
     "gsheets": ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive.file"],
     "gslides": ["https://www.googleapis.com/auth/presentations", "https://www.googleapis.com/auth/drive.file"],
@@ -62,7 +62,8 @@ def google_instructions(api_name: str, api_slug: str) -> str:
         "4. Open **Google Auth Platform → Overview** (https://console.cloud.google.com/auth/overview). Click "
         "**Get started**, enter `Sentient` as the app name and your email, choose **External** as the audience, "
         "and finish.\n"
-        "5. Open **Audience**, click **Add users** and add your own Google address as a test user.\n"
+        "5. Open **Audience** and click **Publish app**, then confirm. It stays yours alone and needs no check by Google. While it is "
+        "only in testing, Google ends the connection every 7 days.\n"
         "6. Open **Clients** (https://console.cloud.google.com/auth/clients), click **Create client**, choose "
         "**Desktop app**, name it `Sentient`, and click **Create**.\n"
         "7. Copy the **Client ID** and **Client secret** into the fields here and click **Connect**. If you "

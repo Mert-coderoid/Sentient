@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from types import SimpleNamespace
 
 import pytest
 
@@ -52,7 +53,12 @@ def test_missing_tools_note_hides_tool_names_and_keeps_detail(monkeypatch, caplo
     class _FakeConfig:
         tasks = _FakeTasks()
 
+    class _FakeMCP:
+        async def not_usable(self, plugin_ids) -> str:
+            return ""
+
     class _FakeApp:
+        integrations = SimpleNamespace(mcp=_FakeMCP())
         registry = _FakeRegistry()
         config = _FakeConfig()
         agent = _FakeAgent()

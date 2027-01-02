@@ -18,7 +18,8 @@ CREATE INDEX IF NOT EXISTS idx_documents_hash ON documents(hash);
 CREATE TABLE IF NOT EXISTS document_versions (doc TEXT NOT NULL, hash TEXT NOT NULL, size INTEGER NOT NULL, seen_at TEXT NOT NULL, PRIMARY KEY (doc, hash));
 CREATE INDEX IF NOT EXISTS idx_document_versions_hash ON document_versions(hash);
 CREATE TABLE IF NOT EXISTS document_places (
-    path TEXT PRIMARY KEY, doc TEXT NOT NULL, hash TEXT NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, inode INTEGER NOT NULL, seen_at TEXT NOT NULL
+    path TEXT PRIMARY KEY, doc TEXT NOT NULL, hash TEXT NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, inode INTEGER NOT NULL, seen_at TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT ''               -- "": this computer | phone | drive; the path begins with it then
 );
 CREATE INDEX IF NOT EXISTS idx_document_places_doc ON document_places(doc);
 CREATE TABLE IF NOT EXISTS document_history (

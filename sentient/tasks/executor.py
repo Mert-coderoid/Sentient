@@ -57,7 +57,7 @@ from sentient.tasks.prompts import (
 )
 from sentient.tasks.schedule import get_tz
 from sentient.tools import sensitive
-from sentient.tools.base import ASKED_ADDRESSES_KEY, Risk, Tool, effective_risk
+from sentient.tools.base import ASKED_ADDRESSES_KEY, Risk, Tool, effective_risk, note_yes
 from sentient.tools.rules import hands_off, is_purchase, never_message, sends_out, untrusted_in
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -80,14 +80,24 @@ CONTINUE_NUDGE = (
     "You described what you will do next but did not do it. Carry out the remaining plan steps now by calling "
     "the tools. When everything is done, reply with a short summary of what you actually did."
 )
+TRY_AGAIN_NUDGE = (
+    "You only described what happened last time. The user chose Retry, so carry out the step that failed or was cut off now, "
+    "by calling its tool, and then the steps after it."
+)
+NOT_TRIED_AGAIN = "The step that stopped last time wasn't tried again, so this task isn't finished. Choose Retry, or change the task."
+ONLY_ANNOUNCED = "It ended by saying what it would do next, so the last part may be missing."
 _ANNOUNCE_RE = re.compile(
     r"\b(?:I will|I'll|I am going to|I'm going to|let me|let's|now I will|next,? I will|I shall)\s+"
     r"(?:now\s+|then\s+|next\s+)?(?:proceed|create|write|save|start|begin|go ahead|draft|compose|generate|"
-    r"make|put|store|send|update|add|fetch|search|check|record|note|try|attempt)\b",
+    r"make|put|store|send|update|add|fetch|search|check|record|note|try|attempt|summari[sz]e|read|list|move)\b"
+    r"|\bproceeding (?:with|to)\b|\b(?:şimdi|ardından|sonra(?:sında)?)\b[^.!?\n]{0,120}\w(?:acağım|eceğim)\b",
     re.IGNORECASE,
 )
+_NOW_RE = re.compile(r"\b(?:now|proceed(?:ing)?|begin|let me|let's|şimdi|ardından)\b", re.IGNORECASE)
+_LATER_RE = re.compile(r"\b(?:tomorrow|next (?:time|run|week|month)|later|yarın|haftaya|bir dahaki)\b", re.IGNORECASE)
 _DONE_RE = re.compile(
-    r"\b(?:saved|created|written|wrote|done|completed|finished|sent|updated|added|here is|here's)\b", re.IGNORECASE
+    r"\b(?:saved|created|written|wrote|done|completed|finished|sent|updated|added|here is|here's)\b"
+    r"|\b(?:tamamlandı|tamamladım|kaydettim|kaydedildi|yazdım|ekledim|eklendi|gönderdim|gönderildi|oluşturdum|özetledim|işte)\b", re.IGNORECASE
 )
 
 
@@ -103,7 +113,29 @@ def announces_unfinished_work(text: str) -> bool:
     """True for a short final answer that only announces the next step ("I will now write the poem...")."""
     if not text or len(text) > 1200:
         return False
-    return bool(_ANNOUNCE_RE.search(text[:500])) and not _DONE_RE.search(text)
+    end = "\n\n".join([p for p in text.split("\n\n") if p.strip()][-2:])  # how it ends counts, whatever it says was done before
+    return any(_ANNOUNCE_RE.search(part) and not _DONE_RE.search(part) for part in (text[:500], end))
+
+
+def breaks_off(text: str) -> bool:
+    """Whether a final answer stops before a step it was about to do now, unlike "I will check again tomorrow"."""
+    return announces_unfinished_work(text) and bool(_NOW_RE.search(text)) and not _LATER_RE.search(text)
+
+
+async def last_step(svc: TaskService, run_id: str) -> dict | None:
+    """The newest call or result of a run. A call stands there while it is still going on."""
+    return next((m for e in reversed(await svc.repo.events(run_id)) if (m := e.get("message") or {}).get("type") in {"tool_call", "tool_result"}), None)
+
+
+async def stopped_in_a_step(svc: TaskService, run_id: str) -> bool:
+    """Whether the last thing a run did was a call that failed, or one that never came back. Looking something up doesn't count:
+    that it found nothing can be the answer."""
+    last = await last_step(svc, run_id)
+    if last is None or ((tool := svc.app.registry.get(last["tool_name"])) is not None and tool.risk <= Risk.read):
+        return False
+    if last["type"] == "tool_call":
+        return True
+    return bool(last.get("is_error") or (isinstance(last.get("result"), dict) and last["result"].get("error")))
 
 
 class RunFailed(RuntimeError):
@@ -350,6 +382,7 @@ async def _run_approved_call(
     if call is None:
         return messages, None
     await svc.progress(task_id, run_id, {"type": "tool_call", "tool_name": call["name"], "parameters": call["arguments"], "call_id": call["id"]})
+    note_yes(ctx, call["name"], call["arguments"])
     res, is_error, content = await svc.app.agent.run_tool(ToolCall(**call), ctx, role="executor", model=model)
     handed = rule_levels.is_handed_off(res)  # set to "Hand it to me" while the run waited (#140): handed over
     tool = svc.app.registry.get(call["name"])
@@ -433,6 +466,8 @@ async def execute_single(
         async with hard, stall:
             plan = run.get("plan") or task.get("plan") or []
             requested = [str(s.get("tool", "")) for s in plan if isinstance(s, dict)]
+            if problem := await app.integrations.mcp.not_usable(requested):
+                raise RunFailed(problem)
             tool_names, tool_map, missing = select_tools(app.registry, requested)
             if missing:
                 detail = (
@@ -519,6 +554,7 @@ async def execute_single(
             checked = (run.get("trigger_data") or {}).get("script_result")
             if checked is not None:  # a check script started this run: what it found is part of an answer (#322)
                 result.findings.append(("check_script", "The check", checked))
+            untried = resume and not answered and is_first_retry_attempt(run) and await stopped_in_a_step(svc, run["retry_of"])
             for attempt in range(MAX_CONTINUE_NUDGES + 1):
                 rounds = int(limit["steps"]) - budget.steps
                 if rounds <= 0:  # every step of this run is used
@@ -542,6 +578,7 @@ async def execute_single(
                 ):
                     await alive(event)
                     await mapper.handle(event, messages)
+                    untried = untried and not isinstance(event, ToolResultEvent)
                     noted = isinstance(event, ToolResultEvent) and isinstance(event.result, dict) and bool(
                         event.result.get("try_run"))  # a try run's noted call used nothing (#142)
                     if isinstance(event, ToolResultEvent) and not event.is_error and not noted:
@@ -569,12 +606,12 @@ async def execute_single(
                 announced = (result.text or "").strip()
                 if (
                     attempt >= MAX_CONTINUE_NUDGES or result.error or result.hit_step_limit
-                    or not announces_unfinished_work(announced)
+                    or not (untried or announces_unfinished_work(announced))
                 ):
                     break
                 # small local models sometimes stop after announcing the next step: ask once more to actually do it
                 messages.append({"role": "assistant", "content": announced})
-                messages.append({"role": "user", "content": CONTINUE_NUDGE})
+                messages.append({"role": "user", "content": TRY_AGAIN_NUDGE if untried else CONTINUE_NUDGE})
                 await svc.progress(task_id, run_id, {
                     "type": "info",
                     "content": "The executor described its next step without doing it, so I asked it to carry on.",
@@ -640,6 +677,8 @@ async def execute_single(
             "Agent finished execution without providing a final answer as required by its instructions. "
             "The task may be incomplete."
         )
+    if untried:
+        raise RunFailed(NOT_TRIED_AGAIN)
     await svc.progress(task_id, run_id, {"type": "final_answer", "content": final})
     return result
 

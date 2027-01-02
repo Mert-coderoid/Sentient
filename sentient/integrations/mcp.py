@@ -31,6 +31,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlsplit
@@ -325,6 +326,19 @@ class MCPManager:
 
     def connected_plugin_ids(self) -> set[str]:
         return {plugin_id_for(c.name) for c in self.servers.values() if c.status == "connected"}
+
+    async def not_usable(self, plugin_ids: Iterable[str], wait_s: float = 60) -> str:
+        """Why an app that a plan names can't be used, or "". Right after a start an app is only connecting: that is waited for."""
+        named = [c for c in self.servers.values() if plugin_id_for(c.name) in set(plugin_ids)]
+        for conn in named:
+            if conn.status in {"disconnected", "connecting"} and conn.spec.get("enabled", True):
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(conn.ready.wait(), wait_s)
+            if conn.status != "connected":
+                return f"{conn.name} isn't connected right now, and this task needs it. Connect it, then choose Retry."
+            if not (plugin := self.app.registry.plugin(plugin_id_for(conn.name))) or not plugin.tools:
+                return f"The functions of {conn.name} are still waiting for your yes, and this task needs them. Approve them in Integrations, then choose Retry."
+        return ""
 
     # ------------------------------------------------------------------ public operations
     def list(self) -> list[dict]:

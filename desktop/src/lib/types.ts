@@ -2434,7 +2434,7 @@ export interface FilePlan {
   at: string
   files: number
   failed: number
-  moves: { from: string; to: string; state: string; error?: string }[]
+  moves: { document: string; from: string; to: string; state: string; error?: string }[]
 }
 
 export interface DocumentOverview {
@@ -2443,6 +2443,9 @@ export interface DocumentOverview {
   states: Record<string, number>
   types: Record<string, number>
   copies: { n: number; bytes: number }
+  /** Files that lie on the phone or in Google Drive and stay there. `why`: why it isn't in reach now. */
+  elsewhere: Record<string, { files_known: number; seen_at: string; waiting?: number; why?: string }>
+  archive: { on: boolean; ready: number; bytes: number; held: Record<string, number>; sent: number; last: string }
   plans: FilePlan[]
   suggestions: { link: number; a_name: string; b_name: string; relation: string; why: string }[]
 }

@@ -135,6 +135,8 @@ def read_only_message(tool: Tool, registry: Any = None) -> str:
 OPENS_HOME = "opens_home"
 # not a rule either: a routine whose setup checklist says to ask before it sends, buys, deletes or runs anything (#161)
 TASK_ASKS = "task_asks"
+# nor this: a command on this computer that isn't on the list of those that never need asking
+COMMAND = "command"
 
 
 def _set_to(rule: str | None) -> str:
@@ -145,6 +147,8 @@ def _set_to(rule: str | None) -> str:
         return "something that opens the user's home, which always asks first"
     if rule == TASK_ASKS:
         return "something this task is set to ask about first"
+    if rule == COMMAND:
+        return "a command on this computer, which always needs the user's yes"
     return "set to Ask"
 
 
@@ -173,6 +177,10 @@ def approval_hold_message(label: str, rule: str | None = ASK) -> str:
 def approval_question(label: str, arguments: dict, target: str | None = None, rule: str | None = ASK) -> str:
     """The question a task run asks before a call held by an "ask" (or "only if I asked") rule (#139, #140)."""
     detail = target or _brief(arguments)
+    if rule == COMMAND:  # whole, however long: nobody can say yes to what isn't shown
+        effect = str(arguments.get("effect") or "").strip()
+        return (f"This task wants to run a command on this computer{f' in {target}' if target else ''}:\n\n{arguments.get('command')}\n\n"
+                + (f"The task says: {effect}\n\n" if effect else "") + "OK to run it, this once?")
     if rule == IF_ASKED:
         why = "You've set it to go ahead only when you ask for it in a chat."
     elif rule == OPENS_HOME:

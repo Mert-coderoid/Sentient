@@ -6,6 +6,7 @@ inside the folders the user gave. Every list can be taken back, file by file, as
 from __future__ import annotations
 
 import asyncio
+import errno
 import os
 import re
 from datetime import UTC, datetime
@@ -47,7 +48,7 @@ class Moves:
         """``wishes``: ``{doc, folder?, name?, path?}``, a folder relative to the document's own root, ``path`` which of its copies. Only a list is made."""
         rows, taken, left = [], set(), []
         for w in wishes[:MOST]:
-            places = await self.store.fetchall("SELECT path, hash FROM document_places WHERE doc = ? ORDER BY length(path)", (str(w.get("doc") or ""),))
+            places = await self.store.fetchall("SELECT path, hash FROM document_places WHERE doc = ? AND source = '' ORDER BY length(path)", (str(w.get("doc") or ""),))
             if not places:
                 left.append({"document": str(w.get("doc")), "why": "It isn't there any more."})
                 continue
@@ -100,7 +101,7 @@ class Moves:
             raise Refused("There is no such list.")
         rows = await self.store.fetchall("SELECT * FROM file_moves WHERE plan = ? ORDER BY id", (plan,))
         return {"plan": plan, "title": p["title"], "state": p["state"], "at": p["at"], "files": len(rows), "failed": sum(r["state"] == "failed" for r in rows),
-                "moves": [{"from": _short(r["source"]), "to": _short(r["target"]), "state": r["state"], **({"error": r["error"]} if r["error"] else {})} for r in rows[:limit]]}
+                "moves": [{"document": r["doc"], "from": _short(r["source"]), "to": _short(r["target"]), "state": r["state"], **({"error": r["error"]} if r["error"] else {})} for r in rows[:limit]]}
 
     async def recent(self, limit: int = 10) -> list[dict]:
         return [await self.show(r["id"]) for r in await self.store.fetchall("SELECT id FROM file_plans WHERE state != 'dropped' ORDER BY at DESC LIMIT ?", (limit,))]
@@ -169,7 +170,9 @@ def move(source: str, target: str, digest: str) -> None:
 
 
 def _plain(exc: Exception) -> str:
-    return "A file with that name is already there." if isinstance(exc, FileExistsError) else str(exc) if isinstance(exc, Refused) else f"The system refused it ({type(exc).__name__})."
+    return "A file with that name is already there." if isinstance(exc, FileExistsError) else str(exc) if isinstance(exc, Refused) else (
+        "The new place is on another disk, and files are only moved within one." if getattr(exc, "errno", None) == errno.EXDEV
+        else f"The system refused it: {getattr(exc, 'strerror', None) or type(exc).__name__}.")
 
 
 def _short(path: str) -> str:
