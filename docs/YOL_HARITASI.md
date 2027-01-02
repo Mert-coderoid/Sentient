@@ -15,6 +15,7 @@ Durum: 01.01.2027. Yapılanların ayrıntısı ve doğrulama basamakları [KISIS
 7. Gerçek telefonda bir kez belge istemek, görev açmak ve komut onaylamak.
 8. Gelen bildirimleri puanlamak. Puan yokken fayda ölçülemez, başarı sayılmaz.
 9. Anthropic API anahtarını yenilemek.
+10. Telefonda sohbetten bir fotoğraf istemek ve „Google Fotoğraflar'da ara“ düğmesine bir kez basmak: bağlantının Google uygulamasında aramayı açtığı ancak böyle görülür.
 
 ## Bir izin ya da karar bekleyenler
 

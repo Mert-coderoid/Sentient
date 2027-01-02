@@ -202,7 +202,7 @@ class PhotoService(Service):
             return None
 
 
-@tool("find_photos", risk=Risk.read)
+@tool("find_photos", risk=Risk.read, untrusted_output=False)  # only numbers and days come back, no text of anybody
 async def find_photos(ctx: ToolContext, words: str, english: str = "", since: str = "", until: str = "") -> dict:
     """Find the user's photos by what they show ("a cat on a sofa", "a boat on a lake", "a dinner with friends"). `words`: what to look
     for in the user's language, short. `english`: the same in English; always give it. `since`, `until`: YYYY-MM-DD. The photos on this

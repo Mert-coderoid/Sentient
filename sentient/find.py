@@ -588,11 +588,9 @@ class Find:
         mine = readers.Projects(work.roots, ["*"], [], work.same_project)  # the user's own screen: private projects too
         shown = self.app.worklog.projects()
         since = now - timedelta(days=LEFT_DAYS)
-        reads = [("commits", asyncio.to_thread(readers.commits, mine, since, 500))]
-        if work.claude_code_dir:
+        reads = [("commits", asyncio.to_thread(readers.commits, mine, since, 500))] if work.enabled else []
+        if work.enabled and work.claude_code_dir:
             reads.append(("sessions", asyncio.to_thread(readers.sessions, mine, work.claude_code_dir, since, 500)))
-        if not work.enabled:
-            reads = []
         for (kind, _), got in zip(reads, await asyncio.gather(*(r for _, r in reads), return_exceptions=True), strict=True):
             if isinstance(got, BaseException):
                 log.info("where things were left off: %s couldn't be read: %s", kind, got)

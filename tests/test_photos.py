@@ -17,6 +17,7 @@ from sentient.app import SentientApp
 from sentient.ask_tools import find_everywhere
 from sentient.gateway.app import create_app
 from sentient.photos import day_of, find_photos, google_link, plain
+from sentient.tools.rules import brings_untrusted
 from tests.conftest import FakeProvider
 
 RCLIP = """#!{python}
@@ -91,6 +92,7 @@ async def test_the_chat_gets_days_and_a_link_but_no_picture_and_no_name(app):
     told = await find_photos.fn(app.agent.tool_context(None, "desktop"), words="sahilde köpek", english="a dog on the beach")
     assert told["google_photos"] == "https://photos.google.com/search/sahilde%20k%C3%B6pek" == google_link("sahilde köpek")
     assert [set(p) for p in told["photos"]] == [{"id", "day"}] * 2 and "jpg" not in json.dumps(told)
+    assert not brings_untrusted(app.registry.get("find_photos"))  # so nothing has to be asked afterwards because of it
     assert "error" in await find_photos.fn(app.agent.tool_context(None, "mcp"), words="cat")  # another app is not the user
     unasked = app.agent.tool_context(None, "desktop")
     unasked.origin = "checkin"
