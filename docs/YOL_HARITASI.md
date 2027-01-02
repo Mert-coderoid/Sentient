@@ -102,6 +102,21 @@ Yonga işi sekiz kat kısaltıyor ve bilgisayarı ısıtmıyor; çizim hızı d�
 
 **Ayrı özellik olarak yapılmayacaklar:** ekonomik bağlam oluşturma, kişisel değişikliklerin takibi. İkisi de tarihli ve kaynaklı aynı kayıtlardan çıkıyor; ayrı sistem aynı bilgiyi iki yerde tutardı.
 
+## Kaynak haritası
+
+Bir kaynağın kendi sayfasında aranması yetmez. Ölçüt: sohbet bulup açabiliyor mu, görev okuyabiliyor mu, saatli kontrol görüyor mu, içinden iş çıkıyor mu, diğerlerine bağlanıyor mu (02.01.2027, koddan).
+
+| Kaynak | Sohbet ve görev | Saatli kontrol | İş çıkarma | İlişki |
+|---|---|---|---|---|
+| Belge, fotoğraf, ekran görüntüsü | bulur ve açar | görmez | evet, yerelde | kişi, firma, ürün, proje, kopya |
+| Mail | bulur ve açar | görmez | evet, yerelde | yalnız işin proje ve kişi alanı |
+| Toplantı metni | bulur ve açar | görmez | evet, yerelde | yalnız proje |
+| Telefon mesajı | bulur ve açar | görmez | evet, yerelde | yok |
+| Joplin notu, Odoo görevi | bulur ve açar | izinli olanı görür | evet | yalnız proje |
+| Günlük, git, kodlama oturumu | bulur ve açar | paylaşılan projeyi görür | evet | yalnız proje |
+| Takvim | başlıkla bulur | başlık ve saat | hazırlık bildirimi | yok |
+| Hafıza, eski sohbet | bulur | ilgili hafızayı görür | hafızadan evet | yok |
+
 ## Uygulama aşaması
 
 01.01.2027'de uygulamaya geçildi. Yapılanlar: tek sohbet, dışarı çıkan metnin süzgeci, belge yönetimi (kimlik, sürüm, tür, tarih, ilişki, koleksiyon, kopya, geri alınabilir taşıma). Sıradaki: gerçek kullanımda doğrulama. 02.01.2027'de fotoğraflar belge altyapısına, belgeler ve fotoğraflar görevlerin sabit okuma araçlarına girdi.
