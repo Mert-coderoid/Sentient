@@ -44,14 +44,15 @@ class Moves:
         return root
 
     async def plan(self, title: str, wishes: list[dict]) -> dict:
-        """``wishes``: ``{doc, folder?, name?}``, a folder relative to the document's own root. Only a list is made."""
+        """``wishes``: ``{doc, folder?, name?, path?}``, a folder relative to the document's own root, ``path`` which of its copies. Only a list is made."""
         rows, taken, left = [], set(), []
         for w in wishes[:MOST]:
             places = await self.store.fetchall("SELECT path, hash FROM document_places WHERE doc = ? ORDER BY length(path)", (str(w.get("doc") or ""),))
             if not places:
                 left.append({"document": str(w.get("doc")), "why": "It isn't there any more."})
                 continue
-            source = Path(places[0]["path"])
+            place = next((p for p in places if p["path"] == w.get("path")), places[0])
+            source = Path(place["path"])
             try:
                 root = self._root(source)
             except Refused as exc:
@@ -67,7 +68,7 @@ class Moves:
             if target == source:
                 continue
             taken.add(str(target))
-            rows.append((str(w["doc"]), str(source), str(target), places[0]["hash"]))
+            rows.append((str(w["doc"]), str(source), str(target), place["hash"]))
         if not rows:
             return {"plan": None, "files": 0, "left_out": left, "note": "There is nothing to move or rename."}
         plan, at = new_id(), _now()
@@ -89,7 +90,7 @@ class Moves:
             kind, day, sender = names.get(d["type"], d["type"]), d.get("day", ""), safe_name(d.get("sender", ""), 50)
             where = {"type_year": [kind, day[:4]], "sender": [sender or kind, day[:4]], "year": [day[:4], kind], "names": []}[scheme]
             inside = base.relative_to(root).parts
-            wishes.append({"doc": d["id"], "folder": "/".join([*inside, *[w for w in where if w]]) if scheme != "names" else None,
+            wishes.append({"doc": d["id"], "path": d["path"], "folder": "/".join([*inside, *[w for w in where if w]]) if scheme != "names" else None,
                            "name": " ".join(p for p in (day, sender, kind, d.get("invoice_number", "")) if p) if day and (sender or d.get("invoice_number")) else None})
         return await self.plan(f"{base.name}: {scheme}", wishes) | {"looked_at": len(found)}
 

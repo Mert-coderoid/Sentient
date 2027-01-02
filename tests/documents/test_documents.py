@@ -2,6 +2,7 @@
 
 import io
 import os
+import tempfile
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -599,6 +600,56 @@ async def test_a_list_changes_nothing_until_yes_and_can_be_taken_back(app, home)
     assert set(after.values()) == set(known.values())  # the same documents, at new places
     await ask(app, tools.documents_carry_out, plan=plan["plan"], take_back=True)
     assert await ids(app) == known and (home / "scan.txt").read_text() == BILL
+
+
+async def _in_two_folders(app, home) -> tuple[Path, Path]:
+    short, long = home / "a.txt", home / "bills of the house" / "power.txt"
+    long.parent.mkdir()
+    for place in (short, long):
+        place.write_text(BILL)
+    await app.documents.look()
+    return short, long
+
+
+async def test_a_copy_is_found_in_each_folder_it_lies_in(app, home):
+    _, long = await _in_two_folders(app, home)
+    [d] = (await ask(app, tools.documents_list, folder=str(long.parent)))["documents"]
+    assert d["path"] == str(long) and d["places"] == 2
+    assert not (await app.documents.listed(folder=str(home / "bills")))["of"]  # a folder whose name only begins alike
+
+
+async def test_without_a_folder_a_copy_is_shown_once_at_its_shortest_place(app, home):
+    short, _ = await _in_two_folders(app, home)
+    for asked in ({}, {"copies": True}, {"type": "invoice"}):
+        [d] = (await app.documents.listed(**asked))["documents"]
+        assert d["path"] == str(short) and d["places"] == 2
+
+
+async def test_a_folder_is_put_in_order_with_its_own_copy(app, home):
+    short, long = await _in_two_folders(app, home)
+    plan = await ask(app, tools.documents_plan, folder=str(long.parent), scheme="type_year")
+    [row] = await app.store.fetchall("SELECT source, target FROM file_moves WHERE plan = ?", (plan["plan"],))
+    assert row["source"] == str(long) and Path(row["target"]).is_relative_to(long.parent)
+    await ask(app, tools.documents_carry_out, plan=plan["plan"])
+    assert short.exists() and not long.exists()
+
+
+@pytest.fixture
+def other_disk(tmp_path):
+    shm = Path("/dev/shm")
+    if not shm.is_dir() or not os.access(shm, os.W_OK) or shm.stat().st_dev == tmp_path.stat().st_dev:
+        pytest.skip("no second file system here")
+    with tempfile.TemporaryDirectory(dir=shm) as d:
+        yield Path(d).resolve()
+
+
+async def test_a_file_stays_where_it_is_when_the_other_folder_is_on_another_disk(app, home, other_disk):
+    (home / "a.txt").write_text(BILL)
+    (home / "away").symlink_to(other_disk)
+    await app.documents.look()
+    plan = await app.documents.moves.plan("x", [{"doc": (await ids(app))["a.txt"], "folder": "away/2026/bills"}])
+    done = await app.documents.moves.carry_out(plan["plan"])
+    assert done["failed"] == 1 and (home / "a.txt").read_text() == BILL and not any(other_disk.iterdir())
 
 
 def test_carrying_out_asks_the_user_and_planning_does_not():

@@ -426,13 +426,18 @@ class DocumentService(Service):
         order = {h["doc"]: n for n, h in enumerate(await self.search(words, words.split(), 60))} if words.strip() else {}
         tied = await self.links.documents_about(about) if about.strip() else set()
         today, name = date.today().isoformat(), details.fold(about)
-        root = str(Path(folder).expanduser().resolve()) if folder else ""
+        if folder:  # a copy counts in every folder it lies in, and is shown at its place there
+            root, here = Path(folder).expanduser().resolve(), {}
+            for p in await self.app.store.fetchall("SELECT doc, path FROM document_places ORDER BY length(path)"):
+                if Path(p["path"]).is_relative_to(root):
+                    here.setdefault(p["doc"], p["path"])
+            rows = {d: r | {"path": here[d]} for d, r in rows.items() if d in here}
 
         def fits(d: str, r: dict) -> bool:
             f = {k: v["value"] for k, v in fields[d].items()}
             day = f.get("day") or r["first_seen"][:10]
             return ((not type or f.get("type") == type) and (not state or r["state"] == state) and (not copies or r["places"] > 1) and (not words.strip() or d in order)
-                    and (not since or day >= since) and (not until or day <= until) and (not root or Path(r["path"]).is_relative_to(root))
+                    and (not since or day >= since) and (not until or day <= until)
                     and (not due_until or today <= f.get("deadline", "") <= due_until) and (not warranty_until or today <= f.get("warranty_until", "") <= warranty_until)
                     and (not name or d in tied or any(name in details.fold(f.get(k, "")) for k in ("sender", "recipient", "product")) or name in details.fold(r["name"])))
 
